@@ -72,6 +72,10 @@ jobs:
     timeout-minutes: 30
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
+      # Per-pgen builds live in separate dirs (tst/build_unit/<n>, tst/build_pgen/<p>);
+      # without BASEDIR/NOHASHDIR their absolute paths make every build a ccache miss.
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: "true"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -86,8 +90,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/.ccache
-          key: ccache-build-${{ github.sha }}
-          restore-keys: ccache-build-
+          key: ccache-build-u2404-${{ github.sha }}
+          restore-keys: ccache-build-u2404-
       - name: Configure + build with -Wall -Wextra
         run: |
           export PATH="/usr/lib/ccache:$PATH"
@@ -125,6 +129,10 @@ jobs:
     timeout-minutes: 120
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
+      # Per-pgen builds live in separate dirs (tst/build_unit/<n>, tst/build_pgen/<p>);
+      # without BASEDIR/NOHASHDIR their absolute paths make every build a ccache miss.
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: "true"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -140,8 +148,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/.ccache
-          key: ccache-cpu-${{ github.sha }}
-          restore-keys: ccache-cpu-
+          key: ccache-cpu-u2404-${{ github.sha }}
+          restore-keys: ccache-cpu-u2404-
       - name: Run CPU test suite (fast tier)
         run: |
           export PATH="/usr/lib/ccache:$PATH"
@@ -166,7 +174,13 @@ jobs:
     timeout-minutes: 60
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
+      # Per-pgen builds live in separate dirs (tst/build_unit/<n>, tst/build_pgen/<p>);
+      # without BASEDIR/NOHASHDIR their absolute paths make every build a ccache miss.
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: "true"
       OMPI_MCA_rmaps_base_oversubscribe: "true"
+      # Open MPI 5 (PRRTE) ignores the OMPI_ variable above; this is its equivalent.
+      PRTE_MCA_rmaps_default_mapping_policy: ":oversubscribe"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -183,8 +197,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/.ccache
-          key: ccache-mpi-${{ github.sha }}
-          restore-keys: ccache-mpi-
+          key: ccache-mpi-u2404-${{ github.sha }}
+          restore-keys: ccache-mpi-u2404-
       - name: Run MPI CPU test suite (fast tier)
         run: |
           export PATH="/usr/lib/ccache:$PATH"
