@@ -29,17 +29,21 @@ jobs:
     if: >-
       github.event_name != 'pull_request' ||
       contains(github.event.pull_request.labels.*.name, 'heavy-ci')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 420
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
+      # Per-pgen builds live in separate dirs (tst/build_unit/<n>, tst/build_pgen/<p>);
+      # without BASEDIR/NOHASHDIR their absolute paths make every build a ccache miss.
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: "true"
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.x'
+          python-version: '3.12'
       - name: Install deps
         run: |
           sudo apt-get update && sudo apt-get install -y ccache
@@ -48,9 +52,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/.ccache
-          key: ccache-cpu-${{ github.sha }}-heavy
+          key: ccache-cpu-u2404-${{ github.sha }}-heavy
           restore-keys: |
-            ccache-cpu-
+            ccache-cpu-u2404-
       - name: Run FULL CPU test suite (heavy included)
         run: |
           export PATH="/usr/lib/ccache:$PATH"
@@ -69,18 +73,24 @@ jobs:
     if: >-
       github.event_name != 'pull_request' ||
       contains(github.event.pull_request.labels.*.name, 'heavy-ci')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
+      # Per-pgen builds live in separate dirs (tst/build_unit/<n>, tst/build_pgen/<p>);
+      # without BASEDIR/NOHASHDIR their absolute paths make every build a ccache miss.
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: "true"
       OMPI_MCA_rmaps_base_oversubscribe: "true"
+      # Open MPI 5 (PRRTE) ignores the OMPI_ variable above; this is its equivalent.
+      PRTE_MCA_rmaps_default_mapping_policy: ":oversubscribe"
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.x'
+          python-version: '3.12'
       - name: Install deps
         run: |
           sudo apt-get update
@@ -90,9 +100,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/.ccache
-          key: ccache-mpi-${{ github.sha }}-heavy
+          key: ccache-mpi-u2404-${{ github.sha }}-heavy
           restore-keys: |
-            ccache-mpi-
+            ccache-mpi-u2404-
       - name: Run FULL MPI CPU test suite (heavy included)
         run: |
           export PATH="/usr/lib/ccache:$PATH"
@@ -110,7 +120,7 @@ jobs:
     name: Report scheduled-run failure on the tracker
     needs: [heavy-cpu, heavy-mpicpu]
     if: failure() && github.event_name == 'schedule'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       issues: write
