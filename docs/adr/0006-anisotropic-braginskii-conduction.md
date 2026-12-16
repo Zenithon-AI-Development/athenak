@@ -20,3 +20,23 @@ verification benchmarks 5–6). Both come together when extended MHD is added.
 
 **Rejected.** Isotropic conduction with a scalar magnetization cap — misses the directional field-line
 insulation that defines MagLIF.
+
+**Amendment (#232, 3T consistency 2/4) -- two-temperature conduction.** Under the 3T formulation
+(ADR-0002) the single-temperature operator diffused only `E_tot`, so conducted electron heat landed on
+the ions (`e_ion` is recovered by subtraction) and `T_e` never felt electron conduction. The opt-in
+`<mhd> acond_ele_energy` (default off => byte-identical) makes the operator two-temperature:
+electrons conduct `q_e(κ_e(T_e), ∇T_e)` into `e_ele` and `E_tot`; ions conduct `q_i(κ_i(T_i), ∇T_i)`
+into `E_tot` only, so each species keeps its own heat. Each species flux uses the same Sharma–Hammett
+transverse slopes and the same Larsen form, with its own `R` (the electron flux saturates on the
+electron gradient). Species temperatures: the tabulated `T_e`, `T_i` (`acond_eos_aware` required);
+on the ideal EOS `f_s (γ−1) e_s/ρ` with `f_e=(1+Z)/Z`, `f_i=1+Z`, which maps each species onto the 1T
+code-temperature scale `(γ−1)e_int/ρ=(1+Z)kT/m_i` that `acond_temp_conv` calibrates (at `T_e=T_i`
+the species temperatures equal the 1T one, so `temp_conv` keeps its meaning). The explicit-dt bound
+uses each species' heat capacity `d e_s/d T_s` (tabulated `ρ c_v,s`, with a 0.5 safety factor).
+The issue text asked to keep the total-energy update unchanged; the adversarial review showed that
+keeping the ion share on `∇T_e` heats or cools the ions with electron gradients (e_ion can go
+negative at a T_e peak with cold ions), so the total flux is the sum of the two species fluxes.
+Coulomb log: `acond_lnlam` (or `CoulombLog` at the species temperature) for both species.
+Larsen: one `acond_vfs` for both species, so the ion flux (whose `R` is ~`sqrt(m_e/m_i)` of the
+electron one) practically never saturates; a separate ion cap is deferred. Where `e_ion` is not a
+resolved positive share of `e_int` (below 1e-8, subtraction noise) the ions do not conduct.

@@ -90,7 +90,8 @@ struct AnisoCondParams {
   Real mi_si = 1.67262192369e-27;  //!< ion mass [kg] (default proton)
   Real lnlam = 10.0;      //!< Coulomb log; <= 0 => compute via braginskii::CoulombLog
   Real dens_conv = 1.0;   //!< code density -> ion number density n_i [m^-3]
-  Real temp_conv = 1.0;   //!< code temperature (gm1 eint/rho) -> T [K]
+  Real temp_conv = 1.0;   //!< code temperature (gm1 eint/rho) -> T [K] (two_temp: the
+                          //!< species temps are mapped onto this scale, #232)
   Real bmag_conv = 1.0;   //!< code |B| -> B [T]
   Real kappa_conv = 1.0;  //!< SI conductivity [W/m/K] -> code conductivity
   Real nlarsen = 2.0;     //!< Larsen flux-limiter exponent n
@@ -167,6 +168,37 @@ void Conductivities(const AnisoCondParams &p, Real rho, Real tcode, Real bmag,
 }
 
 //----------------------------------------------------------------------------------------
+//! \fn void SpeciesConductivities
+//! \brief Parallel and perpendicular Braginskii conductivities (code units) of ONE
+//! species -- s=0 electrons, s=1 ions -- at that species' own (conducted, code)
+//! temperature `tcode` (#232, two-temperature conduction).  Zero when the species is
+//! excluded (incl_e / incl_i).  Same coefficient chain as Conductivities(), which is
+//! the single-temperature sum of both species at one T.
+KOKKOS_INLINE_FUNCTION
+void SpeciesConductivities(const AnisoCondParams &p, int s, Real rho, Real tcode,
+                           Real bmag, Real &kpar, Real &kperp) {
+  kpar = 0.0;
+  kperp = 0.0;
+  if ((s == 0 && !p.incl_e) || (s == 1 && !p.incl_i)) return;
+  Real n_i = p.dens_conv*rho;
+  Real n_e = p.zbar*n_i;
+  Real T   = p.temp_conv*tcode;
+  Real B   = p.bmag_conv*bmag;
+  Real lnL = (p.lnlam > 0.0) ? p.lnlam : braginskii::CoulombLog(n_e, T, p.zbar);
+  if (s == 0) {
+    Real tau_e = braginskii::ElectronCollisionTime(n_e, T, p.zbar, lnL);
+    Real x_e   = braginskii::ElectronGyroFrequency(B)*tau_e;
+    kpar  = p.kappa_conv*braginskii::ConductivityParElectron(n_e, T, tau_e);
+    kperp = p.kappa_conv*braginskii::ConductivityPerpElectron(n_e, T, tau_e, x_e);
+  } else {
+    Real tau_i = braginskii::IonCollisionTime(n_i, T, p.zbar, p.mi_si, lnL);
+    Real x_i   = braginskii::IonGyroFrequency(B, p.zbar, p.mi_si)*tau_i;
+    kpar  = p.kappa_conv*braginskii::ConductivityParIon(n_i, T, tau_i, p.mi_si);
+    kperp = p.kappa_conv*braginskii::ConductivityPerpIon(n_i, T, tau_i, p.mi_si, x_i);
+  }
+}
+
+//----------------------------------------------------------------------------------------
 //! \struct EosAwareTemp
 //! \brief Per-cell gas-temperature recovery for the conduction operator, EOS-aware
 //!  (#183/[P7c], ADR-0012 gap c).  The flux kernels need a temperature T(rho, e) to build
@@ -185,6 +217,22 @@ void Conductivities(const AnisoCondParams &p, Real rho, Real tcode, Real bmag,
 struct EosAwareTemp {
   bool eos_aware = false;             //!< false => ideal-gamma TempMHD (byte-identical)
   int eele_idx = 0;                   //!< index of the e_ele passive scalar in `cons`
+  //! #232 (3T consistency 2/4): TWO-TEMPERATURE conduction.  false => the single-T
+  //! operator above, byte-identical.  true => electrons conduct on grad T_e with
+  //! kappa_e(T_e) into e_ele AND the total energy; ions conduct on grad T_i with
+  //! kappa_i(T_i) into the total energy only (e_ion by subtraction), so each species
+  //! keeps its own heat.  Species temperatures: TempS() below.
+  bool two_temp = false;
+  //! #232, ideal EOS only: factors mapping the species code temperature (gamma-1)e_s/rho
+  //! onto the 1T code-temperature scale that `temp_conv` calibrates,
+  //! (gamma-1)e_int/rho = (1+Z) k T/m_i.  Electrons: (gamma-1)e_ele/rho = Z k T_e/m_i,
+  //! so f_e = (1+Z)/Z; ions: (gamma-1)e_ion/rho = k T_i/m_i, so f_i = 1+Z.  At
+  //! T_e = T_i the species temperatures equal the 1T one (temp_conv keeps its meaning).
+  Real f_ele = 1.0;
+  Real f_ion = 1.0;
+  Real t_floor = 1.0e-30;             //!< positivity floor on the species temperatures
+  Real ion_rel_floor = 1.0e-8;        //!< #232: e_ion below this share of eint => no ion
+                                      //!< conduction (subtraction noise)
   Real gm1 = 0.0;                     //!< gamma-1 for the ideal-gamma closure
   eos_table_3t::EosTable3T table;     //!< tabulated 3T EOS (only read when eos_aware)
 
@@ -205,6 +253,44 @@ struct EosAwareTemp {
     // faithful tabulated_3t closure: invert the electron energy scalar to T_e
     Real e_ele = u(m,eele_idx,k,j,i);
     return table.Te(rho, e_ele/rho);
+  }
+
+  //! \brief #232 species temperature on the conducted (code) scale: s=0 electrons
+  //!  (from the e_ele scalar), s=1 ions (e_ion = E - KE - ME - e_ele, ADR-0002).
+  //!  Tabulated: T_e = table.Te(rho, e_ele/rho), T_i = table.Ti(rho, e_ion/rho) [eV];
+  //!  ideal: f_s (gamma-1) e_s/rho.  Floored at t_floor so a transiently non-positive
+  //!  species energy cannot feed a negative T into the T^(5/2) coefficients (NaN).
+  KOKKOS_INLINE_FUNCTION
+  Real TempS(int s, const DvceArray5D<Real> &u, const DvceArray5D<Real> &bcc,
+             int m, int k, int j, int i) const {
+    Real rho = u(m,IDN,k,j,i);
+    Real e_ele = u(m,eele_idx,k,j,i);
+    Real t;
+    if (s == 0) {
+      t = eos_aware ? table.Te(rho, e_ele/rho) : f_ele*gm1*e_ele/rho;
+    } else {
+      Real ke = 0.5*(SQR(u(m,IM1,k,j,i)) + SQR(u(m,IM2,k,j,i)) + SQR(u(m,IM3,k,j,i)))/rho;
+      Real me = 0.5*(SQR(bcc(m,IBX,k,j,i)) + SQR(bcc(m,IBY,k,j,i))
+                     + SQR(bcc(m,IBZ,k,j,i)));
+      Real eint = u(m,IEN,k,j,i) - ke - me;
+      Real e_ion = eint - e_ele;
+      // e_ion is a subtraction: where it is not a resolved positive share of eint
+      // (floor / low-beta cancellation noise) the ions do not conduct (T_i at the floor,
+      // kappa_i ~ 0) instead of conducting on noise.
+      if (!(e_ion > ion_rel_floor*Kokkos::fabs(eint))) return t_floor;
+      t = eos_aware ? table.Ti(rho, e_ion/rho) : f_ion*gm1*e_ion/rho;
+    }
+    return Kokkos::fmax(t, t_floor);
+  }
+
+  //! \brief #232 volumetric heat capacity d(e_s)/d(T_s) on the conducted scale, for the
+  //!  explicit-dt bound: tabulated rho*c_v,s(rho,T_s); ideal rho/((gamma-1) f_s).
+  KOKKOS_INLINE_FUNCTION
+  Real HeatCapS(int s, Real rho, Real t) const {
+    if (eos_aware) {
+      return rho*((s == 0) ? table.CvEle(rho, t) : table.CvIon(rho, t));
+    }
+    return rho/(gm1*((s == 0) ? f_ele : f_ion));
   }
 };
 
@@ -232,7 +318,8 @@ class AnisotropicConductionOperator : public parabolic::ParabolicOperator {
                                     anisocond::EosAwareTemp());
   ~AnisotropicConductionOperator();
 
-  //! \brief M(u): anisotropic heat-flux divergence into rhs_out(IEN); 0 in all other
+  //! \brief M(u): anisotropic heat-flux divergence into rhs_out(IEN) (and, with the #232
+  //! two_temp gate, the electron flux divergence into rhs_out(e_ele)); 0 in all other
   //! conserved components (frozen background).  Reads ghost zones of u_in and bcc.
   void OperatorAction(const DvceArray5D<Real> &u_in,
                       DvceArray5D<Real> &rhs_out) override;

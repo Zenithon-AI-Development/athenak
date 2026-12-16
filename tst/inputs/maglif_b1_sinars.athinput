@@ -177,6 +177,10 @@ acond_kappa_conv     = 0.05       # conduction coefficient (uncalibrated placeho
 acond_eos_aware      = true       # recover conducted T from the tabulated_3t electron closure
                                   #   (T_e=Te(rho,e_ele/rho)) not ideal-gamma (#183/[P7c], gap c).
                                   #   Read only when acond_operator_split is on => byte-identical off.
+acond_ele_energy     = false      # #232 two-temperature conduction (faithful model: true).  Kept
+                                  #   off until the B1 baselines are recaptured with it (#283):
+                                  #   on the reduced GPU B1 grid the acond leg took over an
+                                  #   hour with it on (#281 tracks the cost).
 fld_operator_split   = false      # grey flux-limited radiation diffusion (issue 110)
 fld_source_erad_from_gas = true   # source erad from the gas state (#182/[P7b], ADR-0012 gap b):
                                   #   partition LTE a*T^4 out of the gas internal energy so the
