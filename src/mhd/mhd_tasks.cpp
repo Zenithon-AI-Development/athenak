@@ -789,9 +789,9 @@ TaskStatus MHD::RecvFlux(Driver *pdrive, int stage) {
 //! #235) once per step over [time, time+dt].  Runs in "before_timeintegrator", where
 //! pmesh->time is the start of the step and pmesh->dt the step about to be taken.
 
-TaskStatus MHD::HEDSourceStep(Driver * /*pdrive*/, int /*stage*/) {
+TaskStatus MHD::HEDSourceStep(Driver *pdrive, int /*stage*/) {
   if (phed == nullptr) { return TaskStatus::complete; }
-  phed->Apply(pmy_pack->pmesh->time, pmy_pack->pmesh->dt);
+  phed->Apply(pmy_pack->pmesh->time, pmy_pack->pmesh->dt, pdrive->pparabolic);
   return TaskStatus::complete;
 }
 

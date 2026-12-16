@@ -155,6 +155,7 @@ add_executable(
         shearing_box/shearing_box_tasks.cpp
 
         srcterms/hed_sources.cpp
+        srcterms/alpha_operator.cpp
         srcterms/srcterms.cpp
         srcterms/srcterms_newdt.cpp
         srcterms/turb_driver.cpp
