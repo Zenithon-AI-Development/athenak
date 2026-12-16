@@ -30,7 +30,7 @@ reproduce and **must** carry full provenance (validated on load — a missing fi
 {
   "id": "min_radius",                    // unique within the benchmark
   "observable": "minimum fuel radius at stagnation",
-  "kind": "scalar" | "curve_point" | "curve",
+  "kind": "scalar" | "curve_point" | "curve",  // B2 also has band / linear_law / points
   "value": 0.45,                         // omitted/null when pending digitization
   "unit": "mm",
   "confidence": "high" | "medium" | "low",
@@ -54,19 +54,36 @@ reproduce and **must** carry full provenance (validated on load — a missing fi
   `PendingDatumError`. The Phase-C benchmark issues (#119–#122) digitize the curves and
   fill these in, flagging each digitized point's confidence.
 
-## Currently extracted vs. pending
+## Current datum status
 
-Faithfully extracted now:
-- **B4** `min_radius` = 0.45 mm and `peak_density` ≈ 10 g/cc (stated scalars).
-- **B3** (the quantitative anchor, #119/[C2]): `rm_interface_velocity` = 19.5 ± 2 km/s and
-  `rm_transmitted_shock_velocity` = 26.7 ± 2 km/s (PDV-measured, stated in the Knapp 2020
-  text); the dimensionless `rm_shock_interface_velocity_ratio` = 1.369 (ratio of the two);
-  and `rm_growth_factor` = 4.8 (the dimensionless RM amplitude growth over the radiographed
-  first-shock phase, derived from the stated post-shock amplitude h_ps = 10 µm and the
-  measured kz·h > 1 nonlinear-threshold crossing at kz·δr = 11.8). All are read from the
-  paper text, not pixel-traced; the growth-factor band is set wide to honour the
-  digitization/experimental uncertainty (the measurement brackets linear theory).
+Read from the committed JSON files (the `status` field; a datum with no `status` is
+treated as `extracted` by the loader). Only `pending_digitization` raises
+`PendingDatumError` on compare.
 
-The remaining MRT growth curves (B1, B2) and B4's confinement-time result stay
-`pending_digitization`, deferred to their Phase-C benchmark issues so the curves are
-digitized at the point of use rather than guessed here.
+| Benchmark | Datum `id` | `kind` | `status` | Value / points | Confidence |
+|-----------|------------|--------|----------|----------------|------------|
+| B1 | `single_mode_amplitude_growth` | curve | `digitized` (promoted from `pending_digitization` in #154) | 11 points (mm vs ns) | low |
+| B2 | `multimode_growth_fraction` | band | `digitized` (verbatim text) | band | high |
+| B2 | `multimode_amplitude_law` | linear_law | `digitized` (printed fit law, Fig. 7a) | fit law | high |
+| B2 | `multimode_wavelength_law` | linear_law | `digitized` (printed fit law, Fig. 7b) | fit law | high |
+| B2 | `fig6_radii_vs_time_supporting` | points | `machine_extracted_needs_human_qc` | 4 points | low |
+| B2 | `multimode_amplitude_growth` | curve | `pending_digitization` (#122) | none | low |
+| B2 | `growth_fraction` | scalar | `stated` (range 0.05-0.15) | 0.10 | low |
+| B3 | `rm_interface_velocity` | scalar | `extracted` (stated in text) | 19.5 km/s | high |
+| B3 | `rm_transmitted_shock_velocity` | scalar | `extracted` (stated in text) | 26.7 km/s | high |
+| B3 | `rm_shock_interface_velocity_ratio` | scalar | `extracted` (ratio of the two) | 1.369 | medium |
+| B3 | `rm_growth_factor` | scalar | `extracted` (derived from stated values) | 4.8 | low |
+| B3 | `rm_liner_trajectory` | curve | `digitized` (v3, #156) | 30 points | low |
+| B3 | `rm_shock_trajectory` | curve | `digitized` (v3, #156) | 30 points | low |
+| B4 | `min_radius` | scalar | (no field: extracted, stated) | 0.45 mm | high |
+| B4 | `peak_density` | scalar | (no field: extracted, stated) | ~10 g/cc | medium |
+| B4 | `confinement_time` | scalar | (no field: extracted; promoted from `pending_digitization` in #156) | 14 ns | medium |
+| B4 | `inner_radius_trajectory` | curve | `digitized` (v3, #156) | 6 points | medium |
+
+The only datum still `pending_digitization` is the B2 `multimode_amplitude_growth` curve
+(McBride 2012 figure, #122). The B2 Fig. 6 supporting points still need human QC.
+
+Which tests ASSERT against these datums and which only REPORT them (scorecard
+`binding=False`) is recorded in [`docs/verification.md`](../../../../docs/verification.md).
+At present the only simulation test with a binding experimental assert is
+`cylindrical/test_verify_maglif_rm_si_gpu.py` (B3 `rm_growth_factor`, GPU only).

@@ -9,10 +9,12 @@ each observable's simulation-vs-experiment verdict, and the **experiment-overlay
 tolerance band on top of the simulation result. Both consume the ``GroundTruthOracle``
 comparison results so the later curve benchmarks (#142/#143) plug straight in.
 
-Oracle: Layer 1 -- literature (experiment), via ``GroundTruthOracle``. This module has no
-simulation; it proves the substrate's gating logic (a within-band comparison records a
-PASS row, an out-of-band one records a FAIL row, a not-yet-digitized datum records a
-explicit PENDING row -- never a silent pass) and that the overlay plotter emits a figure.
+Oracle: n/a -- infrastructure. Gating/dispatch logic on synthetic datums, no physical
+result and no simulation (one test also checks the committed B4 confinement_time datum
+is 14 ns and no longer pending); it proves the substrate's gating logic (a within-band
+comparison records a PASS row, an out-of-band one records a FAIL row, a
+not-yet-digitized datum records a explicit PENDING row -- never a silent pass) and that
+the overlay plotter emits a figure.
 
 Auto-collected by run_test_suite.py (module name contains ``_cpu``).
 """

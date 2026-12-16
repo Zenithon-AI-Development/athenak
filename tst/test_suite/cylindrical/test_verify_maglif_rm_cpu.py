@@ -31,6 +31,15 @@ The test runs the implosion, checks that (1) the liner converges, (2) the leadin
 moves inward, (3) the seeded single mode grows on the driven surface and stays dominant
 (no spurious mode cascade), then plots the four trajectories and saves/diffs a golden
 regression baseline.  Auto-collected by run_test_suite.py (module name contains ``_cpu``).
+
+Oracle: Layer 2 -- self-snapshot. Binding: the harness.verify baseline of R_liner,
+R_front, a_outer, a_inner plus qualitative gates (finite state, convergence, front
+inward, seed amplitude, a_outer > 1.3x a0, seeded-mode dominance, coupled energy
+budget). GROWTH_MIN = 1.3 is a code-chosen floor, not an experimental value; nothing
+here is compared with Knapp 2020. Method-correctness anchors:
+test_verify_driven_liner_cpu (driven implosion vs thin-shell ODE) and
+test_verify_strang_coupling_cpu (coupled stack). TODO(#119): the experiment-anchored B3
+assert is test_verify_maglif_rm_si_gpu (GPU only).
 """
 
 # Modules

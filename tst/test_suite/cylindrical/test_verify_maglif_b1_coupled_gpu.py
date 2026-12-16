@@ -92,6 +92,14 @@ assert is #120's call, gated on the full coupled stack (i.e. on #194).
 GPU-only (``_gpu`` suffix): built+run with CUDA; auto-collected by ``run_test_suite.py
 --gpu``
 (excluded from CPU CI).  Heavy GPU CI harness is #123/[C6].
+
+Oracle: Layer 1 -- analytic. The analytic oracle is the solenoidal identity: max|div B|
+< DIVB_MAX on the paper, refined and 2x legs. The other binding gates are a generous
+density bound, a growth floor (GROWTH_MIN_NORAD = 1.2) and self-convergence of the
+refined/2x pair (maglif_grid_convergence); none of these compares with experiment. The
+grid-convergence assert is self-consistency (AthenaK vs AthenaK) and hangs on the
+CONV_*_RTOL bands, which are not yet grounded (TODO in
+test_unit_maglif_grid_convergence_cpu). The Sinars curve is not evaluated here.
 """
 
 # Modules

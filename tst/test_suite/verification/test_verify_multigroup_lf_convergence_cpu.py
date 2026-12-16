@@ -46,6 +46,14 @@ single core, dominated by the 4096-cell legs.
 Shares the pgen build (and run directory) with ``test_verify_multigroup_rad_hydro_cpu``;
 like the other multigroup verifications it must not run concurrently with them (the
 .dat outputs share filenames).  Auto-collected by run_test_suite.py (name has ``_cpu``).
+
+Oracle: Layer 1 -- analytic. Binding: every healthy production (LF-on) leg stays within
+5e-3 of the closed-form local Planck-spectrum lock E_g(x) = a T_e(x)^4 [F(x_{g+1}) -
+F(x_g)], with F(x) from an independent quadrature; plus convergence ORDERING asserts
+(the LF-on/LF-off deviation falls with refinement, LF-on Richardson decrements fall with
+observed order > 0.4) and the knob-liveness shift at the committed deck. The convergence
+asserts are self-convergence (no external reference); the analytic oracle is the Planck
+lock.
 """
 
 # Modules

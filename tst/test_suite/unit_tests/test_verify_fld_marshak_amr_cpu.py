@@ -13,7 +13,7 @@ test only exercises the same-level direct neighbor copy. It proves the grey FLD 
 Static refinement => the mesh never regrids, so the standalone radiation array is never
 re-mapped (dynamic-regrid registration for radiation group arrays is #111/[A4]).
 
-Oracle: Layer 1 -- analytic (see test_verify_fld_marshak_multiblock_cpu for the wave).
+Oracle: Layer 1 -- analytic.  (See test_verify_fld_marshak_multiblock_cpu for the wave).
 
 Auto-collected by run_test_suite.py (module name contains ``_cpu``).
 """

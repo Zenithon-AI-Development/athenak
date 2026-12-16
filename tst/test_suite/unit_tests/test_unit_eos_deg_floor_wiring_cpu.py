@@ -10,6 +10,11 @@ on BOTH table copies (the package cons->prim closure and the Riemann/newdt
 eos_data.eos_tbl), builds K from eos_mass_per_ion + <units> (checked against the
 independent CGS oracle), floors TabulatedGasPressure at the #209 cold-dense collapse
 state, and stays exactly zero at the solid reference.
+
+Oracle: Layer 1 -- analytic. The floor coefficient K and the floor at rho = 23 code are
+compared with hard-coded values computed outside the implementation from CODATA
+hbar/m_e, Z* = 3, the Al ion mass and the B1 units (K = 5.0029e-5); the floor is exactly
+zero at the solid reference.
 """
 
 # Modules

@@ -26,6 +26,10 @@ needs a band:
   _spike_bubble_amp(rz, k_max=...) = the same excursion measured on that band
 
 Pure-python metric tests: no build, no run.
+
+Oracle: Layer 1 -- analytic. Each reduction is checked on synthetic traces with a known
+answer (a pure cosine of known amplitude, a known spike/bubble shape, a modulated shell
+of known outer radius, added grid-scale noise); no simulation output is involved.
 """
 
 import numpy as np

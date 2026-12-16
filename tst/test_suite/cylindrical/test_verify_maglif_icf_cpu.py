@@ -8,7 +8,13 @@ perturbation is seeded, unlike the instability benchmarks #36/#39/#42).  This is
 4 of the FLASH MagLIF validation ladder (Ellison et al. 2025, arXiv:2504.10760), whose
 observables are the PDV/radiography inner-radius trajectory and the stagnation density.
 
-Oracle (Layer-1, ADR-0008): the EXPERIMENT, via the committed ground-truth datums in
+Oracle: Layer 2 -- self-snapshot.  Binding: the harness.verify baseline plus
+qualitative gates (finite state, convergence and rebound, mass sanity).  Every Knapp-2017
+comparison below is REPORTED (binding=False).  Method-correctness anchors:
+test_verify_driven_liner_cpu, test_verify_strang_coupling_cpu.  TODO(#121): the binding
+SI assert.
+
+Reported experiment comparison (ADR-0008): the EXPERIMENT, via the committed datums in
 ``verification/ground_truth/b4_icf_confinement_knapp_2017.json`` (P. F. Knapp et al.,
 Phys. Plasmas 24, 042708, 2017).  This is the FIRST use of the quantitative-anchoring
 substrate (PRD #138, [VA1]/#140): the run reduces to its stagnation scalars (min fuel

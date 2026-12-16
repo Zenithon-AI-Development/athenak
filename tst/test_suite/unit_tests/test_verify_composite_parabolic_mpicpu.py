@@ -22,7 +22,7 @@ land one-per-rank. This exercises the two MPI paths #114 adds/relies on:
 The pgen MPI_Allreduce's every comparison so all ranks check identical global values and
 exit consistently; pass iff the run exits 0.
 
-Oracle: Layer 1 -- analytic (see test_verify_composite_parabolic_cpu for the eigenmode).
+Oracle: Layer 1 -- analytic.  (See test_verify_composite_parabolic_cpu for the eigenmode).
 
 Auto-collected by run_test_suite.py under --mpicpu (module name contains ``_mpicpu``).
 """

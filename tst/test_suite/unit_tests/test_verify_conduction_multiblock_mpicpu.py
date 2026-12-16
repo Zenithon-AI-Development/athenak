@@ -13,7 +13,7 @@ exp(lambda t) decay across rank boundaries (the former single-rank FATAL is gone
 The pgen MPI_Allreduce's every comparison so all ranks check identical global values and
 exit consistently; pass iff the run exits 0.
 
-Oracle: Layer 1 -- analytic (see test_verify_conduction_multiblock_cpu for the eigenmode).
+Oracle: Layer 1 -- analytic.  See test_verify_conduction_multiblock_cpu (eigenmode).
 
 Auto-collected by run_test_suite.py under --mpicpu (module name contains ``_mpicpu``).
 """

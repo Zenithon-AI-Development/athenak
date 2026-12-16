@@ -38,7 +38,14 @@ Discriminating quantities (see inputs/maglif_mmrt.athinput):
                    projection of the axisymmetric density along the sight line): the
                    experimentally observable multi-mode MRT signature on the limb.
 
-Oracle (Layer-1, ADR-0008; #143 [VA4]): the EXPERIMENT, via the committed ground-truth
+Oracle: Layer 2 -- self-snapshot.  Binding: the harness.verify baseline plus
+qualitative gates (finite state, convergence, seed RMS, driven-vs-fuel asymmetry,
+multi-mode participation, front inward, growth and radiograph signs).  The McBride-2012
+curve comparison below is REPORTED (pending digitization, binding=False).
+Method-correctness anchors: test_verify_driven_liner_cpu, test_verify_strang_coupling_cpu.
+TODO(#122/#155): the binding B2 assert.
+
+Reported experiment comparison (ADR-0008; #143 [VA4]): the EXPERIMENT, via the committed
 datum in ``verification/ground_truth/b2_multimode_mrt_mcbride_2012.json`` (R. D. McBride
 et al., Phys. Rev. Lett. 109, 135004, 2012 / companion Phys. Plasmas 20, 056309, 2013).
 The broadband driven-surface roughness growth history (``times``, ``rms_outer``) is THE

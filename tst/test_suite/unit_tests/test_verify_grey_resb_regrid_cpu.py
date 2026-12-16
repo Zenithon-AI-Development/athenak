@@ -26,7 +26,8 @@ Without erad/bphi in the regrid path, the fields on refined / de-refined blocks 
 never re-mapped (stale) and the totals deviate -- so this test is red without the
 registration and green with it.
 
-Oracle: Layer 1 -- conservation. A conservative restriction/prolongation preserves the
+Oracle: Layer 1 -- analytic.  Conservation: a conservative restriction/prolongation
+preserves the
 volume-weighted integral exactly (to round-off); the insulated grey diffusion (and the
 frozen bphi) preserve it too, so both totals are invariant at every AMR check.
 

@@ -31,7 +31,9 @@ only the QUALITATIVE coupled signature so it stays fast and robust.  It asserts:
   3. the liner converges (bulk inward implosion has begun); and
   4. the seeded single MRT mode is present and grows on the magnetically-driven interface.
 
-Oracle: Layer-2 self-consistency / qualitative-signature (ADR-0008).  GPU-only (``_gpu``
+Oracle: Layer 2 -- self-consistency.  Qualitative signature only, as the _cpu smoke
+test (anchors test_verify_strang_coupling_cpu, test_verify_driven_liner_cpu;
+TODO(#120) for the experiment-anchored assert).  GPU-only (``_gpu``
 suffix): built+run with CUDA, auto-collected by ``run_test_suite.py --gpu`` (excluded from
 CPU CI).  The heavy self-hosted-runner GPU CI harness that automates it is #123/[C6]; this
 test is what that harness runs to keep the coupled GPU path from silently rotting again.

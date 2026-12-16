@@ -13,7 +13,7 @@ that also moves blocks between ranks.
 The finalize hook MPI_Allreduce's the conserved total and the peak MeshBlock count so all
 ranks check identical globals and exit consistently; pass iff the run exits 0.
 
-Oracle: Layer 1 -- conservation (see test_verify_mgfld_regrid_cpu).
+Oracle: Layer 1 -- analytic.  Conservation (see test_verify_mgfld_regrid_cpu).
 
 Auto-collected by run_test_suite.py under --mpicpu (module name contains ``_mpicpu``).
 """

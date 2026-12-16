@@ -11,7 +11,7 @@ chi(rho,Te) lookup that lets the grey FLD operator treat the dense liner as opaq
 the tenuous vacuum gap as transparent (#204), replacing the frozen density-independent
 constant.
 
-Oracle: Layer 1 -- analytic / independent quadrature.  Against the synthetic power-law
+Oracle: Layer 1 -- analytic.  Independent quadrature.  Against the synthetic power-law
 IONMIX fixture the grey mean matches an independent host Simpson quadrature of the
 weighted harmonic mean, is bounded by the per-group extremes, collapses to the
 lowest/highest group's kappa for cold/hot spectra, inherits the fixture's exact rho^0.6

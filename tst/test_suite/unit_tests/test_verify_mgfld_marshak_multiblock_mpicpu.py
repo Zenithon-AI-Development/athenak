@@ -12,7 +12,7 @@ multigroup FLD runs on >1 MPI rank and still reproduces the per-group erfc Marsh
 The pgen MPI_Allreduce's every comparison so all ranks check identical global values and
 exit consistently; pass iff the run exits 0.
 
-Oracle: Layer 1 -- analytic (see test_verify_mgfld_marshak_multiblock_cpu for the waves).
+Oracle: Layer 1 -- analytic.  See test_verify_mgfld_marshak_multiblock_cpu (the waves).
 
 Auto-collected by run_test_suite.py under --mpicpu (module name contains ``_mpicpu``).
 """

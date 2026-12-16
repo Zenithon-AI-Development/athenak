@@ -33,7 +33,14 @@ Discriminating quantities (see inputs/maglif_mrt.athinput):
                    forward projection of the axisymmetric density along the sight line):
                    the experimentally observable MRT signature on the imploding limb.
 
-Oracle (Layer-1, ADR-0008; #142 [VA3], curve digitized + committed in #154 [VA6]): the
+Oracle: Layer 2 -- self-snapshot.  Binding: the harness.verify baseline plus
+qualitative gates (finite state, convergence, front inward, seed amplitude, seeded-mode
+dominance, radiograph modulation grows, coupled energy budget).  The Sinars-2011 curve
+comparison below is REPORTED (binding=False); the former GROWTH_MIN bar was deleted
+(no growth bar is asserted).  Method-correctness anchors: test_verify_driven_liner_cpu,
+test_verify_strang_coupling_cpu.  TODO(#120): the binding SI assert.
+
+Reported experiment comparison (ADR-0008; #142 [VA3], curve digitized in #154): the
 EXPERIMENT, via the committed ground-truth datum in
 ``verification/ground_truth/b1_single_mode_mrt_sinars_2011.json`` (D. B. Sinars et al.,
 Phys. Plasmas 18, 056301, 2011).  The seeded single-mode amplitude-growth history

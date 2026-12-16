@@ -25,7 +25,7 @@ near-axis 1/r^2 stiffness is covered by the single-rank _cpu / _amr full-disk me
 The pgen MPI_Allreduce's every comparison so all ranks check identical global values and
 exit consistently; pass iff the run exits 0.
 
-Oracle: Layer 1 -- analytic (see test_verify_resb_bphi_multiblock_cpu for the J_1
+Oracle: Layer 1 -- analytic.  (See test_verify_resb_bphi_multiblock_cpu for the J_1
 eigenmode oracle).
 
 Auto-collected by run_test_suite.py under --mpicpu (module name contains ``_mpicpu``).

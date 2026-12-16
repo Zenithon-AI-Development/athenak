@@ -27,6 +27,13 @@ Binding checks (the issue's acceptance criteria, all CPU-cheap):
 
 CPU-only (``_cpu`` suffix); excluded from the GPU job.  The maglif build dir is shared
 with the _gpu tests, so a CUDA-configured dir is cleared to rebuild as a Serial binary.
+
+Oracle: Layer 2 -- self-consistency. Binding: e_ele > 0 in the liner at t = 0, the liner
+implodes, the pert_amp = 0 control stays 1-D (std < 1e-6), and the control's convergence
+ratio agrees between two grids within 0.15 (loose self-convergence). No baseline and no
+experiment comparison. Method-correctness anchors: test_unit_maglif_si_calibration_cpu
+(closed-form magnetic-pressure anchor) and test_unit_tabulated_mhd_c2p_cpu. TODO(#120):
+quantitative B1 assert.
 """
 
 # Modules

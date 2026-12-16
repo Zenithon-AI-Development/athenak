@@ -17,7 +17,7 @@ both ranks) is the discriminating MPI-safety pin the single-rank _cpu test canno
 Builds the maglif pgen with -D Athena_ENABLE_MPI=ON into its own isolated build
 directory (tst/build_pgen/maglif_mpi) and runs it under ``mpirun -np 2`` (2 CPUs).
 
-Oracle: Layer 1 -- analytic (the exact flux-conservation integral of the coupled loop).
+Oracle: Layer 1 -- analytic.  The exact flux-conservation integral of the coupled loop.
 Auto-collected by run_test_suite.py under --mpicpu (module name contains ``_mpicpu``).
 """
 

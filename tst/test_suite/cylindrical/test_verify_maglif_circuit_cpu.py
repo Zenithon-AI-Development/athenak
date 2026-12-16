@@ -42,7 +42,8 @@ The MPI companion (test_verify_maglif_circuit_mpicpu.py) reruns (2) on 2 ranks t
 the reduction's MPI-safety.  Mode-A byte-identity is pinned by the existing maglif
 suite (golden baselines + smoke test), which this change must not perturb.
 
-Oracle: Layer 1 -- analytic / high-accuracy ODE reference (ADR-0008).
+Oracle: Layer 1 -- analytic.  Closed-form circuit relations and a high-accuracy ODE
+reference (ADR-0008).
 Auto-collected by run_test_suite.py (module name contains ``_cpu``).
 """
 

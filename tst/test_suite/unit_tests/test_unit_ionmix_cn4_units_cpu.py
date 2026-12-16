@@ -7,17 +7,20 @@ Builds src/pgen/unit_tests/ionmix_cn4_units_test.cpp
 runs it against the REAL committed aluminum IONMIX table (inputs/ionmix/al-imx-004.cn4)
 at the B1 deck's <units> and ion mass, and asserts it exited 0.
 
-The test verifies the zero-temperature Fermi floor on the tabulated 3T electron
-pressure (eos_table_3t::EosTable3T::SetDegeneracyFloor / DegeneracyPressureFloor and
-its application inside ConsToPrim2T): opt-in (fresh table byte-identical), an
-independent CGS oracle at the OBSERVED #209 collapse densities (23/46/164 code =
-62/124/443 g/cc), exact zero at and below the solid reference, restored rho^(5/3)
-stiffness beyond the 44.8 g/cc table edge (where edge-clamping made dP/drho = 0),
-floor-dominated closure pressure at the collapse state, bare-table hot states, and an
-untouched Te inversion.
+The test pins the ABSOLUTE dimensional scale of the cn4 EOS ingestion.  The cn4 EOS
+blocks are Joule-based (J/g, J/cm^3); the reader must convert J -> erg (x 1e7) at load,
+or every tabulated_3t pressure/energy/c_v is 1e7x too small in code units (#209).  At
+the exact table node rho = 4.4804 g/cc, T = 1000 eV of the committed Al table it checks
+the ion pressure, electron pressure, electron and ion specific energies and electron
+heat capacity after EosTable3T::ScaleToCodeUnits.
 
-Oracle: Layer 2 -- hardcoded first-principles values (CODATA hbar/m_e, Z*=3, Al ion
-mass, B1 units) computed outside the implementation.
+Oracle: Layer 1 -- analytic.  (A) first principles: p_ion at the node equals the
+ideal-gas n_i k_B T from CODATA constants and the B1 <units> (rtol 2e-4; the table
+records nkT to ~4 digits), independent of the reader and of the file's unit
+convention.  (B) file oracle: p_ion, p_ele, e_ele, e_ion and c_v,ele equal the raw
+cn4 records converted J -> erg -> code (values hard-coded from an independent python
+decode of the committed table; rtol 1e-9).  Part (B) alone would be other-code, like
+the cn4 EOS/opacity tests; the type is analytic because (A) is the independent anchor.
 """
 
 # Modules

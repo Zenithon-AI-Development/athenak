@@ -14,6 +14,13 @@ Exercises the three acceptance criteria of the integrated MagLIF setup pgen:
 The pgen is a USER pgen (built with -D PROBLEM=maglif), so it gets its own per-problem
 binary; outputs land in testutils.pgen_run_dir("maglif").  Auto-collected by
 run_test_suite.py (module name contains ``_cpu``).
+
+Oracle: Layer 1 -- analytic.  Initial conditions only.  Binding IC checks against the
+closed-form setup: the layered liner/fuel/vacuum densities, uniform B_z = bz0, B_r = 0,
+the drive field B_phi = mu0 I/(2 pi r) (within 2%), and the seeded interface shape
+(single-mode mirror symmetry, roughness without it). The driven evolution is a smoke
+check only (finite final state, inward velocity); there is no evolution oracle and no
+harness.verify baseline.
 """
 
 # Modules

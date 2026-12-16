@@ -16,9 +16,10 @@ Contract pinned here:
   * the ordinary compare path (baseline present) is unchanged: identical data
     passes, out-of-tolerance data raises.
 
-Pure-python harness tests: no build, no run.  Oracle: n/a (test-infrastructure
-contract, not a physical result); excluded from the Layer-1/Layer-2 provenance
-classification in docs/verification.md.
+Pure-python harness tests: no build, no run.
+
+Oracle: n/a -- infrastructure. Test-infrastructure contract for harness.verify, not a
+physical result.
 """
 
 import os

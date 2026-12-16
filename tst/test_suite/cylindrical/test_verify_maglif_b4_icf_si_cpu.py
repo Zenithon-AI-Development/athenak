@@ -14,7 +14,12 @@ provisional
 ``R_FUEL_MM`` / ``NS_PER_CODE`` calibrations the surrogate flagged "refined in #121" are
 gone.
 
-Oracle (Layer-1, ADR-0008): the EXPERIMENT, via the committed Knapp-2017 datums in
+Oracle: Layer 2 -- self-snapshot.  Binding: the harness.verify baseline plus
+qualitative gates.  Every Knapp-2017 comparison below is REPORTED (binding=False).
+Method-correctness anchors: test_verify_driven_liner_cpu, test_verify_cyl_zpinch_cpu.
+TODO(#121): the binding SI assert on the tabulated-EOS stack.
+
+Reported experiment comparison (ADR-0008): the EXPERIMENT, via the Knapp-2017 datums in
 ``verification/ground_truth/b4_icf_confinement_knapp_2017.json`` (P. F. Knapp et al.,
 Phys. Plasmas 24, 042708, 2017): the stagnation scalars (min inner radius 0.45 mm, peak
 fuel density ~10 g/cc, confinement time 14 ns) and the digitized inner-radius trajectory

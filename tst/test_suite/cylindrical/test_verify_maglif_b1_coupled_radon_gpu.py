@@ -32,6 +32,11 @@ byte-identical; this is a deliberately SEPARATE gate.
 
 GPU-only (``_gpu`` suffix): built+run with CUDA; auto-collected by ``run_test_suite.py
 --gpu`` (excluded from CPU CI).  Heavy GPU CI harness is #123/[C6].
+
+Oracle: Layer 1 -- analytic. Stability gate: the binding analytic checks are max|div B|
+< DIVB_MAX and erad >= 0 (positivity), with finite energy and a generous density bound,
+on the paper and refined legs through 70 ns. No experiment comparison and no convergence
+verdict (radiation-ON convergence is #199).
 """
 
 # Modules

@@ -11,10 +11,12 @@ operator blocks (#204: opaque liner, transparent gap), while a uniformly-filled 
 field reproduces the constant-chi operator exactly and the explicit stability dt reads
 the local chi.
 
-Oracle: Layer 1 -- analytic/structural.  Equivalence of the uniform local field with the
-scalar-constant operator; sign + >=1e3x magnitude ordering of the interface-cell energy
+Oracle: Layer 2 -- self-consistency.  Equivalence of the uniform local field with the
+scalar-constant operator (AthenaK vs AthenaK); sign + >=1e3x magnitude ordering of the
+interface-cell energy
 drain between the transparent-gap and all-thick operators; >=1e3x dt tightening from the
-transparent (huge-D) half.
+transparent (huge-D) half.  Method-correctness anchor:
+test_unit_fld_grey_operator_cpu.  TODO: a closed-form two-zone (thick|thin) oracle.
 """
 
 import test_suite.testutils as testutils

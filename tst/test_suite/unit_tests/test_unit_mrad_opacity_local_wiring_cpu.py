@@ -14,7 +14,8 @@ oracle evaluated with the local chain, and the tenuous vacuum cell's energy exch
 suppressed >=100x relative to the liner cell (no more spurious equilibrium-locking of
 near-massless gap material).
 
-Oracle: Layer 1 -- the closed-form backward-Euler coupling kernel evaluated with the
+Oracle: Layer 1 -- analytic.  The closed-form backward-Euler coupling kernel evaluated
+with the
 independently-recomputed local chi_a chain, plus the liner/vacuum exchange ordering.
 """
 

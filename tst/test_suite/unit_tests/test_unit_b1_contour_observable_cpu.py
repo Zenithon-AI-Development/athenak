@@ -17,6 +17,11 @@ second observable:
                                convention; note a_sb is the HALF excursion)
 
 Pure-python metric tests on synthetic density fields: no build, no run.
+
+Oracle: Layer 1 -- analytic. The contour reductions are checked on synthetic density
+fields with a known seeded outer radius and excursion (2 delta), including the paper's
+threshold-insensitivity claim (Ellison et al. 2025, arXiv:2504.10760, Fig. 3); no
+simulation output is involved.
 """
 
 import numpy as np

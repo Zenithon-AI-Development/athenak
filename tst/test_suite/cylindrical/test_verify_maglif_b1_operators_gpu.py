@@ -59,6 +59,14 @@ amplitude(t) oracle verdict itself stays the job of test_verify_maglif_b1_sinars
 
 GPU-only (``_gpu`` suffix): built+run with CUDA; auto-collected by ``run_test_suite.py
 --gpu`` (excluded from CPU CI).  Heavy GPU CI harness is #123/[C6].
+
+Oracle: Layer 2 -- self-consistency. Binding: each enabled operator CHANGES the
+seeded-mode amplitude(t) vs the operator-off run at the same grid, stays finite, and its
+pert_amp = 0 control stays 1-D. The comparison is AthenaK against AthenaK; per-operator
+verdicts are scorecard rows (binding=False). Method-correctness anchors:
+test_verify_resb_bphi_multiblock_cpu, test_verify_fld_marshak_multiblock_cpu,
+test_verify_aniso_conduction_multiblock_cpu, test_unit_matter_radiation_coupling_cpu.
+TODO(#120): the operator set has no experiment-anchored binding assert yet.
 """
 
 # Modules

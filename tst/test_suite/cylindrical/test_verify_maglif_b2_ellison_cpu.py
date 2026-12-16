@@ -5,6 +5,8 @@ REPLACES the multi-mode MRT *surrogate* (test_verify_maglif_mmrt_cpu.py / #122),
 ran a code-unit toy (constant ``i0=3.0`` drive, a manufactured geometric surface-roughness
 seed, code-unit geometry, radiation ON) -- it differed from the published Ellison
 benchmark 2 on every knob, so it validated against the code's own output, not the
+published benchmark.
+
 This test runs the *faithful* Stage-1 setup (``tst/inputs/maglif_b2_ellison.athinput``):
 the AR=6 beryllium liner (#160 geometry), the measured z2173 Z-machine drive (#160), the
 Ellison Eq.16 RANDOM-TEMPERATURE multi-mode seed (delta_T = 100 K, #161 --
@@ -49,6 +51,14 @@ NOTE: like the surrogate, this run is INSTABILITY-amplifying (MRT amplifies floa
 round-off), so the harness regression baseline is exact only for the deterministic SERIAL
 same-platform re-run; loosen/refresh it if a cross-platform flake appears.  Auto-collected
 by run_test_suite.py (the module name contains ``_cpu``).
+
+Oracle: Layer 2 -- self-snapshot. Binding: the qualitative Ellison B2 morphology gate
+(structure develops for delta_T > 0 and grows, finite dominant-mode amplitude at a
+sub-mm wavelength, multi-mode participation) against the delta_T = 0 control run, which
+must stay 1-D; plus the harness.verify baseline. The McBride growth_fraction comparison
+is REPORTED (binding=False). Method-correctness anchors:
+test_unit_maglif_si_calibration_cpu (drive calibration) and
+test_verify_driven_liner_cpu. TODO(#155): the soft quantitative anchor is reported only.
 """
 
 # Modules

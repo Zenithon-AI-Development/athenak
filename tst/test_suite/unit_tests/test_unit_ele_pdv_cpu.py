@@ -31,6 +31,11 @@ the source's geometry and EOS branches:
                cartesian-naive stencil lands at half);
   tab_stencil: with eos=tabulated_3t p_ele must close from the table at the cached
                derived T_e (PressureEle(rho, T_e)), not the ideal-gamma fallback.
+
+Oracle: Layer 1 -- analytic. Gate ON: e_ele/rho follows the closed-form electron adiabat
+s0 (rho/rho0)^(gamma-1) and total energy is conserved to round-off; gate OFF: e_ele/rho
+stays exactly the seeded constant. The stencil legs check the exact increment 2 a p_ele
+dt for v_r = -a r (cylindrical metric) and p_ele read from the table at the cached T_e.
 """
 
 # Modules

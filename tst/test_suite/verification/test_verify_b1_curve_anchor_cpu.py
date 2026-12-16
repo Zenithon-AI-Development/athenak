@@ -26,7 +26,8 @@ It proves:
   B3 #144 / B4 #140);
 * the overlay renders the digitized experimental curve + its tolerance band.
 
-Oracle: Layer 1 -- literature (experiment), via ``GroundTruthOracle``. Auto-collected by
+Oracle: Layer 1 -- literature.  The committed experimental datum (via
+``GroundTruthOracle``); component test, no simulation. Auto-collected by
 run_test_suite.py (module name contains ``_cpu``).
 """
 

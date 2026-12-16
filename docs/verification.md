@@ -3,16 +3,34 @@
 This index records the **ground-truth oracle** of every HED verification and unit test, per the
 policy in [ADR-0008](adr/0008-verification-provenance-policy.md). Each row states:
 
-- **Test** — the test module under `tst/test_suite/` (directory given per section).
-- **Layer** — **1** (independent oracle) or **2** (self-captured `harness.verify` snapshot). See ADR-0008.
-- **Oracle type** — `analytic`, `literature`, `other-code`, or `self-snapshot`.
-- **Ground-truth oracle** — what the test actually compares against.
+- **Test** — the test module under `tst/test_suite/` (directory given per section). One row per file.
+- **Layer** — **1** (independent oracle), **2** (AthenaK compared with AthenaK), or **n/a**
+  (test infrastructure, no physical result). See ADR-0008.
+- **Oracle type** — Layer 1: `analytic`, `literature`, or `other-code`. Layer 2: `self-snapshot`
+  (a committed `harness.verify` baseline, or numbers hard-coded from earlier AthenaK runs, is
+  binding) or `self-consistency` (no baseline: AthenaK is compared with a control run, a second
+  AthenaK code path, or a qualitative signature). n/a: `infrastructure`. `self-consistency` and
+  `infrastructure` extend the four ADR-0008 types (see the ADR-0008 amendment). A Layer-1 row may
+  also carry binding self-consistency asserts; the Layer is set by the strongest independent
+  binding oracle, and the row says which parts are self-consistency and what they rest on.
+- **Ground-truth oracle** — what the test actually compares against. **Binding** = asserted (the
+  test fails on a miss). **Reported** = written to the experiment scorecard with `binding=False`
+  or printed, never asserted. A row that says neither "Binding" nor "Reported" asserts every
+  comparison it lists (for `pgen`-based unit tests, every C++ check fails the test).
 - **Citation** — the published reference or canonical method; closed-form oracles cite the solution itself.
-- **Method anchor** — for Layer-2 (`self-snapshot`) rows, the Layer-1 test that establishes the
-  underlying method's correctness. Layer-1 rows are their own anchor (`self`).
+- **Method anchor** — for Layer-2 rows, the Layer-1 test(s) that establish the underlying
+  method's correctness, and a `TODO` where grounding is still open. Layer-1 rows are their own
+  anchor (`self`).
 
 Most Layer-1 tests *also* keep a `harness.verify` baseline as a regression guard; that does not change
 their layer — the binding assertion is the independent oracle.
+
+**Source of truth and enforcement.** Each row must agree with the `Oracle:` line of its test
+module's docstring (ADR-0008 docstring convention). The style gate
+(`tst/test_suite/style/test_verification_index.py`, run by `run_test_suite.py --style`) fails
+when a test file in the three directories below has no parseable `Oracle:` line, has no row or
+more than one row here, when a row's Layer / Oracle type differ from the docstring, or when a row
+names a file that does not exist. The checker is `tst/test_suite/style/verification_index.py`.
 
 **Scope.** This index covers the HED verification + unit tests in
 `tst/test_suite/{verification,unit_tests,cylindrical}/`. AthenaK's upstream astrophysical regression
@@ -27,11 +45,11 @@ Directories: `cylindrical/`, `verification/`.
 
 | Test | Layer | Oracle type | Ground-truth oracle | Citation | Method anchor |
 |------|-------|-------------|---------------------|----------|---------------|
-| `test_verify_cyl_sod_cpu.py` | 1 | analytic | Exact Sod Riemann solution at t=0.2 (radial run at large r, geometric source ≪ discretization error); L1 error within tolerance | Toro 2009; Sod 1978 | self |
-| `test_verify_cyl_mignone_cpu.py` | 1 | analytic | Closed-form geometric-dilution solution ρ(r,t)=(r₀/r)ρ₀(r₀), r₀=r−vt; PLM 2nd-order convergence (L1 ~ N⁻²) | closed form; cf. Mignone 2014 cyl advection | self |
-| `test_cyl_equilibrium_cpu.py` | 1 | analytic | Uniform-pressure cylindrical static equilibrium: geometric source S₁=⟨1/r⟩(ρv_φ²+p) cancels flux divergence, held to round-off | closed form (steady state) | self |
-| `test_verify_cyl_blast_cpu.py` | 1 | analytic | Circular symmetry (isotropy) of the self-similar blast front: on a deliberately misaligned (r,φ) polar grid the azimuthal distortion (r_max−r_min)/r_ave < tol measures the curvilinear scheme's geometric error; harness baseline is the regression guard | Sedov 1959, Taylor 1950 (self-similar blast); Londrillo & Del Zanna 2000, Stone et al. 2008 (Athena blast test) | self |
-| `test_verify_sod_cpu.py` | 1 | analytic | Exact Sod Riemann solution at t=0.25 (planar shock tube); relative L1 (density+pressure) within tolerance, Linf bounded by the ~1-cell contact/shock smearing | Toro 2009; Sod 1978 | self |
+| `test_verify_cyl_sod_cpu.py` | 1 | analytic | Exact Sod Riemann solution at t=0.2 (radial run at large r, geometric source ≪ discretization error); binding: L1 error within tolerance | Toro 2009; Sod 1978 | self |
+| `test_verify_cyl_mignone_cpu.py` | 1 | analytic | Closed-form geometric-dilution solution ρ(r,t)=(r₀/r)ρ₀(r₀), r₀=r−vt; binding: PLM 2nd-order convergence (L1 ~ N⁻²) | closed form; cf. Mignone 2014 cyl advection | self |
+| `test_cyl_equilibrium_cpu.py` | 1 | analytic | Uniform static medium is an exact cylindrical equilibrium (geometric source cancels the flux divergence); binding: max\|v_r\|, max\|v_φ\| < 1e-10, ρ and e unchanged to 1e-12. No baseline | closed form (steady state) | self |
+| `test_verify_cyl_blast_cpu.py` | 1 | analytic | Circular symmetry of the self-similar blast front on a misaligned (r,φ) grid; binding: azimuthal distortion (r_max−r_min)/r_ave < tol; baseline is a regression guard | Sedov 1959, Taylor 1950; Londrillo & Del Zanna 2000, Stone et al. 2008 | self |
+| `test_verify_sod_cpu.py` | 1 | analytic | Exact Sod Riemann solution at t=0.25 (planar); binding: relative L1 (density+pressure) within tolerance, Linf bounded by ~1-cell contact/shock smearing | Toro 2009; Sod 1978 | self |
 
 ## Magnetohydrodynamics
 
@@ -39,13 +57,17 @@ Directories: `cylindrical/`, `verification/`, `unit_tests/`.
 
 | Test | Layer | Oracle type | Ground-truth oracle | Citation | Method anchor |
 |------|-------|-------------|---------------------|----------|---------------|
-| `test_verify_cyl_lwave_cpu.py` | 1 | analytic | Fast-magnetosonic linear wave on a div-free B_z equilibrium; 2nd-order convergence (L1 ratio → ¼ per doubling) | closed form; Stone et al. 2008 (convergence) | self |
-| `test_verify_cyl_zpinch_cpu.py` | 1 | analytic | Gaussian-current Z-pinch magnetohydrostatic equilibrium with closed-form p(r) balancing the −B_φ²/r hoop stress; max\|v_r\| at truncation | closed form; Freidberg 2014 (Z-pinch MHS) | self |
-| `test_verify_cyl_bphi_diffuse_cpu.py` | 1 | analytic | Bessel-J₁ resistive eigenmode decay B_φ(r,t)=A·J₁(kr)·exp(−η k² t) | closed form (Bessel-J₁ eigenmode); Abramowitz & Stegun 1972 | self |
-| `test_verify_resistive_decay_cpu.py` | 1 | analytic | Transverse Fourier mode B_y(x,t)=b₀ sin(kx)·exp(−η k² t) with analytic Spitzer η(ρ,T_e); measured decay rate vs analytic | closed form; Spitzer 1962, Braginskii 1965 | self |
-| `test_verify_nernst_advection_cpu.py` | 1 | analytic | **RED-FIRST (#238, ADR-0017 Proposed — xfail until the Nernst operator lands.)** Passive B_z bump on a static uniform-p T_e ramp translates rigidly at the Braginskii Nernst velocity v_N=−(β_∧(x_e)/x_e)(τ_e/m_e)∇(k_B T_e); measured centroid displacement vs v_N·tlim | closed form (rigid advection); Braginskii 1965, Haines 1986, Nishiguchi 1984; arXiv:2504.10760 §2.1.2 | self |
-| `test_unit_cyl_mhd_ct_divb_cpu.py` | 1 | analytic | Cylindrical constrained-transport curl-B divergence vanishes to machine precision (div(B)=0) | closed form (CT identity) | self |
-| `test_verify_cyl_field_loop_cpu.py` | 2 | self-snapshot | max\|div(B)\| at round-off (initial + advected) is the binding physics oracle; azimuthally-averaged \|B\|_rms(r) harness baseline is a cited-method regression guard for the expected slow numerical diffusion of the advected loop | Gardiner & Stone 2005 (field-loop advection test) | `test_unit_cyl_mhd_ct_divb_cpu.py` (div(B)=0) |
+| `test_verify_cyl_lwave_cpu.py` | 1 | analytic | Fast-magnetosonic linear wave on a div-free B_z equilibrium; binding: 2nd-order convergence (L1 ratio → ¼ per doubling) | closed form; Stone et al. 2008 (convergence) | self |
+| `test_verify_cyl_zpinch_cpu.py` | 1 | analytic | Gaussian-current Z-pinch magnetohydrostatic equilibrium with closed-form p(r) balancing the hoop stress; binding: max\|v_r\| at truncation | closed form; Freidberg 2014 | self |
+| `test_verify_cyl_bphi_diffuse_cpu.py` | 1 | analytic | Bessel-J₁ resistive eigenmode B_φ(r,t)=A·J₁(kr)·exp(−η k² t); binding: decay-rate residual | closed form; Abramowitz & Stegun 1972 | self |
+| `test_verify_resistive_decay_cpu.py` | 1 | analytic | Transverse Fourier mode B_y=b₀ sin(kx)·exp(−η k² t) with analytic Spitzer η(ρ,T_e); binding: measured vs analytic decay rate | closed form; Spitzer 1962, Braginskii 1965 | self |
+| `test_verify_nernst_advection_cpu.py` | 1 | analytic | **RED-FIRST, `xfail(strict=True)`** until the Nernst operator lands (#238, ADR-0017 Proposed). Passive B_z bump on a T_e ramp translates rigidly at the Braginskii Nernst velocity v_N; centroid displacement vs v_N·t | closed form (rigid advection); Braginskii 1965, Haines 1986, Nishiguchi 1984; arXiv:2504.10760 §2.1.2 | self |
+| `test_unit_nernst_operator_cpu.py` | 1 | literature | **RED-FIRST, `xfail(strict=True)`** (#238, ADR-0017). Nernst coefficient β∧(x)/x reproduces the Braginskii Z=1 limits and rolls off monotonically | Braginskii 1965; Haines 1986 | self |
+| `test_unit_cyl_mhd_ct_divb_cpu.py` | 1 | analytic | Cylindrical CT curl identity div(curl E)=0; binding: div(B)=0 to machine precision | closed form (CT identity) | self |
+| `test_verify_cyl_field_loop_cpu.py` | 2 | self-snapshot | Binding: max\|div(B)\| < 1e-10 (initial + advected; a conserved-quantity identity) **and** the azimuthally-averaged \|B\|_rms(r) `harness.verify` baseline (no closed form for the diffusing loop) | Gardiner & Stone 2005 (field-loop advection test) | `test_unit_cyl_mhd_ct_divb_cpu.py` (div(B)=0) |
+| `test_verify_cyl_field_loop_amr_cpu.py` | 1 | analytic | Cylindrical Balsara divergence-preserving prolongation across a refinement boundary; binding: max\|div(B)\| < 1e-10 after the fine block appears | Balsara 2001; Toth & Roe 2002; ADR-0004 | self |
+| `test_unit_resb_divb_couple_cpu.py` | 1 | analytic | resb B_φ write-back onto b0.x2f with a φ-structured `bphi`; binding: cylindrical FV div(B) < 1e-10 after the write and every face equals the φ-uniform target (#192) | closed form (FV divergence identity) | self |
+| `test_unit_resb_energy_deposit_cpu.py` | 1 | analytic | resb write-back energy budget (#193); binding: deposit ON ⇒ ΔE_tot=0 and ΔE_ele=ΔE_field, ions unchanged; deposit OFF ⇒ ΔE_tot=−ΔE_field | closed form (energy identities) | self |
 
 ## Radiation — flux-limited diffusion and matter coupling
 
@@ -53,17 +75,24 @@ Directories: `verification/`, `unit_tests/`.
 
 | Test | Layer | Oracle type | Ground-truth oracle | Citation | Method anchor |
 |------|-------|-------------|---------------------|----------|---------------|
-| `test_verify_marshak_fld_cpu.py` | 1 | analytic | Error-function Marshak wave E_r(x,t) with equilibrium diffusion D=c/(3χ) and Larsen flux limiter | closed form (erfc); Marshak 1958, Zel'dovich & Raizer 1967; FLD anchor arXiv:2504.10760 | self |
-| `test_verify_multigroup_fld_cpu.py` | 1 | analytic | Per-group erfc Marshak wave with group-specific D_g=c/(3χ_g) from tabulated Rosseland opacity | closed form (per-group erfc); Marshak 1958, Zel'dovich & Raizer 1967; arXiv:2504.10760 | self |
-| `test_verify_rad_equilibration_cpu.py` | 1 | analytic | Radiative equilibrium a·T⁴=E_r and erfc Marshak front with D=c/(3χ) | closed form | self |
-| `test_verify_multigroup_rad_hydro_cpu.py` | 1 | analytic | Planck-spectrum equilibrium E_g=a·T_eq⁴[F(x_{g+1})−F(x_g)] + local spectral lock; RK4 ODE reference; independent quadrature for F(x) | closed form (Planck spectrum) + RK4 | self |
-| `test_verify_ohmic_2t_chain_cpu.py` | 1 | analytic | RK4 reference integration of the coupled Ohmic→electron→radiation ODE; backward-Euler truncation + energy conservation | closed form (RK4 ODE reference) | self |
-| `test_unit_fld_grey_operator_cpu.py` | 1 | analytic | Larsen limiter limits (λ(0)=⅓ diffusion limit, free-streaming cap, monotonicity); eigenvalue with D=c/(3χ); conservation | closed form; Larsen limiter | self |
-| `test_unit_fld_multigroup_operator_cpu.py` | 1 | analytic | Per-group Larsen limiter + per-group eigenvalue λ_g with D_g=c/(3χ_g) from tabulated Rosseland opacity; conservation | closed form (per-group) | self |
+| `test_verify_marshak_fld_cpu.py` | 1 | analytic | erfc Marshak wave E_r(x,t) with equilibrium diffusion D=c/(3χ); binding: L1/Linf vs closed form | Marshak 1958, Zel'dovich & Raizer 1967; arXiv:2504.10760 | self |
+| `test_verify_multigroup_fld_cpu.py` | 1 | analytic | Per-group erfc Marshak wave with D_g=c/(3χ_g) from tabulated Rosseland opacity; binding: per-group L1/Linf + group ordering | Marshak 1958, Zel'dovich & Raizer 1967 | self |
+| `test_verify_rad_equilibration_cpu.py` | 1 | analytic | Binding: RK4 reference of the coupled grey ODE (rtol 0.08); equilibrium a·T⁴+c_v·T = E_r⁰+e⁰; E_r+e_mat conserved to 1e-9; erfc Marshak front (L1 < 1e-2, Linf < 2e-2 of contrast) with local a·T⁴=E_r to 1e-3. Baselines are regression guards | closed form + RK4; Marshak 1958 | self |
+| `test_verify_multigroup_rad_hydro_cpu.py` | 1 | analytic | Binding: RK4 reference of the multigroup ODE (rtol 0.08); Planck-spectrum equilibrium E_g=a·T_eq⁴[F(x_{g+1})−F(x_g)] with F from an independent quadrature; energy conserved to 1e-9; local Planck lock in the Marshak front to 5e-3. Baselines are regression guards | closed form (Planck spectrum) + RK4 | self |
+| `test_verify_multigroup_lf_convergence_cpu.py` | 1 | analytic | Multigroup LF streaming-dissipation convergence (#221). Binding analytic oracle: healthy LF-on legs stay within 5e-3 of the analytic Planck lock. Also binding, self-consistency (AthenaK vs AthenaK on finer grids, no external reference): LF-on/LF-off deviation falls with refinement; LF-on Richardson decrements fall with observed order > 0.4; knob shift > 1e-2 at the committed deck. These rest on nothing but the measured grid sequence | closed form (Planck spectrum) | self |
+| `test_verify_ohmic_2t_chain_cpu.py` | 1 | analytic | Binding: RK4 reference of the Ohmic → electron → radiation ODE (rtol 0.08); e_ion constant and closed-system energy conserved to 1e-9. Baseline is a regression guard | closed form (RK4 ODE reference) | self |
+| `test_unit_fld_grey_operator_cpu.py` | 1 | analytic | Larsen limiter limits (λ(0)=⅓, free-streaming cap, monotonicity); discrete eigenvalue with D=c/(3χ); conservation | closed form; Larsen limiter | self |
+| `test_unit_fld_multigroup_operator_cpu.py` | 1 | analytic | Per-group Larsen limiter + per-group eigenvalue λ_g with D_g=c/(3χ_g); conservation | closed form (per-group) | self |
+| `test_unit_fld_cyl_phi_metric_cpu.py` | 1 | analytic | Discrete azimuthal diffusion eigenvalue M(E)=−(2D/(r dφ)²)(1−cos(m dφ))·a·cos(mφ), D=c/(3χ), for grey (guard) and multigroup (the #215 fix) on a cylindrical mesh | closed form (azimuthal eigenmode) | self |
+| `test_unit_fld_grey_local_chi_cpu.py` | 2 | self-consistency | Per-cell χ field (#204). Binding: uniform local χ reproduces the scalar-constant operator (AthenaK vs AthenaK); sign + ≥1e3× ordering of the interface drain and dt tightening for a thick\|thin two-zone χ. No reference value | — | `test_unit_fld_grey_operator_cpu.py`; TODO: a closed-form two-zone oracle |
+| `test_unit_fld_local_opacity_refresh_cpu.py` | 2 | self-consistency | Per-cell grey χ(ρ,T_e) refresh on the real Al table (#204). Binding: refreshed χ equals the same chain recomputed through AthenaK's public lookups (1e-12); liner/gap ≥1e3× ordering; liner χ in a physical band; temperature liveness; floor | — | `test_unit_grey_opacity_mean_cpu.py`, `test_unit_ionmix_cn4_opacity_cpu.py`; TODO: an independent χ(ρ,T_e) value from the python cn4 decode |
+| `test_unit_fld_opacity_local_wiring_cpu.py` | 2 | self-consistency | `<mhd> fld_opacity_local` production wiring (#204). Binding: flags set, χ field allocated and registered, χ > 0, liner χ ≥ 1e3× gap χ (ghosts included). No reference value; the χ values are covered by the Layer-2 `test_unit_fld_local_opacity_refresh_cpu.py` | — | `test_unit_grey_opacity_mean_cpu.py`, `test_unit_ionmix_cn4_opacity_cpu.py`; TODO: an independent χ(ρ,T_e) value, as for the refresh test |
+| `test_unit_mrad_opacity_local_wiring_cpu.py` | 1 | analytic | One production MatterRadCouplingHalf step equals the closed-form backward-Euler coupling kernel evaluated with the recomputed local χ_a chain; vacuum exchange suppressed ≥100× vs liner | closed form (backward-Euler quartic, #23) | self |
 | `test_unit_matter_radiation_coupling_cpu.py` | 1 | analytic | Point-implicit grey coupling: relaxation to a·T⁴=E_r, exact E_r+e_mat conservation, unconditional stability for stiff absorption | closed form (equilibrium + conservation) | self |
-| `test_unit_multigroup_coupling_cpu.py` | 1 | analytic | Independent host-quadrature fractional Planck function F(x); Planck-spectrum equilibrium E_g=a·T_e⁴[F(x_{g+1})−F(x_g)]; exact conservation | closed form (Planck fraction) | self |
-| `test_unit_ionmix_opacity_cpu.py` | 1 | analytic | IONMIX multigroup opacity reader: group structure, per-group Planck/Rosseland reproduction, (ρ,T_e) bilinear interpolation, out-of-range clamping | closed form (log-log bilinear on synthetic table) | self |
-| `test_unit_ionmix_cn4_opacity_cpu.py` | 1 | independent re-derivation | Real FLASH IONMIX cn4 tables (Al/Be/D): per-group Planck-absorption/emission/Rosseland raw-load reproduction vs an independent Python decode of the packed cn4 bytes; ascending group bounds, positivity, (ρ,T_e) edge clamping | FLASH IONMIX / opacplot2 cn4 format; Al/Be/D tables supplied by the developer | self |
+| `test_unit_multigroup_coupling_cpu.py` | 1 | analytic | Independent host-quadrature Planck fraction F(x); Planck-spectrum equilibrium; exact conservation; grey limit | closed form (Planck fraction) | self |
+| `test_unit_grey_opacity_mean_cpu.py` | 1 | analytic | Grey mean of a synthetic power-law IONMIX fixture vs an independent host Simpson quadrature; bounds; cold/hot limits; exact ρ^0.6 scaling; monotone weighting | closed form + independent quadrature | self |
+| `test_unit_ionmix_opacity_cpu.py` | 1 | analytic | IONMIX multigroup opacity reader on a synthetic power-law table: group structure, per-group reproduction, (ρ,T_e) bilinear interpolation, edge clamping | closed form (synthetic table) | self |
+| `test_unit_ionmix_cn4_opacity_cpu.py` | 1 | other-code | Real FLASH IONMIX cn4 tables (Al/Be/D): per-group raw-load reproduction vs an independent Python decode of the cn4 bytes (`ionmix_cn4_decode`, opacplot2 format); ascending bounds, positivity, clamping | FLASH IONMIX / opacplot2 cn4 format | self |
 
 ## Thermal transport, resistivity, and equation of state
 
@@ -71,25 +100,55 @@ Directories: `unit_tests/`, `cylindrical/`.
 
 | Test | Layer | Oracle type | Ground-truth oracle | Citation | Method anchor |
 |------|-------|-------------|---------------------|----------|---------------|
-| `test_unit_braginskii_transport_cpu.py` | 1 | analytic | Braginskii reference coefficients (collision times, parallel κ/η, Spitzer resistivity); unmagnetized & strongly-magnetized limits; Bohm anomalous term | Braginskii 1965; Spitzer 1962 | self |
-| `test_unit_aniso_conduction_cpu.py` | 1 | analytic | Field-aligned heat-flux projection (κ∥≫κ⊥); Parrish–Stone ring test; Sharma–Hammett monotonicity; Larsen free-streaming cap | Parrish & Stone 2005; Sharma & Hammett 2007 | self |
-| `test_unit_variable_resistivity_cpu.py` | 1 | analytic | Spitzer/Braginskii η composition: T⁻¹·⁵ scaling, η_⊥≥η_∥ magnetization anisotropy, vacuum floor | Spitzer 1962; Braginskii 1965 | self |
-| `test_unit_parabolic_conduction_cpu.py` | 1 | analytic | Cosine diffusion eigenmode: operator returns λ(E−E₀), exp(λt) decay, 2nd-order temporal convergence, energy conservation | closed form (diffusion eigenmode) | self |
-| `test_unit_eos_table_3t_cpu.py` | 1 | analytic | Synthetic ideal-gas 3T table: analytic energies/pressures/c_v/Z̄ under log-log bilinear, T→e→T round-trip, monotonic inversion | closed form (ideal-gas table) | self |
-| `test_unit_ionmix_eos_cpu.py` | 1 | analytic | IONMIX 3T EOS reader: per-species e/p/c_v/Z̄ reproduction, (ρ,T) bilinear, e→T inversion, out-of-range clamping | closed form (synthetic IONMIX table) | self |
-| `test_unit_ionmix_cn4_eos_cpu.py` | 1 | independent re-derivation | Real FLASH IONMIX cn4 tables (Al/Be/D): per-species e/p/c_v/Z̄ raw-load reproduction vs an independent Python decode of the packed cn4 bytes; Z̄∈[0,Z], e(T) monotone, e→T round-trip, edge clamping | FLASH IONMIX / opacplot2 cn4 format; Al/Be/D tables supplied by the developer | self |
-| `test_unit_sesame_eos_cpu.py` | 1 | analytic | SESAME reader (tables 304/305 electron/ion + 601 ionization): (ρ,T) laws, e→T inversion, c_v derivation | closed form (synthetic SESAME table) | self |
-| `test_unit_cons_to_prim_2t_cpu.py` | 1 | analytic | Tabulated 2T EOS inversion (e→T) + pressure composition for distinct γ; edge clamping; ideal-gas limit | closed form | self |
-| `test_unit_three_temp_cpu.py` | 1 | analytic | 3T energy reconciliation: e_tot conservation, PdV split by pressure fraction, shock dissipation to ions, 1T ideal-gas recovery | closed form (energy identities) | self |
-| `test_verify_cyl_aniso_ring_cpu.py` | 2 | self-snapshot | Field-aligned conduction reproducing the published ring test: azimuthal-vs-radial broadening ratio, cross-field leakage < tol, Sharma–Hammett monotonicity; harness baseline is the regression guard | Parrish & Stone 2005 (ring test); Sharma & Hammett 2007 (limiter) | `test_unit_aniso_conduction_cpu.py`, `test_unit_parabolic_conduction_cpu.py` |
-| `test_verify_conduction_multiblock_cpu.py` / `_mpicpu.py` | 1 | analytic | Same cosine diffusion eigenmode as `parabolic_conduction`, but the GLOBAL mode split over 4 MeshBlocks (cpu) / 4 MPI ranks (mpicpu): exp(λt) decay reproduced across block/rank boundaries via `SyncParabolicGhosts`, energy conserved across the decomposition (#108/[A1]) | closed form (diffusion eigenmode) | `test_unit_parabolic_conduction_cpu.py` |
-| `test_verify_fld_marshak_multiblock_cpu.py` / `_amr_cpu.py` / `_mpicpu.py` | 1 | analytic | Grey FLD wired operator-split into the MHD timestep (`mhd/fld_operator_split`, #110/[A3]): the erfc Marshak wave E_r(x,t)=e_floor+(e_source−e_floor)·erfc((x−x1min)/(2√(Dt))), D=c/(3χ), reproduced across 4 MeshBlocks (cpu), a static-SMR coarse/fine boundary (amr_cpu), and 4 MPI ranks (mpicpu) via `SyncParabolicGhosts`; insulated diffusion conserves volume-weighted radiation energy across the decomposition | closed form (erfc Marshak wave); Marshak 1958, Zel'dovich & Raizer 1967 | `test_verify_marshak_fld_cpu.py` |
-| `test_verify_mgfld_marshak_multiblock_cpu.py` / `_amr_cpu.py` / `_mpicpu.py` | 1 | analytic | Multigroup FLD wired operator-split into the MHD timestep (`mhd/mgfld_operator_split`, #111/[A4]): EVERY group's erfc Marshak wave E_g(x,t)=e_floor+(e_source−e_floor)·erfc((x−x1min)/(2√(D_g t))), D_g=c/(3χ_g) from the tabulated Rosseland opacity, reproduced across 4 MeshBlocks (cpu), a static-SMR coarse/fine boundary (amr_cpu), and 4 MPI ranks (mpicpu) via the batched `SyncParabolicGhosts` + `CorrectFlux`; insulated diffusion conserves volume-weighted radiation energy across the decomposition | closed form (per-group erfc Marshak wave); Marshak 1958, Zel'dovich & Raizer 1967 | `test_verify_multigroup_fld_cpu.py` |
-| `test_verify_mgfld_regrid_cpu.py` / `_mpicpu.py` | 1 | analytic (conservation) | The standalone multigroup group-energy arrays (`MHD::erad_mg`) are conservatively restricted/prolonged across a DYNAMIC AMR regrid (#111/[A4]): a static gas carries a smooth per-group field diffused by an insulated operator while a user criterion refines then de-refines the central blocks; the volume-weighted total radiation energy is invariant to round-off across the regrids (same-rank Derefine/Copy/Refine on cpu; cross-rank load-balance Pack/Unpack on mpicpu) | conservation (conservative restrict/prolong preserves the volume integral) | `test_verify_mgfld_marshak_multiblock_cpu.py` |
-| `test_verify_aniso_conduction_multiblock_cpu.py` / `_amr_cpu.py` / `_mpicpu.py` | 1 | analytic | Anisotropic Braginskii conduction wired operator-split into the MHD timestep (`mhd/acond_operator_split`, #112/[A5]): a field-aligned cosine mode (bhat=xhat) reproduces its analytic parallel decay exp(λ∥t), λ∥=−(2D∥/dx²)(1−cos θ), D∥=κ∥(γ−1)/ρ, across 4 MeshBlocks (cpu), a static-SMR coarse/fine boundary (amr_cpu), and 4 MPI ranks (mpicpu) via `SyncParabolicGhosts`; the perpendicular mode (D⊥≪D∥) stays frozen and the Parrish–Stone ring keeps heat on its circular field lines (azimuthal ≫ radial leak) — heat follows field lines across the decomposition; cross-field leakage is bounded+converged across an RKL2 substage sweep; volume-weighted energy conserved. Embedded RED→GREEN: the same mode built WITHOUT the exchange (`pin==nullptr`) self-insulates each block (~60% Linf error) | closed form (anisotropic diffusion eigenmode); Parrish & Stone 2005 (ring); Sharma & Hammett 2007 (limiter) | `test_unit_aniso_conduction_cpu.py`, `test_verify_conduction_multiblock_cpu.py` |
-| `test_verify_resb_bphi_multiblock_cpu.py` / `_amr_cpu.py` / `_mpicpu.py` | 1 | analytic | Cylindrical resistive B_φ diffusion (the −η B_φ/r² curl-curl operator) wired operator-split into the MHD timestep (`mhd/resb_operator_split`, #113/[A6]): the Bessel-J₁ eigenmode B_φ(r,t)=A·J₁(kr)·exp(−η k² t) reproduced across 4 radial MeshBlocks on the full disk r∈[0,R], k=j₁,₁/R (cpu — exercises the antisymmetric axis ghost + near-axis 1/r² stiffness), a static-SMR radial coarse/fine boundary (amr_cpu), and 4 MPI ranks on a radial annulus r∈[r₀,R] with k=j₁,₂/R, r₀=j₁,₁/k (mpicpu — the annulus excludes the axis so the per-rank explicit dt is uniform and the synchronous cross-rank `SyncParabolicGhosts` cannot deadlock pending the #114 global min-dt reduction) via `SyncParabolicGhosts`; the J₁ shape (hence the −B_φ/r² term) is preserved and the J₁-projected decay matches analytic. Embedded RED→GREEN: the same mode built WITHOUT the exchange (`pin==nullptr`) sign-flips B_φ at the internal radial faces (~28% Linf error) | closed form (Bessel-J₁ resistive eigenmode); Abramowitz & Stegun 1972; Meyer, Balsara & Aslam 2014 (RKL2 STS) | `test_verify_cyl_bphi_diffuse_cpu.py` |
-| `test_verify_strang_coupling_cpu.py` / `_mpicpu.py` | 1 | analytic (point-implicit quartic + conservation) | Strang-split coupled timestep wired into the MHD driver (`mhd/strang_split`, #115/[B2], ADR-0009): the stiff parabolic block (grey FLD) runs as one RKL2 super-step over a per-field `CompositeParabolicOperator`, Strang-wrapped around the hyperbolic update as (½·STS · hydro · ½·STS), with the per-cell point-implicit matter-radiation coupling wrapped OUTSIDE the super-step (½ coupling each side). **uniform mode** (coupling-outside-the-super-step): uniform E_r on a uniform gas at rest makes the FLD diffusion the identity and hydro inert, yet the super-step still runs s=25 substages — after one step (E_r, e_gas) equals EXACTLY two dt/2 backward-Euler coupling steps (host #23 quartic oracle) to round-off, which it would NOT if the coupling were applied 2s times inside the substage loop; also asserts s>2 and conserves E_r+e_gas. **bump mode** (fully-coupled conservation): a smooth radiation bump on a uniform gas, insulated FLD + coupling + conservative hydro on 2 MeshBlocks (cpu) / 2 MPI ranks (mpicpu) — the volume-weighted total (E_r+E_gas) is invariant to round-off across the species split; the MPI case also confirms the per-field composite's global min-dt reduce (#114) keeps the spatially-varying-diffusivity cross-rank `SyncParabolicGhosts` from deadlocking. Embedded RED→GREEN: a half-step dt set to the full dt breaks the uniform oracle | closed form (backward-Euler emission/absorption quartic, #23); exact conservation; Meyer, Balsara & Aslam 2014 (RKL2); ADR-0009 (Strang ½·STS·hydro·½·STS, coupling outside) | `test_verify_composite_parabolic_cpu.py`, `test_unit_matter_radiation_coupling_cpu.py` |
-| `test_verify_composite_parabolic_cpu.py` / `_mpicpu.py` | 1 | analytic | `parabolic::CompositeParabolicOperator` (summed action, min-dt, global min-dt MPI all-reduce; #114/[B1], ADR-0009): TWO isotropic ConductionOperators with different κ over the SAME energy field, both eigenoperators of the global cosine mode with λ_a=−(2D_a/dx²)(1−cos θ), D_a=κ_a(γ−1)/ρ. The composite action equals the SUMMED eigenvalue (λ₁+λ₂)·(E−E0) to machine precision (accumulate, not overwrite — materially distinct from a single operator's λ₂·(E−E0)) with 0 in the non-energy components; `ExplicitStableDt` returns min over sub-operators (the stiffer larger-κ operator); a single RKL2 super-step reproduces exp((λ₁+λ₂)t) across 4 MeshBlocks (cpu) / 4 MPI ranks (mpicpu) and conserves energy; the empty composite is inert (M=0, dt_exp→∞). The GLOBAL min-dt all-reduce is exercised cross-rank by a sub-operator pair over a PER-RANK-VARYING density (rank r: ρ=ρ0(1+r)): the composite returns the same global minimum (rank 0's) on every rank, ≤ each rank's local min and strictly below the cross-rank max — also the fix for the spatially-varying-dt deadlock (#113). Embedded RED→GREEN: an overwrite (non-accumulating) composite fails the summed-action and exp((λ₁+λ₂)t) checks | closed form (diffusion eigenmode); Meyer, Balsara & Aslam 2014 (RKL2); ADR-0009 (one super-step over the summed operator, dt=min over operators) | `test_verify_conduction_multiblock_cpu.py`, `test_unit_parabolic_conduction_cpu.py` |
+| `test_unit_braginskii_transport_cpu.py` | 1 | literature | Braginskii reference coefficients (collision times, parallel κ/η, Spitzer resistivity); unmagnetized & strongly-magnetized limits; Bohm term | Braginskii 1965; Spitzer 1962 | self |
+| `test_unit_aniso_conduction_cpu.py` | 1 | literature | Field-aligned heat-flux projection (κ∥≫κ⊥); Parrish–Stone ring; Sharma–Hammett monotonicity; Larsen free-streaming cap | Parrish & Stone 2005; Sharma & Hammett 2007 | self |
+| `test_unit_variable_resistivity_cpu.py` | 1 | analytic | Spitzer/Braginskii η composition: T⁻¹·⁵ scaling, η⊥≥η∥, code↔SI conversion, vacuum floor | Spitzer 1962; Braginskii 1965 | self |
+| `test_unit_parabolic_conduction_cpu.py` | 1 | analytic | Cosine diffusion eigenmode: action λ(E−E₀), exp(λt) decay, 2nd-order temporal convergence, energy conservation, stability at 256·dt_exp | closed form; Meyer, Balsara & Aslam 2014 | self |
+| `test_unit_operator_si_calibration_cpu.py` | 1 | literature | SI operator calibration (#184): Spitzer–Braginskii η∥ = NRL 5.2e-5·Z·lnΛ·T_e^-3/2 Ω·m; κ∥e = 3.16 n_e k_B² T_e τ_e/m_e; opacity coefficient = real Al cn4 node in code units; placeholders grossly inconsistent | NRL Plasma Formulary; Spitzer & Härm 1953; Braginskii 1965 | self |
+| `test_unit_eos_table_3t_cpu.py` | 1 | analytic | Synthetic ideal-gas 3T table: analytic e/p/c_v/Z̄ under log-log bilinear, T→e→T round trip, monotone inversion | closed form (ideal-gas table) | self |
+| `test_unit_ionmix_eos_cpu.py` | 1 | analytic | IONMIX 3T EOS reader on a synthetic table: per-species e/p/c_v/Z̄, bilinear, e→T inversion, clamping; 1T-only rejected | closed form (synthetic table) | self |
+| `test_unit_ionmix_cn4_eos_cpu.py` | 1 | other-code | Real FLASH IONMIX cn4 tables (Al/Be/D): per-species raw-load reproduction vs an independent Python decode of the cn4 bytes; Z̄∈[0,Z], e(T) monotone, round trip, clamping | FLASH IONMIX / opacplot2 cn4 format | self |
+| `test_unit_ionmix_cn4_units_cpu.py` | 1 | analytic | Absolute dimensional scale of the cn4 EOS ingestion (J→erg, #209/#210) at the node ρ=4.4804 g/cc, T=1 keV: (A) p_ion = ideal n_i k_B T from CODATA constants (rtol 2e-4); (B) p_ion, p_ele, e_ele, e_ion, c_v,ele = raw records ×1e7 → code units (values from an independent python decode; rtol 1e-9). Type is `analytic` because (A) is the independent anchor; (B) alone would be `other-code`, like the cn4 EOS/opacity rows | closed form (ideal gas, CODATA); cn4 format | self |
+| `test_unit_eos_deg_floor_cpu.py` | 1 | analytic | Fermi degeneracy-pressure floor (#209): K=(2/5)(ħ²/2m_e)(3π²)^(2/3)(Z*ρ_u/m_ion)^(5/3)/(ρ_u v_u²) and P=K(ρ^(5/3)−ρ₀^(5/3)), hard-coded from CODATA outside the implementation (K=5.0029e-5; P(23/46/164 code)=9.256e-3/2.950e-2/2.458e-1); exact zero at/below solid; ρ^5/3 ratio 3.1866; floor-dominated cold closure; hot state and T_e inversion unchanged | closed form (zero-T Fermi gas, CODATA) | self |
+| `test_unit_eos_deg_floor_wiring_cpu.py` | 1 | analytic | `<mhd> eos_deg_zstar` wiring (#209): both table copies carry the floor; K and floor(23 code) equal the same hard-coded CODATA values; floor(ρ₀)=0 | closed form (zero-T Fermi gas, CODATA) | self |
+| `test_unit_sesame_eos_cpu.py` | 1 | analytic | SESAME reader (304/305/601) on a synthetic table: (ρ,T) laws, e→T inversion, c_v derivation; 1T-only rejected | closed form (synthetic table) | self |
+| `test_unit_cons_to_prim_2t_cpu.py` | 1 | analytic | Tabulated 2T EOS inversion (e→T) + pressure composition; clamping; ideal-gas limit | closed form | self |
+| `test_unit_tabulated_mhd_c2p_cpu.py` | 1 | analytic | Round trip on the real Al table: e seeded from known (ρ,T_e,T_i) inverts back to the same temperatures; cons→prim→cons conserves energy exactly | closed form (round trip) | self |
+| `test_unit_three_temp_cpu.py` | 1 | analytic | 3T energy identities: e_tot conservation, PdV split by pressure fraction, shock dissipation to ions, 1T recovery | closed form (energy identities) | self |
+| `test_unit_ele_pdv_cpu.py` | 1 | analytic | Gated electron PdV source (#231): gate ON ⇒ e_ele/ρ follows the adiabat s₀(ρ/ρ₀)^(γ−1), energy conserved; gate OFF ⇒ e_ele/ρ constant; cylindrical stencil gives exactly 2a·p_ele·dt for v_r=−ar; tabulated p_ele at cached T_e | closed form (adiabat, cylindrical divergence) | self |
+| `test_unit_maglif_eos_aware_operators_cpu.py` | 1 | analytic | EOS-aware closures (#183): conduction T recovery returns the node temperature each cell was filled at (1e-9) and equals the table closure T_e (1e-12); ideal-γ recovery must differ > 50%. c_v check (positive, not the constant) is qualitative | closed form (round trip) | self |
+| `test_verify_cyl_aniso_ring_cpu.py` | 2 | self-snapshot | Binding: `harness.verify` baselines of the azimuthal-spread and radial-confinement profiles (no closed form), plus qualitative ring-test asserts (heat follows field lines, cross-field leakage < tol, no new extrema) | Parrish & Stone 2005; Sharma & Hammett 2007 | `test_unit_aniso_conduction_cpu.py`, `test_unit_parabolic_conduction_cpu.py` |
+
+## Operator-split parabolic block across MeshBlocks, AMR and MPI
+
+Directory: `unit_tests/`. Each file is one decomposition of the same closed-form oracle; the
+`_cpu` file of each family documents the oracle and the `_amr_cpu` / `_mpicpu` files point to it.
+
+| Test | Layer | Oracle type | Ground-truth oracle | Citation | Method anchor |
+|------|-------|-------------|---------------------|----------|---------------|
+| `test_verify_conduction_multiblock_cpu.py` | 1 | analytic | Global cosine diffusion eigenmode over 4 MeshBlocks: exp(λt) decay across block boundaries via `SyncParabolicGhosts`; energy conserved (#108) | closed form (diffusion eigenmode); Meyer, Balsara & Aslam 2014 | self |
+| `test_verify_conduction_multiblock_mpicpu.py` | 1 | analytic | Same eigenmode over 4 MPI ranks | closed form (diffusion eigenmode) | self |
+| `test_verify_fld_marshak_multiblock_cpu.py` | 1 | analytic | Grey FLD operator-split in the MHD timestep (#110): erfc Marshak wave, D=c/(3χ), over 4 MeshBlocks; radiation energy conserved | Marshak 1958, Zel'dovich & Raizer 1967 | self |
+| `test_verify_fld_marshak_amr_cpu.py` | 1 | analytic | Same wave across a static-SMR coarse/fine boundary | Marshak 1958 | self |
+| `test_verify_fld_marshak_multiblock_mpicpu.py` | 1 | analytic | Same wave over 4 MPI ranks | Marshak 1958 | self |
+| `test_verify_mgfld_marshak_multiblock_cpu.py` | 1 | analytic | Multigroup FLD operator-split (#111): every group's erfc Marshak wave, D_g=c/(3χ_g), over 4 MeshBlocks; energy conserved | Marshak 1958, Zel'dovich & Raizer 1967 | self |
+| `test_verify_mgfld_marshak_amr_cpu.py` | 1 | analytic | Same per-group waves across a static-SMR boundary | Marshak 1958 | self |
+| `test_verify_mgfld_marshak_multiblock_mpicpu.py` | 1 | analytic | Same per-group waves over 4 MPI ranks | Marshak 1958 | self |
+| `test_verify_mgfld_regrid_cpu.py` | 1 | analytic | Conservation: volume-weighted multigroup radiation energy invariant to round-off across a dynamic AMR refine/derefine (#111) | conservation identity | self |
+| `test_verify_mgfld_regrid_mpicpu.py` | 1 | analytic | Same across a cross-rank load-balance regrid | conservation identity | self |
+| `test_verify_grey_resb_regrid_cpu.py` | 1 | analytic | Conservation: grey `erad` and frozen `bphi` volume integrals invariant to round-off across dynamic AMR regrids | conservation identity | self |
+| `test_verify_grey_resb_regrid_mpicpu.py` | 1 | analytic | Same across ranks | conservation identity | self |
+| `test_verify_aniso_conduction_multiblock_cpu.py` | 1 | analytic | Anisotropic conduction operator-split (#112): field-aligned cosine mode decays as exp(λ∥t); perpendicular mode frozen; ring keeps heat on field lines; energy conserved; embedded RED→GREEN without the exchange | closed form; Parrish & Stone 2005; Sharma & Hammett 2007 | self |
+| `test_verify_aniso_conduction_amr_cpu.py` | 1 | analytic | Same oracle across a static-SMR boundary | closed form | self |
+| `test_verify_aniso_conduction_multiblock_mpicpu.py` | 1 | analytic | Same oracle over 4 MPI ranks | closed form | self |
+| `test_verify_resb_bphi_multiblock_cpu.py` | 1 | analytic | Cylindrical resistive B_φ operator-split (#113): Bessel-J₁ eigenmode on the full disk over 4 radial MeshBlocks; J₁-projected decay vs analytic; embedded RED→GREEN without the exchange | closed form (Bessel-J₁); Abramowitz & Stegun 1972; Meyer et al. 2014 | self |
+| `test_verify_resb_bphi_amr_cpu.py` | 1 | analytic | Same eigenmode across a static-SMR radial boundary | closed form (Bessel-J₁) | self |
+| `test_verify_resb_bphi_multiblock_mpicpu.py` | 1 | analytic | Same eigenmode on a radial annulus over 4 MPI ranks | closed form (Bessel-J₁) | self |
+| `test_verify_composite_parabolic_cpu.py` | 1 | analytic | `CompositeParabolicOperator` (#114, ADR-0009): summed action (λ₁+λ₂)(E−E₀) to machine precision; dt = min over operators; super-step reproduces exp((λ₁+λ₂)t); embedded RED→GREEN for an overwriting composite | closed form; Meyer et al. 2014; ADR-0009 | self |
+| `test_verify_composite_parabolic_mpicpu.py` | 1 | analytic | Same, plus the global min-dt all-reduce across ranks with per-rank density | closed form | self |
+| `test_verify_strang_coupling_cpu.py` | 1 | analytic | Strang-split coupled timestep (#115, ADR-0009): uniform mode equals exactly two dt/2 backward-Euler coupling steps (host quartic oracle) to round-off; bump mode conserves E_r+E_gas to round-off; embedded RED→GREEN | closed form (backward-Euler quartic, #23); exact conservation | self |
+| `test_verify_strang_coupling_mpicpu.py` | 1 | analytic | Bump-mode exact conservation over 2 MPI ranks (global min-dt reduce) | exact conservation | self |
+| `test_verify_tabulated_mhd_energy_cpu.py` | 1 | analytic | Live tabulated-3T MHD update on the Al table (#162): total energy and electron-energy scalar conserved to round-off; cached T match the table forward relation; tabulated pressure drives flow | conservation identities; table round trip | self |
 
 ## Circuit drive (ADR-0005)
 
@@ -97,91 +156,154 @@ Directories: `unit_tests/`, `cylindrical/`.
 
 | Test | Layer | Oracle type | Ground-truth oracle | Citation | Method anchor |
 |------|-------|-------------|---------------------|----------|---------------|
-| `test_unit_drive_source_cpu.py` | 1 | analytic | Prescribed I(t) waveforms (constant/linear_ramp/sin_squared), tabulated interpolation, boundary formula B_φ=μ₀I/(2πr) | closed form (Ampère's law) | self |
-| `test_unit_lumped_circuit_cpu.py` | 1 | analytic | Series-RLC ODE analytic step response (underdamped/overdamped current, capacitor voltage, RL limit) + B_φ boundary formula | closed form (RLC step response) | self |
-| `test_unit_faraday_voltage_cpu.py` | 1 | analytic | Poloidal-flux reduction Φ=∬B_φ dr dz vs discrete sum; Faraday voltage V_load=d(Φ)/dt vs analytic rate | closed form (Faraday's law) | self |
-| `test_verify_driven_liner_cpu.py` | 1 | analytic | Thin-shell slug model m_l·d²R/dt²=−μ₀²I(t)²/(4πR); simulated trajectory matches the ODE | closed form (thin-shell ODE) | self |
-| `test_verify_coupled_liner_cpu.py` | 1 | analytic | Pure-inductor coupled loop flux conservation L·I+Φ=V_oc·t; Faraday feedback V_load=d(Φ)/dt; thin-shell trajectory from measured I(t) | closed form (flux conservation); arXiv:2504.10760 | self |
+| `test_unit_drive_source_cpu.py` | 1 | analytic | Prescribed I(t) waveforms and tabulated interpolation at known samples; B_φ=μ₀I/(2πr); z2173 trace checked against published characteristics (peak ~20 MA, rise ~100 ns) | closed form (Ampère's law); McBride et al. PRL 109, 135004 (2012), Fig. 1(d) | self |
+| `test_unit_lumped_circuit_cpu.py` | 1 | analytic | Series-RLC analytic step response (under/overdamped, capacitor voltage, RL limit); mode-B/C V_load handling | closed form (RLC step response) | self |
+| `test_unit_faraday_voltage_cpu.py` | 1 | analytic | Poloidal flux Φ=∬B_φ dr dz vs discrete sum; V_load=dΦ/dt vs analytic rate | closed form (Faraday's law) | self |
+| `test_unit_maglif_si_calibration_cpu.py` | 1 | analytic | SI drive calibration (#174, ADR-0010): calibrated magnetic pressure = closed form μ₀I²/(8π²r²) at the z2173 peak; raw-MA drive grossly wrong; table unit scaling node-for-node | closed form (magnetic pressure) | self |
+| `test_verify_driven_liner_cpu.py` | 1 | analytic | Thin-shell ODE m_l·d²R/dt²=−μ₀²I²/(4πR) with the same I(t), m_l, R₀; binding: trajectory within TRAJ_RTOL, monotone implosion. Baseline is a regression guard | closed form (thin-shell ODE) | self |
+| `test_verify_coupled_liner_cpu.py` | 1 | analytic | Binding: flux conservation L·I+Φ=V_oc·t (residual < 2%); Faraday V_load=dΦ/dt; thin-shell trajectory from the measured I(t); stagnation voltage spike. Baseline is a regression guard | closed form (flux conservation); arXiv:2504.10760 | self |
+| `test_verify_maglif_circuit_cpu.py` | 1 | analytic | Maglif-path drive modes B/C (#236): mode B I(t), V_C(t) vs a fine-step RK4 reference of the same RLC ODE; mode C flux conservation L·I+Φ=V_oc·t and Faraday tally | closed form + ODE reference; arXiv:2504.10760 §2.2.1/§3.5 | self |
+| `test_verify_maglif_circuit_mpicpu.py` | 1 | analytic | Mode-C flux conservation on 2 MPI ranks (reduction MPI-safety) | closed form (flux conservation) | self |
 
 ## Geometry, integrators, and scaffolding
 
-Directory: `unit_tests/`.
+Directories: `unit_tests/`, `verification/`.
 
 | Test | Layer | Oracle type | Ground-truth oracle | Citation | Method anchor |
 |------|-------|-------------|---------------------|----------|---------------|
-| `test_unit_coord_geometry_cpu.py` | 1 | analytic | Cartesian coordinate accessors return analytic uniform-grid constants; flux divergence reduces to (F_{i+1}−F_i)/dx bit-for-bit | closed form (Cartesian metric) | self |
-| `test_unit_rkl2_sts_cpu.py` | 1 | analytic | RKL2 amplification factor R_s(z)=1+z+z²/2+O(z³); 2nd-order convergence vs exp(λt); L2 stability at 256× explicit dt | Meyer, Balsara & Aslam 2014 | self |
-| `test_verify_stiffness_diagnostic_cpu.py` | 1 | analytic | Per-operator stiffness diagnostic (#109): each operator's forward-Euler dt_exp (mirroring its C++ `ExplicitStableDt`), the hyperbolic CFL dt, the ratio→RKL2 stage count, and the STS-vs-flux-fuse routing — reproduced exactly on a controlled config; the difficult-MagLIF config routes conduction/resistive-B/thick-radiation to STS (ADR-0001 routing addendum) | closed form (FE diffusion limit; CFL; RKL2 stage count, Meyer et al. 2014); Spitzer 1962 / NRL Plasma Formulary | self |
-| `test_unit_fld_amr_flux_correction_cpu.py` | 1 | analytic | Operator-split diffusion conserves the evolved quantity across an AMR fine/coarse boundary (discrete conservation residual at round-off) | closed form (conservation identity) | self |
-| `test_unit_gauss_legendre_cpu.py` | 1 | analytic | Cross-integrals of spin-weighted spherical harmonics on the Gauss–Legendre grid are δ functions (orthonormality) | closed form (orthonormality) | self |
-| `test_unit_ohmic_electron_heating_cpu.py` | 1 | analytic | Ohmic η\|J\|² deposited on electrons consistent with the EMF; 2T backward-Euler coupling to radiation; ions untouched; total energy conserved | closed form (energy identities) | self |
-| `test_unit_sample_cpu.py` | — | n/a | Demonstration scaffold for the auto-collection contract; `ApproxEqual` self-checks against hardcoded values — not a physics oracle | — | — |
+| `test_unit_coord_geometry_cpu.py` | 1 | analytic | Cartesian accessors return analytic uniform-grid constants; flux divergence reduces to (F_{i+1}−F_i)/dx bit-for-bit | closed form (Cartesian metric) | self |
+| `test_unit_rkl2_sts_cpu.py` | 1 | analytic | RKL2 amplification factor R_s(z)=1+z+z²/2+O(z³); 2nd-order convergence vs exp(λt); stage count; L2 stability at 256× dt_exp | Meyer, Balsara & Aslam 2014 | self |
+| `test_verify_stiffness_diagnostic_cpu.py` | 1 | analytic | Per-operator FE dt_exp, CFL dt, RKL2 stage count and STS routing reproduced exactly on a controlled config (#109) | closed form; Meyer et al. 2014; NRL Plasma Formulary | self |
+| `test_unit_fld_amr_flux_correction_cpu.py` | 1 | analytic | Operator-split diffusion conserves across an AMR fine/coarse boundary (residual at round-off) | closed form (conservation identity) | self |
+| `test_unit_gauss_legendre_cpu.py` | 1 | analytic | Spin-weighted spherical-harmonic cross-integrals are δ functions on the Gauss–Legendre grid | closed form (orthonormality) | self |
+| `test_unit_ohmic_electron_heating_cpu.py` | 1 | analytic | Ohmic η\|J\|² on electrons consistent with the EMF; 2T coupling to radiation; ions untouched; total energy conserved | closed form (energy identities) | self |
+| `test_unit_maglif_temperature_seed_cpu.py` | 1 | analytic | Counter-based Gaussian temperature seed: sample moments converge to Normal(0,δT); envelope/floor/reproducibility exact | closed form; Ellison et al. 2025 Eq. 16 | self |
+| `test_unit_sample_cpu.py` | n/a | infrastructure | Demonstration scaffold for the auto-collection contract; `ApproxEqual` vs hard-coded values — not a physics oracle | — | — |
+| `test_unit_verify_baseline_missing_cpu.py` | n/a | infrastructure | `harness.verify` fails fast on a missing baseline, writes nothing, captures only under `ATHENAK_UPDATE_BASELINES=1` (#226) — harness contract, not a physics oracle | — | — |
 
-## MagLIF integrated benchmarks
+## MagLIF integrated benchmarks — code-unit surrogates
 
-Directory: `cylindrical/`. The validation ladder follows the FLASH MagLIF benchmarks of
-**Ellison et al. 2025 (arXiv:2504.10760)** — the project's verification anchor (ADR-0005). The
-benchmark *configuration and expected qualitative growth signature* are the published ground truth;
-each test also keeps a `harness.verify` regression baseline.
-
-| Test | Layer | Oracle type | Ground-truth oracle | Citation | Method anchor |
-|------|-------|-------------|---------------------|----------|---------------|
-| `test_maglif_cpu.py` | — | analytic (IC) / smoke | Layered liner/fuel/vacuum IC + uniform B_z + B_φ=μ₀I/(2πr) drive IC sanity; driven run launches and stays finite (stability smoke, no evolution oracle) | closed form (IC formulas) | self |
-| `test_verify_maglif_mrt_cpu.py` | 1 | literature | FLASH benchmark 1 — single-mode MRT: seeded-mode amplitude growth on the magnetically-driven liner interface under sustained acceleration. **Phase B (#116/[B3]):** now runs the FULL COUPLED radiation-conduction-MHD stack (`strang_split` + grey FLD + anisotropic conduction + matter-radiation coupling); GROWTH_MIN re-anchored 1.5→1.3 for the coupled regime (conduction stabilises the short mode); + species-split energy-budget check (`maglif_coupled_energy`). Baseline re-captured (coupled, not ideal-MHD) | Ellison et al. 2025 (arXiv:2504.10760) | self |
-| `test_verify_maglif_mmrt_cpu.py` | 1 | literature | FLASH benchmark 2 — multi-mode MRT from surface roughness: broadband RMS growth + spectral participation (stays multi-mode). **Phase B (#116/[B3]):** full coupled stack + species-split energy check; GROWTH_MIN 1.5→1.3; baseline re-captured (coupled) | Ellison et al. 2025 (arXiv:2504.10760) | self |
-| `test_verify_maglif_rm_cpu.py` | 1 | literature | FLASH benchmark 3 — converging single-mode Richtmyer–Meshkov: single-mode amplitude growth during compression. **Phase B (#116/[B3]):** full coupled stack + species-split energy check; GROWTH_MIN 1.5→1.3; baseline re-captured (coupled) | Ellison et al. 2025 (arXiv:2504.10760) | self |
-| `test_verify_maglif_icf_cpu.py` | 1 | literature | FLASH benchmark 4 — ICF confinement-time signature: bulk stagnation via enclosed-mass tracking (R_if, ρ_fuel). **Phase B (#116/[B3]):** full coupled stack (own p0=0.1 coefficients) + species-split energy check; baseline re-captured (coupled) | Ellison et al. 2025 (arXiv:2504.10760) | self |
-| `test_verify_maglif_rm_si_gpu.py` | 1 | literature (experiment) | **Phase C (#119/[C2]) QUANTITATIVE ANCHOR.** SI-dimensional converging-RM replication of the Knapp 2020 "Decel" platform (`inputs/maglif_rm_si.athinput`: Be liner piston → liquid-D₂ → on-axis Be rod, λ=300 µm / h₀=15 µm seed) on the GPU at uniform fine resolution (3-D cylindrical AMR is unsupported, `coordinates.cpp:62`/#38). Validates DIMENSIONLESS, convergence-governed observables against the committed experimental ground-truth oracle (`ground_truth/b3_convergent_rm_knapp_2020.json`) within max(exp, digitization) band: the RM amplitude **growth factor** (`rm_growth_factor` 4.8 ± 1.92) measured vs the post-shock minimum (Fig. 8), and the **shock/interface velocity ratio** (`rm_shock_interface_velocity_ratio` 1.369 ± 0.16, PDV). Coupled stack runs as a gentle perturbation; GPU-only (excluded from CPU CI). | Knapp PoP 27,092707 (2020) [10.1063/5.0013194] | `test_verify_ground_truth_oracle_cpu.py` |
-| `test_verify_maglif_smoke_cpu.py` | 2 | qualitative-signature | **Phase B (#117/[B4]) per-PR integration-rot guard.** Low-res (32×4×24), MULTI-BLOCK (2 blocks in z), short (tlim=0.2) single-mode-MRT run on the FULL COUPLED stack (`strang_split` + grey FLD + anisotropic conduction + matter-radiation coupling). NOT baseline-pinned: asserts only that the coupled stack runs (finite final state), the species-split `erad` budget is sane (`maglif_coupled_energy`), the liner converges, and the seeded MRT mode grows. The integration-rot discriminator is the presence of the `erad` column (absent ⇒ coupled stack off ⇒ fails). Runs in ~9 s on every PR (`run_test_suite.py --cpu`) | qualitative MRT signature (Layer-1 anchor: `test_verify_maglif_mrt_cpu.py`) | self |
-
-## Experimental ground-truth oracle — Ellison benchmarks 1–4 (ADR-0008)
-
-Directory: `verification/`. The **Layer-1 experimental oracle** the Phase-C benchmark
-replications (#119–#122) compare their simulation observables against. The binding ground
-truth is the **experiment** (digitized/stated data from the primary Sandia papers), never
-another code — FLASH/LASNEX/HYDRA values, where stored, are secondary reference only. The
-committed, provenance-tagged data lives in `verification/ground_truth/` (one JSON file per
-benchmark, each datum carrying source paper + figure + DOI + extraction method); the oracle
-(`verification/ground_truth_oracle.py`) loads it, validates the provenance, and compares
-within a tolerance band = max(experimental error, digitization error). The test below
-exercises that load/provenance/tolerance-band/compare logic (a component test, no sim).
+Directory: `cylindrical/`. The ladder follows the FLASH MagLIF benchmarks of **Ellison et al. 2025
+(arXiv:2504.10760)** (ADR-0005). Every row here runs a nondimensional code-unit MagLIF setup, and
+**no experimental comparison in this section is binding**. For the four benchmark surrogates
+(`mrt`, `mmrt`, `rm`, `icf`) the binding assertions are a committed `harness.verify` baseline plus
+qualitative gates (Layer 2), and their experiment comparisons go to the scorecard with
+`binding=False`. The other rows (IC test, AMR test, smoke guards) state their own oracle.
 
 | Test | Layer | Oracle type | Ground-truth oracle | Citation | Method anchor |
 |------|-------|-------------|---------------------|----------|---------------|
-| `test_verify_ground_truth_oracle_cpu.py` | 1 | literature (experiment) | Committed experimental data for Ellison 1–4: B1 single-mode MRT (Sinars 2011), B2 multi-mode MRT (McBride 2012/2013), B3 convergent RM (Knapp 2020), B4 ICF confinement (Knapp 2017, min-radius 0.45 mm, peak density ~10 g/cc); provenance-validated load + tolerance-band compare | Sinars PoP 18,056301 (2011) [10.1063/1.3560911]; McBride PRL 109,135004 (2012) [10.1103/PhysRevLett.109.135004] / PoP 20,056309 (2013) [10.1063/1.4803079]; Knapp PoP 27,092707 (2020) [10.1063/5.0013194]; Knapp PoP 24,042708 (2017) [10.1063/1.4981206] | self |
+| `test_maglif_cpu.py` | 1 | analytic | Initial conditions only. Binding: layered densities, uniform B_z=bz0, B_r=0, drive field B_φ=μ₀I/(2πr) within 2%, single-mode mirror symmetry / roughness asymmetry. The driven run is a smoke check (finite, inward velocity); no evolution oracle, no baseline | closed form (IC formulas) | self |
+| `test_verify_maglif_mrt_cpu.py` | 2 | self-snapshot | B1 single-mode MRT surrogate, full coupled stack. Binding: baseline + qualitative gates (finite, convergence, front inward, seed amplitude, seeded-mode dominance, radiograph modulation grows, coupled energy budget). **No growth bar is asserted**: the former `GROWTH_MIN` was deleted. Reported: Sinars-2011 curve as growth factor G(t)=a/a₀ | Ellison et al. 2025; Sinars PoP 18, 056301 (2011) | `test_verify_driven_liner_cpu.py`, `test_verify_strang_coupling_cpu.py`; TODO(#120) |
+| `test_verify_maglif_mmrt_cpu.py` | 2 | self-snapshot | B2 multi-mode MRT surrogate, coupled stack. Binding: baseline + qualitative gates (finite, convergence, seed RMS, driven-vs-fuel asymmetry, multi-mode participation, growth/radiograph signs). **No growth bar is asserted** (former `GROWTH_MIN` deleted). Reported: McBride-2012 curve (still `pending_digitization`, #122) | Ellison et al. 2025; McBride PRL 109, 135004 (2012) | `test_verify_driven_liner_cpu.py`, `test_verify_strang_coupling_cpu.py`; TODO(#122/#155) |
+| `test_verify_maglif_rm_cpu.py` | 2 | self-snapshot | B3 converging single-mode RM surrogate, coupled stack. Binding: baseline + qualitative gates incl. a_outer > `GROWTH_MIN`=1.3·a₀ (a code-chosen floor, not an experimental value), dominance, coupled energy budget. Nothing compared with Knapp 2020 | Ellison et al. 2025 | `test_verify_driven_liner_cpu.py`, `test_verify_strang_coupling_cpu.py`; TODO(#119): the experiment assert is `test_verify_maglif_rm_si_gpu.py` |
+| `test_verify_maglif_icf_cpu.py` | 2 | self-snapshot | B4 ICF surrogate, coupled stack. Binding: baseline + qualitative gates (finite, convergence-and-rebound, mass sanity). Reported: Knapp-2017 min radius, peak density, confinement time, inner-radius trajectory | Ellison et al. 2025; Knapp PoP 24, 042708 (2017) | `test_verify_driven_liner_cpu.py`, `test_verify_strang_coupling_cpu.py`; TODO(#121) |
+| `test_verify_maglif_amr_cpu.py` | 1 | analytic | MagLIF on AMR. Binding analytic oracle: div(B)=0 identity (boundary-independent). Also binding, self-consistency: the AMR run matches the uniform-grid AthenaK run (`RADIUS_RTOL`, `MAXDENS_RTOL`), resting on the uniform-grid anchors `test_verify_cyl_lwave_cpu.py` / `test_verify_driven_liner_cpu.py`. Baseline is a regression guard | Balsara 2001; Toth & Roe 2002; ADR-0004 | self |
+| `test_verify_maglif_smoke_cpu.py` | 2 | self-consistency | Per-PR integration-rot guard (#117): low-res multi-block single-mode MRT on the full coupled stack. NOT baseline-pinned; binding: finite state, sane `erad` energy budget (the coupled-stack-on discriminator), liner converges, seeded mode grows (`GROWTH_MIN`=1.0) | qualitative MRT signature | `test_verify_strang_coupling_cpu.py`, `test_verify_driven_liner_cpu.py`; TODO(#120) |
+| `test_verify_maglif_smoke_gpu.py` | 2 | self-consistency | GPU twin of the smoke guard (#139); same qualitative gates (`GROWTH_MIN`=1.0); GPU-only | qualitative MRT signature | `test_verify_strang_coupling_cpu.py`, `test_verify_driven_liner_cpu.py`; TODO(#120) |
+
+## MagLIF faithful-benchmark family — dimensional Ellison replications
+
+Directories: `cylindrical/`, `unit_tests/`. Faithful setups (real z2173 drive, SI geometry,
+tabulated IONMIX EOS where wired). `_gpu` files run only under `run_test_suite.py --gpu`.
+Unless a row says otherwise, the experimental comparison is **reported** (`binding=False`).
+
+| Test | Layer | Oracle type | Ground-truth oracle | Citation | Method anchor |
+|------|-------|-------------|---------------------|----------|---------------|
+| `test_verify_maglif_b1_sinars_gpu.py` | 2 | self-snapshot | Faithful B1 (#120), paper resolution, GPU. Binding: baseline + qualitative single-mode gates incl. a_outer growth > `GROWTH_MIN`=1.5× (still asserted here), dominance, radiograph modulation grows, pert_amp=0 control stays 1-D. Reported: Sinars-2011 spike-bubble curve and the ρ=0.1 g/cc contour observable | Sinars PoP 18, 056301 (2011); Ellison et al. 2025 | `test_unit_maglif_si_calibration_cpu.py`, `test_verify_driven_liner_cpu.py`; TODO(#120): flip the Sinars verdict to binding |
+| `test_verify_maglif_b1_tabulated_cpu.py` | 2 | self-consistency | Faithful B1 at reduced resolution on CPU (#174). Binding: e_ele > 0 in the liner at t=0, implosion, pert_amp=0 control stays 1-D (std < 1e-6), loose two-grid convergence ratio (< 0.15). No baseline, no experiment comparison | — | `test_unit_maglif_si_calibration_cpu.py`, `test_unit_tabulated_mhd_c2p_cpu.py`; TODO(#120) |
+| `test_verify_maglif_b1_operators_gpu.py` | 2 | self-consistency | Per-operator attribution (#175, ADR-0012). Binding: each operator changes amplitude(t) vs the operator-off run at the same grid, stays finite, its pert_amp=0 control stays 1-D. Reported: per-operator scorecard rows | — | `test_verify_resb_bphi_multiblock_cpu.py`, `test_verify_fld_marshak_multiblock_cpu.py`, `test_verify_aniso_conduction_multiblock_cpu.py`, `test_unit_matter_radiation_coupling_cpu.py`; TODO(#120) |
+| `test_verify_maglif_b1_coupled_gpu.py` | 1 | analytic | Radiation-OFF coupled-stack stability gate (#192/#195). Binding analytic oracle: max\|div B\| < DIVB_MAX on the 288/432/576 legs. Also binding, self-consistency (no external reference): density bound, growth floor `GROWTH_MIN_NORAD`=1.2, and grid convergence of the 432/576 pair, which rests on the `CONV_*_RTOL` bands that are not yet grounded (TODO in `test_unit_maglif_grid_convergence_cpu.py`). Sinars curve not evaluated | closed form (solenoidal identity) | self |
+| `test_verify_maglif_b1_coupled_radon_gpu.py` | 1 | analytic | Radiation-ON stability gate (#194). Binding: max\|div B\| < DIVB_MAX, erad ≥ 0, finite energy, density bound, on paper and refined legs to 70 ns. No convergence verdict (#199), no experiment comparison | closed form (solenoidal identity, positivity) | self |
+| `test_verify_maglif_b2_ellison_cpu.py` | 2 | self-snapshot | Faithful B2 Stage 1 (#163). Binding: Ellison qualitative morphology (structure develops and grows, finite dominant mode at sub-mm λ, multi-mode) vs the δT=0 control that must stay 1-D, plus baseline. Reported: McBride `growth_fraction` (#155) | Ellison et al. 2025 §3.2; McBride 2012/2013 | `test_unit_maglif_si_calibration_cpu.py`, `test_verify_driven_liner_cpu.py`; TODO(#155) |
+| `test_verify_maglif_b4_icf_si_cpu.py` | 2 | self-snapshot | Faithful B4 (#121) at reduced resolution. Binding: baseline + qualitative gates. Reported: Knapp-2017 min radius, peak density, confinement time, inner-radius trajectory; density profile `PENDING` | Knapp PoP 24, 042708 (2017) | `test_verify_driven_liner_cpu.py`, `test_verify_cyl_zpinch_cpu.py`; TODO(#121) |
+| `test_verify_maglif_mmrt_gpu.py` | 2 | self-snapshot | B2 multi-mode MRT at paper resolution, GPU (#122). Binding: baseline + qualitative gates (seed RMS, convergence, driven-surface growth, driven > fuel growth, multi-mode, radiograph modulation grows). No experimental datum is compared: the scorecard gets a `QUALITATIVE-MATCH` row with `experiment=None` (`binding=False`) | Ellison et al. 2025; McBride 2012 | `test_verify_driven_liner_cpu.py`, `test_verify_cyl_lwave_cpu.py`; TODO(#155) |
+| `test_unit_b1_amp_metrics_cpu.py` | 1 | analytic | B1 amplitude reductions (spike-bubble, limb edge, band limit) on synthetic traces of known amplitude; no simulation | closed form (synthetic traces) | self |
+| `test_unit_b1_contour_observable_cpu.py` | 1 | analytic | Paper ρ-contour observable (#222) on synthetic density fields of known excursion, incl. threshold insensitivity; no simulation | closed form; Ellison et al. 2025 Fig. 3 | self |
+| `test_unit_b1_deck_geometry_cpu.py` | 1 | literature | Committed B1 deck matches the stated Series-1 target: r_in 2.876 mm, r_out 3.168 mm, λ 400 µm, δ 20 µm (#219) | Ellison et al. 2025 §3.1; Sinars 2011 | self |
+| `test_unit_maglif_grid_convergence_cpu.py` | 2 | self-snapshot | Grid-convergence band logic on AthenaK's own recorded #195 bracket numbers (hard-coded): refined/2x converged, paper/refined rejected on ρ_max. Pins the band arithmetic, not an independent truth | — | none (gap); TODO: ground the 5% ρ_max band in a Richardson estimate from a third grid leg |
+
+## Experimental ground-truth oracle and quantitative-anchor family (ADR-0008)
+
+Directories: `verification/`, `cylindrical/`. The **Layer-1 experimental oracle** for the
+Ellison benchmark replications: digitized/stated data from the primary Sandia papers, never
+another code. The data live in `verification/ground_truth/` (one JSON file per benchmark, each
+datum with source paper + figure + DOI + extraction method; status table in
+`verification/ground_truth/README.md`). `verification/ground_truth_oracle.py` loads it,
+validates provenance, and compares within max(experimental error, digitization error). The
+`verification/` rows are component tests (no simulation) that check the committed datums and the
+compare/scorecard/overlay dispatch.
+
+| Test | Layer | Oracle type | Ground-truth oracle | Citation | Method anchor |
+|------|-------|-------------|---------------------|----------|---------------|
+| `test_verify_ground_truth_oracle_cpu.py` | 1 | literature | Committed experimental data for Ellison 1–4; provenance-validated load + tolerance-band compare (component test) | Sinars 2011 [10.1063/1.3560911]; McBride 2012 [10.1103/PhysRevLett.109.135004] / 2013 [10.1063/1.4803079]; Knapp 2020 [10.1063/5.0013194]; Knapp 2017 [10.1063/1.4981206] | self |
+| `test_verify_scorecard_cpu.py` | n/a | infrastructure | Scorecard gating on synthetic datums: in-band → PASS, out-of-band → FAIL, pending → PENDING (never a silent pass), binding vs reported marking; overlay renders. One test also checks the committed B4 `confinement_time` is 14 ns and not pending | — | — |
+| `test_verify_b1_curve_anchor_cpu.py` | 1 | literature | B1 Sinars curve datum is populated (11 points, promoted from pending in #154) with full provenance; populated compare branch records a non-binding row (component test) | Sinars PoP 18, 056301 (2011) | self |
+| `test_verify_b2_curve_anchor_cpu.py` | n/a | infrastructure | Pending/populated dispatch: the committed B2 McBride curve datum has no value yet (`pending_digitization`) and records PENDING; the populated branch runs on synthetic points | — | — |
+| `test_verify_b2_growth_fraction_cpu.py` | 1 | literature | B2 `growth_fraction` datum (0.10, band 0.05) discriminates in/out of band; `mcbride_b2_anchor` reductions; fit laws; reported-not-binding contract (component test) | McBride 2012/2013 | self |
+| `test_verify_b3b4_trajectory_anchor_cpu.py` | 1 | literature | B3 liner/shock and B4 inner-radius v3 trajectory datums (30/30/6 points) and B4 `confinement_time` (14 ns, promoted from pending in #156) compare without `PendingDatumError` (component test) | Knapp 2020; Knapp 2017 | self |
+| `test_verify_maglif_rm_si_gpu.py` | 1 | literature | **QUANTITATIVE ANCHOR (#119), GPU only.** SI converging RM (Knapp "Decel" target). **Binding:** `rm_growth_factor` (4.8 ± 1.92) vs the committed datum. **Printed only (not asserted, not in the scorecard):** `rm_shock_interface_velocity_ratio` (1.369 ± 0.16) — an ideal γ-law EOS cannot reproduce the Be Hugoniot. The sign check v_s ≥ 0.9·v_i is asserted only when ≥ 3 shock samples are tracked (otherwise it is skipped with a print). Plus v_i > 0, dominance, baseline | Knapp PoP 27, 092707 (2020) [10.1063/5.0013194] | self |
+| `test_verify_maglif_rm_anchor_cpu.py` | 2 | self-snapshot | Compact CPU B3 anchor (#144). Binding: baseline + qualitative convergence signature (finite, rod converges and rebounds, seeded mode dominant). Reported: `rm_growth_factor`, velocity ratio, liner/shock trajectories | Knapp PoP 27, 092707 (2020) | `test_verify_maglif_rm_si_gpu.py` (Layer 1, GPU), `test_verify_driven_liner_cpu.py`; TODO(#119) |
 
 ## B6 baseline reference — Ruiz 2023 current-scaling transcription (#241, ADR-0008)
 
-The B6 replication (MagLIF current-scaling study, Ellison Sec. 3.6) defers every baseline
-number to Ruiz 2023 Paper II; the Ellison preprint's "Table 3" pointer is a **dangling
-reference** (no such table exists in the preprint), so the source of record is the Ruiz
-Sec. III text (20-MA anchor load + Fig. 1 circuit element values) plus a committed
-digitization of the Fig. 2 open-circuit voltage trace (`digitization_review/`, flagged for
-human QC). The committed reference is `verification/reference/b6_ruiz2023_current_scaling.json`;
-the loader / similarity-scaling generator is `verification/b6_ruiz_scaling.py`.
+Directory: `unit_tests/`. The B6 replication (MagLIF current-scaling study, Ellison Sec. 3.6)
+defers every baseline number to Ruiz 2023 Paper II; the Ellison preprint's "Table 3" pointer is a
+**dangling reference** (no such table exists in the preprint), so the source of record is the Ruiz
+Sec. III text (20-MA anchor load + Fig. 1 circuit element values) plus a committed digitization of
+the Fig. 2 open-circuit voltage trace (`digitization_review/`, flagged for human QC). The committed
+reference is `verification/reference/b6_ruiz2023_current_scaling.json`; the loader /
+similarity-scaling generator is `verification/b6_ruiz_scaling.py`.
 
 | Test | Layer | Oracle type | Ground-truth oracle | Citation | Method anchor |
 |------|-------|-------------|---------------------|----------|---------------|
-| `test_unit_b6_ruiz_scaling_cpu.py` | 1 | literature | Stated 20-MA anchor load (h 10 mm, R_i 2.325 mm, R_o 2.79 mm, ρ_fuel 2.25 mg/cc, B_z0 14 T, E_pre 2.1 kJ, R_pre 0.75 mm) + circuit elements (Z₀ 0.18 Ω, L₀ 9.58 nH, C 0.1 nF, L₁ 5 nH, R_loss 80→0.25 Ω over 5 ns); the generator's 40/60-MA parameters recover the committed power-law exponents (Ruiz Eqs. (26)–(29), (17), (22)–(25) = Ellison Eqs. (18)–(23)); the generated 60-MA load matches the paper's own stated values (34 kJ, 4.1 mg/cc, 18.3 mm, 30 T, AR ~3.1) within the documented fit-vs-exact-prescription spread (≤6%); the digitized Fig. 2 trace reproduces φ₀ ≈ 8 MV and t_φ (FWHM) ≈ 100 ns and scales as (I_max/I₀)^1.529 | Ruiz PoP 30,032708 (2023) [10.1063/5.0126699, arXiv:2209.14911]; Ellison et al. 2025 (arXiv:2504.10760) Eqs. (18)–(23) | self |
+| `test_unit_b6_ruiz_scaling_cpu.py` | 1 | literature | Stated 20-MA anchor load + circuit elements; generated 40/60-MA parameters recover the committed power-law exponents (Ruiz Eqs. (26)–(29), (17), (22)–(25)); generated 60-MA load matches the paper's stated values within ≤6%; digitized Fig. 2 trace reproduces φ₀ ≈ 8 MV, t_φ ≈ 100 ns and scales as (I_max/I₀)^1.529 | Ruiz PoP 30, 032708 (2023) [10.1063/5.0126699]; Ellison et al. 2025 Eqs. (18)–(23) | self |
 
 ---
 
-## Layer-2 self-snapshot gaps — all closed
+## Layer-2 rows and reported-only comparisons
 
-Every Layer-2 (self-snapshot) test now carries a documented oracle/citation and a Layer-1
-method-correctness anchor, so there are **no remaining verification gaps** under this index (per
-ADR-0008). The snapshot-only tests flagged at adoption were each grounded by a V-series grounding slice:
+**Layer 2, `self-snapshot`** (a committed baseline is binding): `test_verify_cyl_field_loop_cpu.py`,
+`test_verify_cyl_aniso_ring_cpu.py`, `test_verify_maglif_mrt_cpu.py`, `test_verify_maglif_mmrt_cpu.py`,
+`test_verify_maglif_rm_cpu.py`, `test_verify_maglif_icf_cpu.py`, `test_verify_maglif_b1_sinars_gpu.py`,
+`test_verify_maglif_b2_ellison_cpu.py`, `test_verify_maglif_b4_icf_si_cpu.py`,
+`test_verify_maglif_mmrt_gpu.py`, `test_verify_maglif_rm_anchor_cpu.py`,
+`test_unit_maglif_grid_convergence_cpu.py` (numbers hard-coded from earlier AthenaK runs, no
+baseline file).
 
-- planar `sod` (`test_verify_sod_cpu.py`) — grounded in V4 / #79 against the exact Riemann solution
-  (promoted to Layer 1).
-- `cyl_aniso_ring` (`test_verify_cyl_aniso_ring_cpu.py`) — grounded in V6 / #81 against the published
-  Parrish–Stone ring-test behavior plus the analytic `aniso_conduction` + `parabolic_conduction`
-  unit-test method anchors (stays Layer 2 with anchor).
-- `cyl_blast` (`test_verify_cyl_blast_cpu.py`) — grounded in V7 / #82 against the circular symmetry of
-  the self-similar blast front, the Athena/Athena++ blast benchmark's symmetry oracle (promoted to
-  Layer 1).
-- `cyl_field_loop` (`test_verify_cyl_field_loop_cpu.py`) — grounded in V8 / #83: the machine-precision
-  div(B) check is the binding physics oracle, the advected-loop configuration cites Gardiner & Stone
-  2005 (field-loop advection test), and the analytic `test_unit_cyl_mhd_ct_divb` unit test (div(B)=0)
-  is the method-correctness anchor; the `|B|_rms(r)` baseline is a cited-method regression guard for
-  the loop's expected slow numerical diffusion (stays Layer 2 with anchor).
+**Layer 2, `self-consistency`** (AthenaK vs AthenaK, no baseline): `test_verify_maglif_smoke_cpu.py`,
+`test_verify_maglif_smoke_gpu.py`, `test_verify_maglif_b1_tabulated_cpu.py`,
+`test_verify_maglif_b1_operators_gpu.py`, `test_unit_fld_grey_local_chi_cpu.py`,
+`test_unit_fld_local_opacity_refresh_cpu.py`, `test_unit_fld_opacity_local_wiring_cpu.py`.
+
+**Open verification gap.** The grid-convergence bands (`CONV_*_RTOL` in
+`cylindrical/maglif_grid_convergence.py`) are not grounded: `test_unit_maglif_grid_convergence_cpu.py`
+has no Layer-1 method anchor (its TODO is in the row), and the binding grid-convergence assert in
+`test_verify_maglif_b1_coupled_gpu.py` rests on the same bands. Every Layer-2 row other than
+`test_unit_maglif_grid_convergence_cpu.py` names at least one Layer-1 anchor. Two Layer-1 rows also
+carry binding self-convergence asserts with no external reference
+(`test_verify_multigroup_lf_convergence_cpu.py`) or an AMR-vs-uniform match
+(`test_verify_maglif_amr_cpu.py`); their rows say so.
+
+**Experimental comparisons that are reported, not asserted.** In the scorecard with
+`binding=False`: B1 Sinars curve (`test_verify_maglif_mrt_cpu.py`,
+`test_verify_maglif_b1_sinars_gpu.py`); B2 McBride curve, still pending (`test_verify_maglif_mmrt_cpu.py`)
+and `growth_fraction` (`test_verify_maglif_b2_ellison_cpu.py`); B3 growth factor, velocity ratio and
+trajectories (`test_verify_maglif_rm_anchor_cpu.py`); B4 scalars and trajectory
+(`test_verify_maglif_icf_cpu.py`, `test_verify_maglif_b4_icf_si_cpu.py`). Printed only, not in the
+scorecard: the B3 velocity ratio in `test_verify_maglif_rm_si_gpu.py`. `test_verify_maglif_mmrt_gpu.py`
+compares no experimental datum (its scorecard row is `QUALITATIVE-MATCH` with `experiment=None`).
+The only binding simulation-vs-experiment assert in the suite is the B3 `rm_growth_factor` in
+`test_verify_maglif_rm_si_gpu.py` (GPU only, not in CPU CI).
+
+**Corrections made in #227.** The previous index (last edited 2026-05-30) said the B1/B2/B3 coupled
+benchmarks had `GROWTH_MIN` "re-anchored 1.5→1.3". In the code, the B1 and B2 `_cpu` surrogates
+**deleted** `GROWTH_MIN` and only report the experiment curve; only the B3 `_cpu` surrogate asserts
+`GROWTH_MIN = 1.3`; the faithful B1 GPU run still asserts `GROWTH_MIN = 1.5`. The previous index also
+said the B3 GPU test "validates" the shock/interface velocity ratio; the code prints it and does not
+assert it.
+
+### History of the adoption-time gaps
+
+The four snapshot-only tests flagged when ADR-0008 was adopted were grounded by V-series slices:
+planar `sod` (V4 / #79, now Layer 1), `cyl_aniso_ring` (V6 / #81, Layer 2 with anchors), `cyl_blast`
+(V7 / #82, now Layer 1), and `cyl_field_loop` (V8 / #83, Layer 2 with the div(B) anchor).

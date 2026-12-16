@@ -16,7 +16,8 @@ Planck-emission -- reverse of the synthetic fixture, mapped correctly), that gro
 bounds are ascending, every stored opacity is positive, and out-of-range queries clamp to
 table edges.  The binary exits 0 iff every check passes.
 
-Oracle: Layer 1 -- independent re-derivation (ionmix_cn4_decode, the opacplot2 reference
+Oracle: Layer 1 -- other-code.  Independent re-derivation (ionmix_cn4_decode, the
+opacplot2 reference
 format), cross-checked against the C++ reader and anchored by physical invariants
 (ascending group bounds, positive opacities, edge clamping).  References: opacplot2 cn4
 format; tables Al/Be/D supplied by the developer.

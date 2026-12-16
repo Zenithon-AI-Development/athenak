@@ -28,6 +28,11 @@ visibly different rate (or not at all).  The test:
   * plots R_sim / R_thinshell / v_sim vs t and saves/diffs a golden regression baseline.
 
 Auto-collected by run_test_suite.py (module name contains ``_cpu``).
+
+Oracle: Layer 1 -- analytic. Binding: the simulated liner trajectory R(t) matches the
+thin-shell (slug) ODE m_l d^2R/dt^2 = -mu0^2 I^2/(4 pi R) integrated with the same I(t),
+m_l and R0 (relative error < TRAJ_RTOL), plus monotone implosion. The harness.verify
+baseline is a regression guard only.
 """
 
 # Modules

@@ -11,7 +11,14 @@ contour amplitude vs the normalized interface displacement kz*dr, measured relat
 post-shock compression minimum), and the dimensionless shock/interface velocity ratio,
 then records both against the committed B3 oracle (scorecard + experiment overlay).
 
-Oracle (Layer-1, ADR-0008): the EXPERIMENT, via the committed ground-truth datums in
+Oracle: Layer 2 -- self-snapshot.  Binding: the harness.verify baseline plus the
+qualitative convergence signature (finite state, rod converges and rebounds, seeded mode
+present and dominant).  Both B3 observables and the trajectories are REPORTED
+(binding=False).  Method-correctness anchors: test_verify_maglif_rm_si_gpu (Layer 1,
+GPU), test_verify_driven_liner_cpu.  TODO(#119): the binding magnitude assert stays on
+the GPU SI run.
+
+Reported experiment comparison (ADR-0008): the EXPERIMENT, via the committed datums in
 ``verification/ground_truth/b3_convergent_rm_knapp_2020.json`` (P. F. Knapp et al., Phys.
 Plasmas 27, 092707, 2020; SAND2020-10207J, open access).
 

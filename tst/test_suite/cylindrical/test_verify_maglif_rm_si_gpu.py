@@ -2,7 +2,10 @@
 SI-dimensional converging Richtmyer-Meshkov QUANTITATIVE-ANCHOR verification (Ellison
 benchmark 3 / Knapp 2020; issue #119/[C2]).  GPU paper-resolution-AMR replication.
 
-Oracle (Layer-1, ADR-0008): the EXPERIMENT, via the committed ground-truth datums in
+Oracle: Layer 1 -- literature.  Binding: rm_growth_factor vs Knapp 2020 (asserted);
+the shock/interface velocity ratio is only PRINTED (not asserted, not in the
+scorecard).  The EXPERIMENT, via the
+committed ground-truth datums in
 ``verification/ground_truth/b3_convergent_rm_knapp_2020.json`` (P. F. Knapp et al., Phys.
 Plasmas 27, 092707, 2020; SAND2020-10207J, open access).  This test runs the
 SI-dimensional converging-RM problem generator (``inputs/maglif_rm_si.athinput``: Knapp's
@@ -10,13 +13,16 @@ target: a magnetically driven Be liner piston, a liquid-deuterium working fluid,
 on-axis Be rod carrying a lambda=300 um, h0=15 um axial perturbation) on the GPU at
 static-SMR ("paper") resolution, and validates the DIMENSIONLESS, convergence-governed
 observables against the digitized experimental anchors within the tolerance band
-``max(experimental_error, digitization_error)``:
+``max(experimental_error, digitization_error)`` (only the growth factor is asserted):
 
   * rm_growth_factor (the quantitative anchor): the seeded-mode amplitude growth factor
     over the radiographed first-shock phase, measured relative to the post-shock
     (compression-minimum) amplitude exactly as the experiment defines it (Fig. 8: growth
     vs the normalized interface displacement kz*dr).  Experimental anchor 4.8 (band 1.92).
-  * rm_shock_interface_velocity_ratio (PDV consistency): the transmitted-shock to
+  * rm_shock_interface_velocity_ratio (PDV consistency, printed only, NOT asserted: an
+    ideal gamma-law EOS cannot reproduce the Be Hugoniot; only the sign check that
+    the shock leads the interface inward is asserted, and only when >= 3 shock
+    samples are tracked): the transmitted-shock to
     interface velocity ratio V_S,T / v_i -- an EOS-robust, dimensionless shock-strength
     anchor set by the Atwood number + shock jump conditions.  Anchor 1.369 (band 0.16).
 

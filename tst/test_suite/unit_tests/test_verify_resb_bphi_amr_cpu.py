@@ -20,7 +20,7 @@ never regrids; the per-substage c/f exchange is what carries the operator across
 refinement boundary. Single rank, so the per-block explicit dt is reduced globally on the
 rank -> one RKL2 stage count.
 
-Oracle: Layer 1 -- analytic (see test_verify_resb_bphi_multiblock_cpu).
+Oracle: Layer 1 -- analytic.  (See test_verify_resb_bphi_multiblock_cpu).
 
 Auto-collected by run_test_suite.py (module name contains ``_cpu``).
 """

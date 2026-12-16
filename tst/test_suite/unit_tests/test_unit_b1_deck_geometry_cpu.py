@@ -17,6 +17,10 @@ OUTER radius as ``r(z) = r_o + delta sin(2 pi z / lambda)``), which the deck alr
 right; asserting it here keeps it that way.
 
 Pure-python deck audit: no build, no run.
+
+Oracle: Layer 1 -- literature. The committed deck must match the stated Series-1 target
+of Ellison et al. 2025 (arXiv:2504.10760) sec. 3.1 / Sinars et al. 2011 (Phys. Plasmas
+18, 056301): r_in 2.876 mm, r_out 3.168 mm, lambda 400 um, delta 20 um.
 """
 
 import os

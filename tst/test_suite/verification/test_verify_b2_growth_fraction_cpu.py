@@ -16,7 +16,8 @@ band.  It pins:
 * that a reported (non-binding) row + the overlay render without hard-failing -- the
   report-only contract (#155: never hard-fail; escalate a persistent miss as a note).
 
-Oracle: Layer 1 -- literature (experiment), via ``GroundTruthOracle``.  Auto-collected by
+Oracle: Layer 1 -- literature.  The committed experimental datum (via
+``GroundTruthOracle``); component test, no simulation.  Auto-collected by
 run_test_suite.py (module name contains ``_cpu``).
 """
 

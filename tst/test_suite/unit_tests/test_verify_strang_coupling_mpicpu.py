@@ -18,7 +18,7 @@ the volume-weighted total energy (E_r + E_gas) across the cross-rank exchange.
 The pgen MPI_Allreduce's the conserved total so every rank checks the same value and
 exits consistently; pass iff the run exits 0.
 
-Oracle: Layer 1 -- exact conservation of a conserved scalar (see _cpu for details).
+Oracle: Layer 1 -- analytic.  Exact conservation of a conserved scalar (see _cpu).
 
 Auto-collected by run_test_suite.py under --mpicpu (module name contains ``_mpicpu``).
 """

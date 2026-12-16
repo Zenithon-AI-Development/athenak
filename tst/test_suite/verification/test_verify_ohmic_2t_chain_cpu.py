@@ -23,6 +23,11 @@ in E_tot -> ions untouched).  The test asserts:
   * the closed system me + e_ele + e_ion + E_r is conserved to machine precision.
 
 Auto-collected by run_test_suite.py (module name contains ``_cpu``).
+
+Oracle: Layer 1 -- analytic. Binding: the (E_r, e_ele) trajectory matches an RK4
+integration of the coupled Ohmic -> electron -> radiation ODE (rtol 0.08), e_ion stays
+constant to 1e-9 and the closed system is conserved to 1e-9 (exact energy identities).
+The harness.verify baseline is a regression guard only.
 """
 
 # Modules
