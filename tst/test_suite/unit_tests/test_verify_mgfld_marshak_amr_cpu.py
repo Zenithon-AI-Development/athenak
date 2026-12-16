@@ -15,7 +15,7 @@ profiles across a coarse/fine boundary AND conserves energy across it (battery 4
 Static refinement => the mesh never regrids (dynamic-regrid array registration is pinned
 separately by test_verify_mgfld_regrid, #111/[A4]).
 
-Oracle: Layer 1 -- analytic (see test_verify_mgfld_marshak_multiblock_cpu for the waves).
+Oracle: Layer 1 -- analytic.  See test_verify_mgfld_marshak_multiblock_cpu (the waves).
 
 Auto-collected by run_test_suite.py (module name contains ``_cpu``).
 """

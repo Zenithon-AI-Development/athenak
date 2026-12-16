@@ -16,7 +16,9 @@ both dispatch branches the benchmark uses:
   ``scorecard.record_result`` as a non-binding row (the live path once #122 digitizes the
   figure).
 
-Oracle: Layer 1 -- literature (experiment), via ``GroundTruthOracle``. Auto-collected by
+Oracle: n/a -- infrastructure.  Pending/populated dispatch logic: the committed B2
+datum has no value yet (pending), and the populated branch runs on synthetic points;
+no physical result, no simulation. Auto-collected by
 run_test_suite.py (module name contains ``_cpu``).
 """
 

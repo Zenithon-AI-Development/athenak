@@ -15,8 +15,11 @@ stiffness beyond the 44.8 g/cc table edge (where edge-clamping made dP/drho = 0)
 floor-dominated closure pressure at the collapse state, bare-table hot states, and an
 untouched Te inversion.
 
-Oracle: Layer 2 -- hardcoded first-principles values (CODATA hbar/m_e, Z*=3, Al ion
-mass, B1 units) computed outside the implementation.
+Oracle: Layer 1 -- analytic.  The floor K = (2/5)(hbar^2/2 m_e)(3 pi^2)^(2/3)
+(Z* rho_u/m_ion)^(5/3)/(rho_u v_u^2) and P = K (rho^(5/3) - rho0^(5/3)) are hard-coded
+from values computed outside the implementation (CODATA hbar/m_e, Z*=3, Al ion mass,
+B1 units): K = 5.0029e-5, P(23/46/164 code) = 9.256e-3 / 2.950e-2 / 2.458e-1.  The
+floor(46)/floor(23) ratio is the closed-form rho^(5/3) value 3.1866.
 """
 
 # Modules

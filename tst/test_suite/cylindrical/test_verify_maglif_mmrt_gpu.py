@@ -35,6 +35,15 @@ The COUPLED multi-mode run is the _cpu benchmark (#116/[B3], #143).
 
 GPU-only (``_gpu`` suffix): built+run with CUDA; auto-collected by ``run_test_suite.py
 --gpu`` (excluded from CPU CI).  Heavy GPU CI harness is #123/[C6].
+
+Oracle: Layer 2 -- self-snapshot. Binding: the harness.verify baseline plus qualitative
+gates (finite state, seed RMS, convergence, front inward, driven-surface growth, driven
+> fuel-side growth, multi-mode participation, radiograph modulation grows). No
+experimental datum is compared: the scorecard gets a QUALITATIVE-MATCH row with
+experiment=None (binding=False). Method-correctness anchors:
+test_verify_driven_liner_cpu and
+test_verify_cyl_lwave_cpu (cylindrical MHD core). TODO(#155): a soft quantitative B2
+anchor (McBride fit laws) is reported, not asserted.
 """
 
 # Modules

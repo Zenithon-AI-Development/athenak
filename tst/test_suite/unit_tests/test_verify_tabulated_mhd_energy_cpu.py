@@ -23,7 +23,7 @@ The pgen's finalize hook then asserts:
 The .cn4 path is passed as an absolute-path command-line override because the unit-test
 binary runs from tst/build_unit/<name>/src.
 
-Oracle: Layer 1 -- method-independent analytic anchors (exact conservation of two
+Oracle: Layer 1 -- analytic.  Method-independent anchors (exact conservation of two
 conserved integrals + the table's own forward/inverse round-trip on the final state).
 References: tabulated EOS inversion; FLASH IONMIX aluminum table (al-imx-004.cn4).
 """

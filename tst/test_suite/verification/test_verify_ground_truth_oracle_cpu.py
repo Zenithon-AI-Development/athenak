@@ -11,7 +11,7 @@ max(experimental error, digitization error). The experiment is the oracle; FLASH
 HYDRA values, where present, are stored only as secondary reference and never as the
 binding ground truth.
 
-Oracle: Layer 1 -- literature (experiment).  The ground truth is the digitized/stated
+Oracle: Layer 1 -- literature.  The ground truth is the digitized/stated
 experimental data from the primary Sandia papers (Sinars PoP 18,056301 (2011);
 McBride PRL 109,135004 (2012) / PoP 20,056309 (2013); Knapp PoP 24,042708 (2017);
 Knapp PoP 27,092707 (2020)), per ADR-0008.  This module verifies the oracle's load /

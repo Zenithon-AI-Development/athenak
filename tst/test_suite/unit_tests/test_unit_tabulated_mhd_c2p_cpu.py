@@ -15,7 +15,7 @@ cons->prim->cons round-trip that conserves total energy + the electron-energy sc
 (AC#2).  The .cn4 path is passed as an absolute-path command-line override because the
 unit-test binary runs from tst/build_unit/<name>/src.
 
-Oracle: Layer 1 -- analytic round-trip.  Seeding the conserved electron/ion internal
+Oracle: Layer 1 -- analytic.  Round trip: seeding the conserved electron/ion internal
 energies from known (rho, T_e, T_i) via the table's forward lookups and inverting them
 back through ConsToPrim2T must recover the same temperatures (the same monotone e->T
 round-trip the cons_to_prim_2t unit test verifies, now with the real Al table); the

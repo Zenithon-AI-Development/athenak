@@ -19,6 +19,10 @@ perturbation, calls the real CoupleResbBphiToB0(), and asserts div(B) is still ~
 with the per-slice write b2f(j)=bphi(j); GREEN with the phi-uniform-delta write), that the
 write applied the axisymmetric increment, and that every face collapsed to the intended
 phi-uniform target (the physical phi-mean diffusion is kept, only the phi noise dropped).
+
+Oracle: Layer 1 -- analytic. div(B) of the cylindrical finite-volume field stays at
+round-off (< 1e-10) after the write-back, and each face equals the intended phi-uniform
+target (< 1e-10).
 """
 
 # Modules

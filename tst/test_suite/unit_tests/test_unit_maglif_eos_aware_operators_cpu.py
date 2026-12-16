@@ -23,6 +23,11 @@ closure ``ConsToPrim2T`` uses, that the faithful B1 run needs (ADR-0012 gap c):
 
 The table path is passed as an absolute-path command-line override because the unit-test
 binary runs from tst/build_unit/<name>/src.
+
+Oracle: Layer 1 -- analytic. Round trip: the EOS-aware conduction temperature recovers
+the node temperature each cell was filled at (1e-9) and equals the table closure T_e
+(1e-12); the ideal-gamma recovery must differ by > 50%. The c_v check (positive, not the
+constant placeholder) is qualitative.
 """
 
 # Modules

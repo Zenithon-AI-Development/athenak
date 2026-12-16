@@ -26,6 +26,10 @@ replication needs:
 
 The trace and table paths are passed as absolute-path command-line overrides because the
 unit-test binary runs from tst/build_unit/<name>/src.
+
+Oracle: Layer 1 -- analytic. The calibrated magnetic pressure equals the closed form
+mu0_SI I^2/(8 pi^2 r^2) at the z2173 peak current, and the table scaling reproduces the
+exact unit factors node-for-node.
 """
 
 # Modules

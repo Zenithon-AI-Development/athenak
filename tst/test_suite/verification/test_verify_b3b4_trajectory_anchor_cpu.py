@@ -29,7 +29,8 @@ It proves:
 * the B4 ``confinement_time`` is **no longer pending** and the scalar oracle compares it
   (14 ns +/- band) without raising ``PendingDatumError``.
 
-Oracle: Layer 1 -- literature (experiment), via ``GroundTruthOracle``. Auto-collected by
+Oracle: Layer 1 -- literature.  The committed experimental datum (via
+``GroundTruthOracle``); component test, no simulation. Auto-collected by
 run_test_suite.py (module name contains ``_cpu``).
 """
 

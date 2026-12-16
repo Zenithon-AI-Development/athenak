@@ -15,8 +15,12 @@ solid liner is opaque (chi within the physical band of the old frozen constant) 
 the tenuous vacuum gap is >= 1e3 x more transparent (#204), chi tracks the live
 temperature, and a positive floor guards the operator's 1/chi.
 
-Oracle: Layer 1 -- structural/physical on the real table: public-lookup-chain
-equivalence, the liner/gap transparency ordering, temperature liveness, and the floor.
+Oracle: Layer 2 -- self-consistency.  On the real table: the refreshed chi equals the
+same chain recomputed through AthenaK's public lookups (1e-12), plus the liner/gap
+transparency ordering, a physical band for the liner, temperature liveness, and the
+floor.  Method-correctness anchors: test_unit_grey_opacity_mean_cpu,
+test_unit_ionmix_cn4_opacity_cpu.  TODO: an independent chi(rho,Te) value from the
+python cn4 decode.
 """
 
 # Modules

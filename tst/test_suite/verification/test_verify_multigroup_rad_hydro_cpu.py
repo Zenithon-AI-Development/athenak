@@ -33,6 +33,13 @@ genuine cross-check.  Per-group extinctions and group boundaries are read back f
 pgen's groups file (so the oracle uses the actual table lookups).
 
 Auto-collected by run_test_suite.py (module name contains ``_cpu``).
+
+Oracle: Layer 1 -- analytic. Binding: the relaxation trajectories match an RK4
+integration of the coupled multigroup ODE (rtol 0.08), the end state matches the
+closed-form Planck-spectrum equilibrium E_g = a T_eq^4 [F(x_{g+1}) - F(x_g)] (F from an
+independent quadrature), total energy is conserved to 1e-9, and in the Marshak front the
+local Planck lock holds to 5e-3. The harness.verify baselines are a regression guard
+only.
 """
 
 # Modules

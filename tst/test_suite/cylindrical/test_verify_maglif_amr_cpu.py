@@ -41,8 +41,10 @@ The test asserts the three acceptance criteria of #43:
 Auto-collected by run_test_suite.py (module name contains ``_cpu``).  Serial (_cpu): the
 history rank-reduction is the identity, so the max columns report true global maxima.
 
-Oracle: Layer 1 -- the conservation identity div(B)=0 (boundary-independent) is binding;
-the uniform-grid run is the reference for the dynamical match.  The
+Oracle: Layer 1 -- analytic.  The identity div(B)=0 (boundary-independent) is binding;
+the uniform-grid run is the reference for the dynamical match (RADIUS_RTOL /
+MAXDENS_RTOL: self-consistency, AthenaK AMR vs AthenaK uniform grid, resting on the
+uniform-grid MHD anchors test_verify_cyl_lwave_cpu / test_verify_driven_liner_cpu).  The
 harness.verify baseline is a regression guard on the (deterministic) AMR + uniform
 trajectories.  References: ADR-0004 (AMR note); Balsara, JCP 174, 614 (2001); Toth & Roe,
 JCP 180, 736 (2002); FLASH MagLIF arXiv:2504.10760.

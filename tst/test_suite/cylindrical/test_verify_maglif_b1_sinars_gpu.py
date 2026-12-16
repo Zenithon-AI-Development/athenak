@@ -50,6 +50,14 @@ The coupled radiation-conduction stack is OFF here (see inputs/maglif_b1_sinars.
 
 GPU-only (``_gpu`` suffix): built+run with CUDA; auto-collected by ``run_test_suite.py
 --gpu`` (excluded from CPU CI).  Heavy GPU CI harness is #123/[C6].
+
+Oracle: Layer 2 -- self-snapshot. Binding: the harness.verify baseline plus the
+qualitative single-mode signature (finite state, convergence, front inward, seed
+amplitude, a_outer growth > GROWTH_MIN = 1.5x, seeded-mode dominance, radiograph
+modulation grows, pert_amp = 0 control stays 1-D). The Sinars-2011 curve comparison
+(Phys. Plasmas 18, 056301) is REPORTED only (binding=False). Method-correctness anchors:
+test_unit_maglif_si_calibration_cpu and test_verify_driven_liner_cpu. TODO(#120): flip
+the Sinars curve verdict to a binding assert.
 """
 
 # Modules

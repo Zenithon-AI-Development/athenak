@@ -19,7 +19,8 @@ in the regrid path, the field on refined / de-refined blocks is never re-mapped 
 uninitialized) and the total is not conserved -- so this test is red without the
 registration and green with it.
 
-Oracle: Layer 1 -- conservation. A conservative restriction/prolongation preserves the
+Oracle: Layer 1 -- analytic.  Conservation: a conservative restriction/prolongation
+preserves the
 volume-weighted integral exactly (to round-off), and the insulated diffusion preserves it
 too, so the total radiation energy is invariant across a regrid.
 

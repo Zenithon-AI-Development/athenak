@@ -10,6 +10,11 @@ This run also exercises the `axis` (r=0 axisymmetric) boundary condition at inne
 
 Auto-collected by run_test_suite.py (no runner edits) because the module name contains
 ``_cpu``.  See inputs/cylindrical/cyl_equilibrium.athinput.
+
+Oracle: Layer 1 -- analytic. A uniform static medium is an exact equilibrium of the
+cylindrical equations (the geometric source cancels the flux divergence); binding:
+max|v_r|, max|v_phi| < 1e-10 and density/energy unchanged to 1e-12 after the run. No
+harness.verify baseline.
 """
 
 # Modules

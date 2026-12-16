@@ -19,7 +19,7 @@ regrids -- the operator diffuses the live conserved field, which is already
 AMR-regrid-registered as the MHD field, so dynamic regrid needs no new code; the per-
 substage c/f exchange is what carries the operator across the refinement boundary.
 
-Oracle: Layer 1 -- analytic (see test_verify_aniso_conduction_multiblock_cpu).
+Oracle: Layer 1 -- analytic.  (See test_verify_aniso_conduction_multiblock_cpu).
 
 Auto-collected by run_test_suite.py (module name contains ``_cpu``).
 """

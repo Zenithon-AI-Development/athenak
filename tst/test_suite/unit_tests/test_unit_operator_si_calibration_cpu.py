@@ -28,6 +28,10 @@ Anchors verified (ADR-0008 Layer-1 independent oracle):
 
 The opacity table path is passed as an absolute-path command-line override because the
 unit-test binary runs from tst/build_unit/<name>/src (a relative path would not resolve).
+
+Oracle: Layer 1 -- literature. The calibrated resistivity and conductivity match the NRL
+Plasma Formulary / Spitzer-Harm values at a known state, and the opacity coefficient
+matches the real Al IONMIX cn4 node converted to code units.
 """
 
 # Modules

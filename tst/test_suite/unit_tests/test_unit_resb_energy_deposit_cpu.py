@@ -22,6 +22,10 @@ branching on the active resb_deposit_heat gate -- asserts:
                                the electrons did NOT gain the heat, ions unchanged;
   deposit ON  (#193):          TOTAL energy conserved to round-off, electrons gained
                                exactly the dissipated field energy, ions unchanged.
+
+Oracle: Layer 1 -- analytic. Exact energy-budget identities: deposit ON -> dE_tot = 0
+and dE_ele = dE_field to round-off, ions unchanged; deposit OFF -> dE_tot = -dE_field,
+electrons and ions unchanged.
 """
 
 # Modules

@@ -21,7 +21,8 @@ and RUNS THE DRIVER (nlim>0) in two modes, asserting each exits 0 (all checks pa
   hydro) on TWO MeshBlocks.  The volume-weighted total energy sum_i (E_r,i + E_gas,i) dV
   (radiation + gas, the two species) is conserved to round-off across the run.
 
-Oracle: Layer 1 -- (uniform) closed-form backward-Euler quartic (the #23 point-implicit
+Oracle: Layer 1 -- analytic.  (uniform) closed-form backward-Euler quartic (the #23
+point-implicit
 coupling, applied on the host); (bump) exact conservation of a conserved scalar.  Both are
 method-independent analytic anchors (ADR-0008).
 

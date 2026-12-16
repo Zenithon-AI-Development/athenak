@@ -23,9 +23,12 @@ Strang super-step on a multi-block coupled run.  It asserts:
   3. the liner converges (bulk inward implosion has begun); and
   4. the seeded single MRT mode is present and grows on the magnetically-driven interface.
 
-Oracle: Layer-2 self-consistency / qualitative-signature (ADR-0008).  The Layer-1 anchors
-are the quantitative benchmarks (#116/[B3], experiment-anchored); this guard only checks
-the coupled plumbing still produces the right qualitative shape cheaply.  Auto-collected
+Oracle: Layer 2 -- self-consistency.  Qualitative signature only (no baseline): finite
+state, sane species-split energy budget, liner converges, seeded mode grows.  This guard
+only checks the coupled plumbing still produces the right qualitative shape cheaply.
+Method-correctness anchors: test_verify_strang_coupling_cpu and
+test_verify_driven_liner_cpu.  TODO(#120): the experiment-anchored binding assert.
+Auto-collected
 by run_test_suite.py (module name contains ``_cpu``).
 """
 

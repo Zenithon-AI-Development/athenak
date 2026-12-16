@@ -15,7 +15,8 @@ its reader reproduces them, that Zbar stays in [0,Z], that electron specific ene
 monotone in T (so e->T inverts), that the inversion round-trips, and that out-of-range
 queries clamp to the table edges.  The binary exits 0 iff every check passes.
 
-Oracle: Layer 1 -- independent re-derivation.  The reference values come from a second,
+Oracle: Layer 1 -- other-code.  Independent re-derivation: the reference values come
+from a second,
 independent decode of the same cn4 bytes (ionmix_cn4_decode, the opacplot2 reference
 format), cross-checked against the C++ reader; physical invariants (Zbar in [0,Z], e(T)
 monotone, round-trip, edge clamping) anchor it.  References: FLASH IONMIX / opacplot2 cn4

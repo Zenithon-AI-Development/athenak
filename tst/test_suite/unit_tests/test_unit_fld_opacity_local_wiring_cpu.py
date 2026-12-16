@@ -13,7 +13,12 @@ operator (EnableLocalChi), and MHD::RefreshFldLocalChi() fills it from the live 
 a two-zone liner|vacuum state refreshes to an opaque liner and a >= 1e3 x more
 transparent gap, ghosts included.
 
-Oracle: Layer 1 -- structural/physical through the production member path.
+Oracle: Layer 2 -- self-consistency.  Wiring flags set, the chi field allocated and
+registered, chi positive, and liner chi >= 1e3 x gap chi, through the production
+member path (no reference value).  Method-correctness anchors (Layer 1):
+test_unit_grey_opacity_mean_cpu and test_unit_ionmix_cn4_opacity_cpu; the chi values
+themselves are covered by test_unit_fld_local_opacity_refresh_cpu (Layer 2).  TODO: an
+independent chi(rho,Te) value, as for the refresh test.
 """
 
 # Modules

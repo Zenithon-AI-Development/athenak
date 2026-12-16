@@ -35,6 +35,11 @@ wired together correctly.  The test:
   * plots I / V_load / Phi / R(t) and saves/diffs a golden regression baseline.
 
 Auto-collected by run_test_suite.py (module name contains ``_cpu``).
+
+Oracle: Layer 1 -- analytic. Binding: the exact flux-conservation integral L I + Phi =
+V_oc t of the pure-inductor loop (residual < 2%), Faraday's law V_load = d(Phi)/dt, and
+the liner trajectory vs the thin-shell ODE driven by the measured I(t) (closed form;
+arXiv:2504.10760 circuit). The harness.verify baseline is a regression guard only.
 """
 
 # Modules

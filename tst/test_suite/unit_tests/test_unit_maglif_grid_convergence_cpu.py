@@ -15,6 +15,12 @@ with the div(B) runaway fixed, the refined and 2x legs converge to 0.11% on peak
 pins the verdict that lets the gate flip that AC to BINDING:
   * refined <-> 2x  -> CONVERGED  (green: every binding metric within band), and
   * paper  <-> refined -> NOT converged (the under-resolved signal the gate must reject).
+
+Oracle: Layer 2 -- self-snapshot. The inputs are AthenaK's own recorded #195 bracket
+numbers (hard-coded), so this pins the band arithmetic and the verdict on that data, not
+an independent truth. Method-correctness anchor: none (the helper is plain relative
+deviation arithmetic). TODO: ground the 5% rho_max band in a Richardson error estimate
+from a third grid leg.
 """
 
 # Modules

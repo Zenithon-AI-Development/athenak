@@ -79,3 +79,12 @@ correctness, and silently blesses a wrong answer. (b) Deleting all snapshot test
 `harness.verify` regression guard is valuable layered on a Layer-1 oracle, and as a documented stopgap
 for a not-yet-grounded method, provided the gap is recorded with a method-correctness anchor and a
 `TODO`.
+
+**Amendment (2026-12-16, #227) — enforcement and two extra oracle types.** The index is now checked
+by the style gate (`tst/test_suite/style/test_verification_index.py`): every test module under the
+three directories above must carry a parseable `Oracle:` line, have exactly one row in
+`docs/verification.md`, and the row's Layer / type must equal the docstring's. Two types are
+added because some tests fit none of the four above, and calling them `self-snapshot` would be
+false: `Layer 2 -- self-consistency` (AthenaK compared with AthenaK — a control run, a second code
+path or a qualitative signature — with no committed baseline; the Layer-2 anchor rule still
+applies) and `n/a -- infrastructure` (harness/scaffold tests with no physical result).

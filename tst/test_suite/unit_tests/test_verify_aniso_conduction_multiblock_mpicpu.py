@@ -14,7 +14,7 @@ keeps heat field-aligned across MPI-rank boundaries.
 The pgen MPI_Allreduce's every comparison so all ranks check identical global values and
 exit consistently; pass iff the run exits 0.
 
-Oracle: Layer 1 -- analytic (see test_verify_aniso_conduction_multiblock_cpu for the
+Oracle: Layer 1 -- analytic.  (See test_verify_aniso_conduction_multiblock_cpu for the
 field-aligned eigenmode + ring oracle).
 
 Auto-collected by run_test_suite.py under --mpicpu (module name contains ``_mpicpu``).

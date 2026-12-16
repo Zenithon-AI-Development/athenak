@@ -24,6 +24,13 @@ shared verification harness:
      ``D = c/(3 chi)``, and that the matter is heated to local equilibrium.
 
 Auto-collected by run_test_suite.py (module name contains ``_cpu``).
+
+Oracle: Layer 1 -- analytic. Binding: the relaxation matches an RK4 integration of the
+coupled grey ODE, the end state matches the closed-form equilibrium a T_eq^4 + c_v T_eq
+= E_r^0 + e_mat^0, E_r + e_mat is conserved to 1e-9, and the radiating front matches the
+erfc Marshak wave with D = c/(3 chi) (L1 < 1e-2, Linf < 2e-2 of the contrast) with local
+a T^4 = E_r to 1e-3 (Marshak 1958; Zel'dovich & Raizer 1967). The harness.verify
+baselines are a regression guard only.
 """
 
 # Modules

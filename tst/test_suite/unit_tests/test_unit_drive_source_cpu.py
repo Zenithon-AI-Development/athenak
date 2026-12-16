@@ -20,13 +20,13 @@ It also reads the committed faithful z2173 drive trace (tst/inputs/z2173_current
 issue #160/[P3]) through the same ReadCurrentWaveform path the maglif pgen uses and
 asserts the published peak current (~20 MA) and rise time (~100 ns).
 
-Oracle: Layer 1 -- analytic + published-literature.  The prescribed-I(t) waveforms
+Oracle: Layer 1 -- analytic.  (Plus a published-literature check.)  The I(t) waveforms
 (constant / linear_ramp / sin_squared) and a file-tabulated (t, I) waveform
 (piecewise-linear interpolation, end clamping) are checked at known sample points, and
 the driven boundary obeys Ampere's law B_phi = mu0*I/(2*pi*r) (r*B_phi = enclosed current)
 with the nocurrent d_r(r*B_phi)=0 vacuum extrapolation (closed form).  The committed z2173
 trace is anchored to the published load-current characteristics of Z shot z2173
-(M. R. Gomez / R. D. McBride et al., Phys. Rev. Lett. 109, 135004, 2012, Fig. 1(d)):
+(R. D. McBride et al., Phys. Rev. Lett. 109, 135004, 2012, Fig. 1(d)):
 peak ~20 MA, rise ~100 ns.
 """
 
