@@ -92,3 +92,30 @@ flux-limiter-saturated cells — built *only if* measurement on a real run shows
 timestep (ADR-0001) — **not** flux-fusion (which would slow everything else equally) and **not** a global
 reduced speed of light (which distorts thick-interior equilibration). This keeps "absence of a thin-cell
 mitigation" a falsifiable, measured decision rather than a silent assumption.
+
+**Amendment (#230): the multigroup coupling runs in the driver.** The per-cell arrowhead coupling
+used to be called only by a verification pgen, so the driver ran the multigroup FLD operator
+transport-only. It now runs as the Strang-branch task `MatterRadCouplingMGHalf`. It is gated by
+`<mhd> mgfld_coupling` (default off, needs `mgfld_operator_split` and `strang_split`) and wraps the
+super-step as half steps next to the grey coupling (`cpl → cplmg → sts … sts → cplmg → cpl`).
+- **Matter target:** the gas internal energy `E − KE − ME` (KE and ME from the face-averaged field),
+  or with `mgfld_ele_energy` the electrons (`e_ele` and `E`, `e_ion` untouched).
+- **Closure:** ideal `e = mgfld_cv T` through the arrowhead solve. The e-i term is left out because
+  #234 owns that exchange. With `mgfld_eos_aware` (tabulated_3t, electrons only), the balance is
+  solved on the table's own `ρ e_e(ρ,T)` with no linearisation (`MultigroupElectronExchangeTable`),
+  like the grey #233 solve. At a table edge, all groups share the capped exchange through one scale
+  factor, so every `E_g` stays ≥ 0.
+- **Opacity:** the per-group Planck extinction `χ_P,g = ρ_bg κ_P,g(ρ_bg, T_bg)` is frozen at the
+  operator's background, like its transport `χ_g`. Per-cell `χ_g` is #217, so this fidelity limit
+  stays visible. The Planck absorption mean is used for both emission and absorption (LTE, Kirchhoff),
+  as in the arrowhead verification pgen; the table's separate emission mean is not used.
+- **Units:** as for the transport `χ_g`, `ρ_bg`, `T_bg` are in table units (g/cc, eV) and `ρ_bg κ` (1/cm)
+  is used as 1/code length with no `<units>` conversion (the grey path converts through
+  `OpacityCodeFromCgs`). `mgfld_arad`, `mgfld_kboltz` (and `mgfld_cv` on the ideal path) must be set in
+  the deck; they are not derived from `<units>`. A dimensional deck must make these consistent itself.
+  Unit conversion for the multigroup operator goes with #217 and #287.
+- **Limits:** grey and multigroup coupling cannot both be on (each would draw the same matter energy).
+  The gas target uses the constant `mgfld_cv` (no tabulated `ρ(c_v,e + c_v,i)` as in the grey path);
+  tabulated runs must target the electrons. The groups are closed at the table's outer bounds, so the
+  equilibrium spectrum is `Σ_g B_g ≤ aT⁴`. Tables with more than `kMaxCoupledGroups` (64) groups are
+  rejected.
