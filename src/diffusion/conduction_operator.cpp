@@ -16,6 +16,7 @@
 #include "mesh/meshblock_pack.hpp"
 #include "coordinates/coordinates.hpp"
 #include "coordinates/coord_geometry.hpp"
+#include "coordinates/cell_locations.hpp"
 #include "bvals/bvals.hpp"
 #include "diffusion/conduction_operator.hpp"
 
@@ -80,6 +81,7 @@ void ConductionOperator::OperatorAction(const DvceArray5D<Real> &u_in,
   int is = indcs.is, ie = indcs.ie;
   int js = indcs.js, je = indcs.je;
   int ks = indcs.ks, ke = indcs.ke;
+  int nx1 = indcs.nx1;
   int nmb1 = pmy_pack->nmb_thispack - 1;
   auto size = pmy_pack->pmb->mb_size;
   auto csys = pmy_pack->pcoord->coord_system;
@@ -107,8 +109,15 @@ void ConductionOperator::OperatorAction(const DvceArray5D<Real> &u_in,
   if (!one_d) {
     par_for("cond_op_flx2", DevExeSpace(), 0, nmb1, ks, ke, js, je+1, is, ie,
     KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+      // physical phi-gradient uses the arc length at the cell-center radius x1v
+      // (CenterWidth2 = x1v*dx2 in cylindrical; = dx2 in Cartesian -> byte-identical).
+      Real x1v = 0.0;
+      if (csys != CoordSystem::cartesian) {
+        x1v = CellCenterX(i-is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
+      }
       Real dtempdx = (TempFromCons(u_in, gm1, m, k, j, i)
-                    - TempFromCons(u_in, gm1, m, k, j-1, i)) / size.d_view(m).dx2;
+                    - TempFromCons(u_in, gm1, m, k, j-1, i))
+                   / CenterWidth2(csys, size.d_view(m).dx2, x1v);
       flx2(m,IEN,k,j,i) = -kappa*dtempdx;
     });
   }
@@ -125,11 +134,21 @@ void ConductionOperator::OperatorAction(const DvceArray5D<Real> &u_in,
   // exactly as the hydro/MHD RKUpdate differences the conserved fluxes.
   par_for("cond_op_div", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
   KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+    // cylindrical face radii / cell-center radius weight the conservative divergence
+    // (#284: without them FluxDivX1 divides 0/0 in cylindrical).  Computed off the
+    // Cartesian path so Cartesian stays byte-identical.
+    Real rm = 0.0, rp = 0.0, x1v = 0.0;
+    if (csys != CoordSystem::cartesian) {
+      Real x1min = size.d_view(m).x1min, x1max = size.d_view(m).x1max;
+      rm  = LeftEdgeX(i-is,   nx1, x1min, x1max);
+      rp  = LeftEdgeX(i+1-is, nx1, x1min, x1max);
+      x1v = CellCenterX(i-is,  nx1, x1min, x1max);
+    }
     Real divf = FluxDivX1(csys, flx1(m,IEN,k,j,i), flx1(m,IEN,k,j,i+1),
-                          size.d_view(m).dx1);
+                          size.d_view(m).dx1, rm, rp);
     if (!one_d) {
       divf += FluxDivX2(csys, flx2(m,IEN,k,j,i), flx2(m,IEN,k,j+1,i),
-                        size.d_view(m).dx2);
+                        size.d_view(m).dx2, x1v);
     }
     if (!one_d && !two_d) {
       divf += FluxDivX3(csys, flx3(m,IEN,k,j,i), flx3(m,IEN,k+1,j,i),
@@ -155,6 +174,7 @@ Real ConductionOperator::ExplicitStableDt() {
   auto &multi_d = pmy_pack->pmesh->multi_d;
   auto &three_d = pmy_pack->pmesh->three_d;
   auto size = pmy_pack->pmb->mb_size;
+  auto csys = pmy_pack->pcoord->coord_system;
   auto &u = cons_;
   Real gm1 = gamma_ - 1.0;
   Real kappa = kappa_;
@@ -172,7 +192,13 @@ Real ConductionOperator::ExplicitStableDt() {
     Real rho = u(m,IDN,k,j,i);
     min_dt = fmin(min_dt, SQR(size.d_view(m).dx1)*rho/(kappa*gm1));
     if (multi_d) {
-      min_dt = fmin(min_dt, SQR(size.d_view(m).dx2)*rho/(kappa*gm1));
+      // cylindrical x2 width is the arc x1v*dx2 (narrow near the axis); = dx2 Cartesian.
+      Real x1v = 0.0;
+      if (csys != CoordSystem::cartesian) {
+        x1v = CellCenterX(i-is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
+      }
+      min_dt = fmin(min_dt, SQR(CenterWidth2(csys, size.d_view(m).dx2, x1v))*rho
+                            /(kappa*gm1));
     }
     if (three_d) {
       min_dt = fmin(min_dt, SQR(size.d_view(m).dx3)*rho/(kappa*gm1));
