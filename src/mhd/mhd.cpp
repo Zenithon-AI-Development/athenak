@@ -600,6 +600,36 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
                 << "coupling uses the constant mrad_cv." << std::endl;
       mrad_eos_aware = false;
     }
+    // #233 (3T consistency 3/4): radiation exchanges energy with the ELECTRONS.  When on,
+    // the backward-Euler exchange is solved for T_e (tabulated: on the table's electron
+    // energy e_e(rho,T), no linearisation -- requires mrad_eos_aware; ideal EOS: the
+    // constant placeholder e_ele = mrad_cv T_e) and the exchanged energy is applied to
+    // e_ele AND E, so E_gas + E_rad stays conserved and e_ion is untouched.  Default
+    // off => byte-identical (the old e_gas exchange, whose heat lands on the ions by
+    // subtraction).
+    mrad_ele_energy = pin->GetOrAddBoolean("mhd","mrad_ele_energy",false);
+    if (mrad_ele_energy) {
+      if (nscalars < 1) {
+        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                  << std::endl << "<mhd> mrad_ele_energy requires nscalars >= 1 (the"
+                  << " e_ele electron internal-energy scalar rides scalar 0)"
+                  << std::endl;
+        std::exit(EXIT_FAILURE);
+      }
+      if (!peos->eos_data.use_e) {
+        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                  << std::endl << "<mhd> mrad_ele_energy requires an EOS that evolves"
+                  << " internal energy (use_e)" << std::endl;
+        std::exit(EXIT_FAILURE);
+      }
+      if (eqn_of_state.compare("tabulated_3t") == 0 && !mrad_eos_aware) {
+        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                  << std::endl << "<mhd> mrad_ele_energy on eos=tabulated_3t requires"
+                  << " mrad_eos_aware=true (T_e and c_v,e from the tabulated closure)"
+                  << std::endl;
+        std::exit(EXIT_FAILURE);
+      }
+    }
     // #204: per-cell Planck absorption chi_a(rho,Te) in place of the frozen constant
     // (which locked the near-massless vacuum gap to radiative equilibrium at solid
     // opacity).  Requires the tabulated_3t closure for the per-cell Te; shares the

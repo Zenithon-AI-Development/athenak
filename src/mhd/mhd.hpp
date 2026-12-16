@@ -289,6 +289,10 @@ class MHD {
   Real mrad_arad = 1.0;      // radiation constant a
   Real mrad_clight = 1.0;    // code-unit speed of light c
   bool mrad_eos_aware = false;  // c_v from the tabulated_3t closure (#183/[P7c]) vs const
+  // #233 (3T consistency 3/4): the grey exchange is with the ELECTRONS -- solved on T_e
+  // with the electron heat capacity, applied to e_ele as well as E.  Default off =>
+  // byte-identical (the exchange then lands on the ions by subtraction).
+  bool mrad_ele_energy = false;
   bool mrad_opacity_local = false;  // #204: per-cell Planck chi_a(rho,Te) vs the frozen
                                     //   constant; shares fld_opac_tbl + the unit convs
 
