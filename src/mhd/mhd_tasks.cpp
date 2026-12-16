@@ -93,6 +93,13 @@ void MHD::AssembleMHDTasks(std::map<std::string, std::shared_ptr<TaskList>> tl) 
       id.opsresb = tl["before_timeintegrator"]->AddTask(&MHD::OperatorSplitResistiveBphi,
                                                         this, none);
     }
+
+    // #234: point-implicit e-i equilibration, one full step per cycle (only when on, so
+    // default runs add no task).
+    if (eiq_coupling) {
+      id.opseiq = tl["before_timeintegrator"]->AddTask(&MHD::EIEquilibrationFull, this,
+                                                       none);
+    }
   } else {
     // ---- STRANG-split path (#115/[B2], ADR-0009): the parabolic composite block is
     // Strang-wrapped around the hyperbolic update as  (1/2 STS) . hydro . (1/2 STS),
@@ -101,14 +108,20 @@ void MHD::AssembleMHDTasks(std::map<std::string, std::shared_ptr<TaskList>> tl) 
     // by the RKL2 substage count.  "before_timeintegrator": (1/2 coupling) -> (1/2 STS);
     // "after_timeintegrator": (1/2 STS) -> (1/2 coupling).  Symmetric => globally 2nd
     // order.  The half-step tasks are no-ops unless their physics is active. ----
-    id.cplb    = tl["before_timeintegrator"]->AddTask(&MHD::MatterRadCouplingHalf, this,
+    // #234: the e-i equilibration half steps wrap the coupling symmetrically:
+    // before = eiq -> cpl -> sts, after = sts -> cpl -> eiq (no-ops unless eiq_coupling).
+    id.eiqb    = tl["before_timeintegrator"]->AddTask(&MHD::EIEquilibrationHalf, this,
                                                       id.savest);
+    id.cplb    = tl["before_timeintegrator"]->AddTask(&MHD::MatterRadCouplingHalf, this,
+                                                      id.eiqb);
     id.strangb = tl["before_timeintegrator"]->AddTask(&MHD::StrangParabolicHalf, this,
                                                       id.cplb);
     id.stranga = tl["after_timeintegrator"]->AddTask(&MHD::StrangParabolicHalf, this,
                                                      none);
     id.cpla    = tl["after_timeintegrator"]->AddTask(&MHD::MatterRadCouplingHalf, this,
                                                      id.stranga);
+    id.eiqa    = tl["after_timeintegrator"]->AddTask(&MHD::EIEquilibrationHalf, this,
+                                                     id.cpla);
   }
 
   // assemble "before_stagen" task list
@@ -716,6 +729,97 @@ TaskStatus MHD::MHDSrcTerms(Driver *pdrive, int stage) {
   }
 
   return TaskStatus::complete;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn TaskStatus MHD::EIEquilibrationHalf / EIEquilibrationFull
+//! \brief #234: electron-ion temperature equilibration over half (Strang wrap) or a full
+//! (Lie path) step.  No-op unless `<mhd> eiq_coupling` is on.
+
+TaskStatus MHD::EIEquilibrationHalf(Driver *, int) {
+  if (eiq_coupling) { ApplyEIEquilibration(0.5*pmy_pack->pmesh->dt); }
+  return TaskStatus::complete;
+}
+
+TaskStatus MHD::EIEquilibrationFull(Driver *, int) {
+  if (eiq_coupling) { ApplyEIEquilibration(pmy_pack->pmesh->dt); }
+  return TaskStatus::complete;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn void MHD::ApplyEIEquilibration
+//! \brief Point-implicit e-i exchange over `dt` in every active cell (eos/
+//! ei_equilibration.hpp): X = dt K (T_e - T_i)/(1 + dt K (1/C_e + 1/C_i)) moves from
+//! e_ele to the ions (E untouched, so e_ion = E - KE - ME - e_ele gains it).  Tabulated:
+//! T_e, T_i, Zbar, c_v,s from the table, X capped at the exchange that equalises the
+//! table temperatures.  Ideal: the species code temperatures f_s (gamma-1) e_s/rho.
+
+void MHD::ApplyEIEquilibration(const Real dt) {
+  auto &indcs = pmy_pack->pmesh->mb_indcs;
+  int is = indcs.is, ie = indcs.ie;
+  int js = indcs.js, je = indcs.je;
+  int ks = indcs.ks, ke = indcs.ke;
+  int nmb1 = pmy_pack->nmb_thispack - 1;
+  auto u = u0;
+  auto b = b0;   // face fields: bcc0 can be stale here (e.g. after the resb write-back)
+  const int eele_idx = nmhd;
+  const bool tab = peos->eos_data.is_tabulated;
+  auto tbl = eos_tbl;
+  const eiq::EIQParams par = eiq_par;
+  const Real gm1 = peos->eos_data.gamma - 1.0;
+  const Real fe = eiq_f_ele, fi = eiq_f_ion;
+  par_for("ei_equil", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
+  KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+    Real rho = u(m,IDN,k,j,i);
+    if (!(rho > 0.0)) return;
+    Real e_ele = u(m,eele_idx,k,j,i);
+    Real ke_d = 0.5*(SQR(u(m,IM1,k,j,i)) + SQR(u(m,IM2,k,j,i)) + SQR(u(m,IM3,k,j,i)))/rho;
+    // magnetic energy from the face-averaged field, as ConsToPrim does
+    Real bx = 0.5*(b.x1f(m,k,j,i) + b.x1f(m,k,j,i+1));
+    Real by = 0.5*(b.x2f(m,k,j,i) + b.x2f(m,k,j+1,i));
+    Real bz = 0.5*(b.x3f(m,k,j,i) + b.x3f(m,k+1,j,i));
+    Real me_d = 0.5*(bx*bx + by*by + bz*bz);
+    Real e_ion = u(m,IEN,k,j,i) - ke_d - me_d - e_ele;
+    if (!(e_ele > 0.0) || !(e_ion > 0.0)) return;   // floors / subtraction noise
+    Real te, ti, ce, ci, zb;
+    if (tab) {
+      te = tbl.Te(rho, e_ele/rho);
+      ti = tbl.Ti(rho, e_ion/rho);
+      ce = rho*tbl.CvEle(rho, te);
+      ci = rho*tbl.CvIon(rho, ti);
+      zb = Kokkos::fmax(tbl.Zbar(rho, te), par.zbar_floor);
+    } else {
+      te = fe*gm1*e_ele/rho;
+      ti = fi*gm1*e_ion/rho;
+      ce = rho/(gm1*fe);
+      ci = rho/(gm1*fi);
+      zb = par.zbar;
+    }
+    if (!(zb > 0.0)) return;
+    Real kc = eiq::ExchangeCoeffCode(par, rho, zb, te, ti);
+    Real x = eiq::PointImplicitExchange(kc, te, ti, ce, ci, dt);
+    // a stiff step (dt K (1/C_e + 1/C_i) >= 1 moves the linearised gap by >= 1/2) can
+    // overshoot on a nonlinear table: cap it there (cheap skip otherwise)
+    bool stiff = (dt*kc*(1.0/ce + 1.0/ci) >= 1.0);
+    if (tab && x != 0.0 && stiff) {
+      // cap at the exchange that equalises the table temperatures:
+      // rho (e_e(T*) + e_i(T*)) = e_ele + e_ion, geometric bisection over [te, ti]
+      Real lo = Kokkos::fmin(te, ti), hi = Kokkos::fmax(te, ti);
+      const Real etot = e_ele + e_ion;
+      for (int it = 0; it < 60; ++it) {
+        Real mid = Kokkos::sqrt(lo*hi);
+        Real h = rho*(tbl.EnergyEle(rho, mid) + tbl.EnergyIon(rho, mid)) - etot;
+        if (h < 0.0) { lo = mid; } else { hi = mid; }
+      }
+      Real x_eq = e_ele - rho*tbl.EnergyEle(rho, Kokkos::sqrt(lo*hi));
+      if (x*x_eq <= 0.0) {
+        x = 0.0;                                     // table says already equal
+      } else if (Kokkos::fabs(x) > Kokkos::fabs(x_eq)) {
+        x = x_eq;
+      }
+    }
+    u(m,eele_idx,k,j,i) -= x;   // E unchanged: the ions gain x by subtraction
+  });
 }
 
 //----------------------------------------------------------------------------------------

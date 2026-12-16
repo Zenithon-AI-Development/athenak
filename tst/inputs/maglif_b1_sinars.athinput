@@ -227,9 +227,15 @@ mrad_opacity_local   = true       # #204: per-cell Planck chi_a(rho,Te) (grey Pl
                                   #   mrad_coupling is on => baseline byte-identical.
 mrad_ele_energy      = false      # #233: the grey exchange is with the ELECTRONS -- solved on the
                                   #   table T_e and applied to e_ele and E (else radiative heat
-                                  #   lands on the ions by subtraction).  Kept off until the
-                                  #   e-i equilibration (#234) gives the ions a path to the
-                                  #   radiation; read only when mrad_coupling is on.
+                                  #   lands on the ions by subtraction).  Read only when
+                                  #   mrad_coupling is on.
+eiq_coupling         = false      # #234: point-implicit electron-ion temperature equilibration
+                                  #   (Spitzer rate, Lee-More Coulomb log).  DECISION: on, per
+                                  #   the paper's model set (Ellison 2025 sec. 2.1.1), together
+                                  #   with mrad_ele_energy.  Kept false here until the B1
+                                  #   Layer-2 baseline and the operator-attribution GPU tests
+                                  #   are recaptured with it (eiq is active in EVERY run of
+                                  #   this deck) -- see #283.
 
 <problem>
 # ---- drive (ADR-0005 mode A): faithful z2173 tabulated load current ----

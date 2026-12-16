@@ -1,0 +1,72 @@
+# AthenaK input file for the electron-ion temperature equilibration test
+# (unit_tests/ei_equil_test, issue #234, 3T consistency 4/4).
+#
+# A uniform, quiescent, unmagnetized hydrogen plasma box (n_i = 1e20 m^-3) with
+# T_e = 2 T_i (code temperature 1 = about 100 eV on the 1T scale), run through the real
+# driver for about one equilibration time.  The Python wrapper
+# (test_unit_ei_equil_cpu.py) selects the leg, the EOS and the Strang/Lie path.
+
+<comment>
+problem   = electron-ion temperature equilibration (#234)
+
+<job>
+basename  = ei_equil_test
+
+<mesh>
+nghost    = 2
+nx1       = 8
+x1min     = 0.0
+x1max     = 500.0        # large cells: the CFL dt is ~1e-2 of the equilibration time
+ix1_bc    = periodic
+ox1_bc    = periodic
+nx2       = 1
+x2min     = -0.5
+x2max     = 0.5
+ix2_bc    = periodic
+ox2_bc    = periodic
+nx3       = 1
+x3min     = -0.5
+x3max     = 0.5
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<meshblock>
+nx1       = 8
+nx2       = 1
+nx3       = 1
+
+<time>
+evolution            = dynamic
+integrator           = rk2
+cfl_number           = 0.3
+nlim                 = -1
+tlim                 = 2000.0    # ~ one equilibration time (code time ~ 7.2e-8 s)
+ndiag                = 100
+
+<mhd>
+eos          = ideal            # tab leg: tabulated_3t
+eos_table    = inputs/ionmix/al-imx-004.cn4   # tab leg only (wrapper: absolute path)
+eos_mass_per_ion = 4.4804e-23   # tab leg: Al ion mass [g]
+gamma        = 1.6666666666666667
+reconstruct  = plm
+rsolver      = llf
+nscalars     = 1                # passive scalar 0 carries e_ele (ADR-0002)
+strang_split = true             # lie leg: false
+eiq_coupling = true             # #234 gate under test (off leg overrides)
+eiq_zbar     = 1.0              # hydrogen
+eiq_mi_si    = 1.67262192369e-27
+eiq_lnlam    = 10.0             # fixed lnL so the NRL oracle is closed form (lnl leg
+                                #   tests the Lee-More default separately)
+
+<units>
+length_cgs   = 1.0
+density_cgs  = 1.67262192369e-10   # rho = 1 <-> n_i = 1e20 m^-3
+velocity_cgs = 1.385e7             # code temperature 1 <-> ~100 eV (1T scale)
+
+<problem>
+check   = relax     # relax | lie | tab | tabrate | off | lnl
+rho0    = 1.0
+Te0     = 1.0       # tab leg: eV
+Ti0     = 0.5
+v0      = 0.0       # uniform x1 velocity (moving/magnetized relax variant)
+B0      = 0.0       # uniform x3 field

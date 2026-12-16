@@ -652,6 +652,70 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
     }
   }
 
+  // #234 (3T consistency 4/4): electron-ion temperature equilibration as a gated,
+  // point-implicit operator-split driver source (Spitzer rate, Lee-More Coulomb log;
+  // eos/ei_equilibration.hpp).  Default off => no task does anything.  Unit chain from
+  // <units> (cgs per code unit): n_i = rho density_cgs/m_i, code time = length/velocity,
+  // code energy density = density velocity^2.  Temperatures: tabulated -> the table T_e,
+  // T_i [eV] and Zbar(rho,T_e); ideal -> the species code temperatures on the 1T scale
+  // (gamma-1) e_int/rho = (1+Z) k T/m_i (as #232), Z = eiq_zbar.
+  eiq_coupling = pin->GetOrAddBoolean("mhd","eiq_coupling",false);
+  if (eiq_coupling) {
+    if (nscalars < 1 || !peos->eos_data.use_e) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                << std::endl << "<mhd> eiq_coupling requires nscalars >= 1 (e_ele rides"
+                << " scalar 0) and an EOS that evolves internal energy" << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
+    const bool tab3t = (eqn_of_state.compare("tabulated_3t") == 0);
+    if (pmy_pack->pcoord->is_special_relativistic
+        || pmy_pack->pcoord->is_general_relativistic
+        || pmy_pack->pcoord->is_dynamical_relativistic) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                << std::endl << "<mhd> eiq_coupling is Newtonian only" << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
+    if (!pin->DoesBlockExist("units")) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                << std::endl << "<mhd> eiq_coupling needs a <units> block (density_cgs,"
+                << " velocity_cgs, length_cgs): the Spitzer rate is physical"
+                << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
+    Real u_rho = pin->GetOrAddReal("units","density_cgs",1.0);
+    Real u_vel = pin->GetOrAddReal("units","velocity_cgs",1.0);
+    Real u_len = pin->GetOrAddReal("units","length_cgs",1.0);
+    eiq_par.lnlam = pin->GetOrAddReal("mhd","eiq_lnlam",0.0);
+    if (tab3t) {
+      Real mion_g = pin->GetOrAddReal("mhd","eos_mass_per_ion",1.0);
+      eiq_par.mi_si = 1.0e-3*mion_g;
+      // table temperatures are eV
+      eiq_par.t_to_kelvin = pin->GetOrAddReal("mhd","eiq_temp_kelvin",11604.518);
+      // the cold IONMIX Zbar is ~0 below ~1 eV (no free electrons => no coupling in the
+      // cold liner); floor it at eiq_zbar_floor (default: the cold valence ionization
+      // eos_deg_zstar, #209, when given)
+      eiq_par.zbar_floor = pin->GetOrAddReal("mhd","eiq_zbar_floor",
+                               pin->GetOrAddReal("mhd","eos_deg_zstar",0.0));
+    } else {
+      eiq_par.zbar  = pin->GetOrAddReal("mhd","eiq_zbar",1.0);
+      eiq_par.mi_si = pin->GetOrAddReal("mhd","eiq_mi_si",braginskii::kProtonMass);
+      if (!(eiq_par.zbar > 0.0)) {
+        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                  << std::endl << "<mhd> eiq_zbar must be > 0" << std::endl;
+        std::exit(EXIT_FAILURE);
+      }
+      eiq_f_ele = (1.0 + eiq_par.zbar)/eiq_par.zbar;
+      eiq_f_ion = 1.0 + eiq_par.zbar;
+      // code temperature (1+Z) k T/m_i [code velocity^2] -> K
+      eiq_par.t_to_kelvin = SQR(1.0e-2*u_vel)*eiq_par.mi_si
+                            /((1.0 + eiq_par.zbar)*braginskii::kBoltzmann);
+    }
+    eiq_par.ni_per_rho = u_rho/(1.0e3*eiq_par.mi_si)*1.0e6;     // g/cc -> m^-3
+    Real time_s = u_len/u_vel;                                    // code time -> s
+    Real edens_si = 0.1*u_rho*SQR(u_vel);                         // code e -> J/m^3
+    eiq_par.k_to_code = eiq_par.t_to_kelvin*time_s/edens_si;
+  }
+
   // Orbital advection and shearing box BCs (if requested in input file)
   if (pin->DoesBlockExist("shearing_box")) {
     porb_u = new OrbitalAdvectionCC(ppack, pin, (nmhd+nscalars));

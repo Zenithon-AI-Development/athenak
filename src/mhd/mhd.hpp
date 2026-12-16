@@ -18,6 +18,7 @@
 #include "tasklist/task_list.hpp"
 #include "bvals/bvals.hpp"
 #include "eos/eos_table_3t.hpp"  // tabulated 3T (IONMIX) EOS state on the package (#159)
+#include "eos/ei_equilibration.hpp"  // electron-ion temperature equilibration (#234)
 #include "opacity/multigroup_opacity.hpp"  // per-cell grey chi(rho,Te) lookup (#204)
 
 // forward declarations
@@ -64,6 +65,9 @@ struct MHDTaskIDs {
   TaskID strangb;    // half parabolic super-step, before (Strang)
   TaskID stranga;    // half parabolic super-step, after  (Strang)
   TaskID cpla;       // matter-radiation coupling, after  (Strang) -- outside super-step
+  TaskID eiqb;       // e-i equilibration, before (Strang) -- half step (#234)
+  TaskID eiqa;       // e-i equilibration, after  (Strang) -- half step (#234)
+  TaskID opseiq;     // e-i equilibration, full step (Lie path, #234)
   TaskID irecv;
   TaskID copyu;
   TaskID flux;
@@ -293,6 +297,13 @@ class MHD {
   // with the electron heat capacity, applied to e_ele as well as E.  Default off =>
   // byte-identical (the exchange then lands on the ions by subtraction).
   bool mrad_ele_energy = false;
+  // #234 (3T consistency 4/4): point-implicit electron-ion temperature equilibration
+  // (Spitzer rate, Lee-More Coulomb log) as an operator-split driver source.  Default
+  // off => no change.  eiq_f_ele/ion map species energies onto the 1T code-temperature
+  // scale on the ideal EOS (as #232).
+  bool eiq_coupling = false;
+  eiq::EIQParams eiq_par;
+  Real eiq_f_ele = 1.0, eiq_f_ion = 1.0;
   bool mrad_opacity_local = false;  // #204: per-cell Planck chi_a(rho,Te) vs the frozen
                                     //   constant; shares fld_opac_tbl + the unit convs
 
@@ -343,6 +354,9 @@ class MHD {
   // point-implicit coupling HALF step (outside the super-step).
   TaskStatus StrangParabolicHalf(Driver *d, int stage);
   TaskStatus MatterRadCouplingHalf(Driver *d, int stage);
+  TaskStatus EIEquilibrationHalf(Driver *d, int stage);   // #234, Strang half step
+  TaskStatus EIEquilibrationFull(Driver *d, int stage);   // #234, Lie full step
+  void ApplyEIEquilibration(const Real dt);
   // ...in "before_stagen_tl" task list
   TaskStatus InitRecv(Driver *d, int stage);
   // ...in "stagen_tl" task list
