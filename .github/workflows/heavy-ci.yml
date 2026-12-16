@@ -29,7 +29,7 @@ jobs:
     if: >-
       github.event_name != 'pull_request' ||
       contains(github.event.pull_request.labels.*.name, 'heavy-ci')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 420
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
@@ -69,7 +69,7 @@ jobs:
     if: >-
       github.event_name != 'pull_request' ||
       contains(github.event.pull_request.labels.*.name, 'heavy-ci')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
@@ -110,7 +110,7 @@ jobs:
     name: Report scheduled-run failure on the tracker
     needs: [heavy-cpu, heavy-mpicpu]
     if: failure() && github.event_name == 'schedule'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       issues: write
