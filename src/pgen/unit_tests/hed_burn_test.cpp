@@ -1,0 +1,247 @@
+//========================================================================================
+// AthenaXXX astrophysical plasma code
+// Copyright(C) 2020 James M. Stone <jmstone@ias.edu> and the Athena code team
+// Licensed under the 3-clause BSD License (the "LICENSE")
+//========================================================================================
+//! \file hed_burn_test.cpp
+//  \brief Driver-integrated unit test for the thermonuclear burn source (issue #239,
+//  Ellison et al. 2025 sec. 2.1.1/3.5/3.6; srcterms/hed_sources.hpp, bosch_hale.hpp).
+//
+//  The pgen seeds a static, field-free, uniform ideal-gas cylinder of hot fuel (rho0,
+//  p0, optional fuel-tracer fraction and e_ele scalar), enrolls the burn history columns
+//  (yield_n, ndot, edep_tn, bw_Ti, bw_p, bw_rho) and a finalize hook.  The Python wrapper
+//  checks the history against an INDEPENDENT ODE integration of the 0-D burn (its own
+//  transcription of Bosch-Hale, itself checked against the published table).  The
+//  finalize hook checks:
+//
+//   (1) bosch_hale::Reactivity against the Bosch-Hale (1992) Table VIII values as
+//       reproduced in UWFDM-1268 (Table 6), 1-100 keV, all three channels, to 0.5%
+//       (the table carries 3 significant figures), and against the independent NRL
+//       Plasma Formulary (Duane) values to 30% (a different fit);
+//   (2) the closed box's total energy rises by exactly the deposited tally (the burn is
+//       the only energy source; the neutrons leave);
+//   (3) the state stays static and uniform (every cell burns identically), except on
+//       the isobaric radial-profile leg (problem/rho_slope), which the wrapper checks
+//       against a cell quadrature of the Eq. 24 weighting.
+//
+//  A tabulated_3t leg (problem/t0_ev) seeds the fuel from the IONMIX D table at
+//  T_e = T_i = t0 and runs briefly, so the wrapper checks the yield against the closed
+//  form n^2/2 <sv>(t0) V t: this pins the eV->keV handling of the cached T_i.
+//
+//  ORACLE (ADR-0008): published reactivity tables + an independent 0-D ODE.
+//  Built/run by tst/test_suite/unit_tests/test_unit_hed_burn_cpu.py.
+
+#include <cmath>
+#include <iomanip>
+#include <iostream>
+#include <string>
+
+#include "athena.hpp"
+#include "globals.hpp"
+#include "parameter_input.hpp"
+#include "mesh/mesh.hpp"
+#include "mesh/meshblock_pack.hpp"
+#include "coordinates/coordinates.hpp"
+#include "coordinates/coord_geometry.hpp"
+#include "coordinates/cell_locations.hpp"
+#include "mhd/mhd.hpp"
+#include "eos/eos.hpp"
+#include "outputs/outputs.hpp"
+#include "srcterms/bosch_hale.hpp"
+#include "srcterms/hed_sources.hpp"
+#include "pgen/pgen.hpp"
+#include "pgen/unit_tests/unit_test.hpp"
+
+#if MPI_PARALLEL_ENABLED
+#include <mpi.h>
+#endif
+
+namespace {
+Real g_e0 = 0.0;          //!< initial volume-integrated total energy
+
+Real GlobalSum(Real local) {
+  Real global = local;
+#if MPI_PARALLEL_ENABLED
+  MPI_Allreduce(&local, &global, 1, MPI_ATHENA_REAL, MPI_SUM, MPI_COMM_WORLD);
+#endif
+  return global;
+}
+
+//! \brief Cylindrical-volume integral of conserved component `n` over active cells.
+Real VolumeIntegral(MeshBlockPack *pmbp, int n) {
+  auto &indcs = pmbp->pmesh->mb_indcs;
+  const int is = indcs.is, ie = indcs.ie, js = indcs.js, je = indcs.je;
+  const int ks = indcs.ks, ke = indcs.ke, nx1 = indcs.nx1;
+  auto u0 = pmbp->pmhd->u0;
+  auto size = pmbp->pmb->mb_size;
+  auto csys = pmbp->pcoord->coord_system;
+  const int nmb1 = pmbp->nmb_thispack - 1;
+  Real s = 0.0;
+  Kokkos::parallel_reduce("burn_integral",
+    Kokkos::MDRangePolicy<Kokkos::Rank<4>>({0,ks,js,is},{nmb1+1,ke+1,je+1,ie+1}),
+    KOKKOS_LAMBDA(const int m, const int k, const int j, const int i, Real &ls) {
+      Real rm = LeftEdgeX(i  -is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
+      Real rp = LeftEdgeX(i+1-is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
+      Real vol = CellVolume(csys, size.d_view(m).dx1, size.d_view(m).dx2,
+                            size.d_view(m).dx3, rm, rp);
+      ls += u0(m,n,k,j,i)*vol;
+    }, Kokkos::Sum<Real>(s));
+  return GlobalSum(s);
+}
+
+void BurnHistory(HistoryData *pdata, Mesh *pm) {
+  pdata->nhist = 0;
+  pm->pmb_pack->pmhd->phed->AppendBurnHistory(pdata);
+}
+
+//! \brief Bosch-Hale (1992) reactivities as tabulated in UWFDM-1268 Table 6 [cm^3/s].
+void CheckReactivityTable(unit_test::UnitTest *test) {
+  using bosch_hale::Reaction;
+  const Real tk[7] = {1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0};
+  const Real dt[7]  = {6.86e-21, 2.98e-19, 1.37e-17, 1.14e-16, 4.33e-16, 8.65e-16,
+                       8.45e-16};
+  const Real ddn[7] = {9.93e-23, 3.11e-21, 9.13e-20, 6.02e-19, 2.60e-18, 1.13e-17,
+                       2.68e-17};
+  const Real ddp[7] = {1.02e-22, 3.15e-21, 9.02e-20, 5.78e-19, 2.40e-18, 9.84e-18,
+                       2.24e-17};
+  // NRL Plasma Formulary (2019) p. 45, from the Duane fits (independent of Bosch-Hale)
+  const Real nrl_dt[7] = {5.5e-21, 2.6e-19, 1.3e-17, 1.1e-16, 4.2e-16, 8.7e-16, 8.5e-16};
+  const Real nrl_dd[7] = {1.5e-22, 5.4e-21, 1.8e-19, 1.2e-18, 5.2e-18, 2.1e-17, 4.5e-17};
+  Real worst = 0.0, worst_nrl = 0.0;
+  for (int n = 0; n < 7; ++n) {
+    Real a = bosch_hale::Reactivity(Reaction::dt_n, tk[n]);
+    Real b = bosch_hale::Reactivity(Reaction::dd_n, tk[n]);
+    Real c = bosch_hale::Reactivity(Reaction::dd_p, tk[n]);
+    worst = std::fmax(worst, std::fabs(a/dt[n] - 1.0));
+    worst = std::fmax(worst, std::fabs(b/ddn[n] - 1.0));
+    worst = std::fmax(worst, std::fabs(c/ddp[n] - 1.0));
+    worst_nrl = std::fmax(worst_nrl, std::fabs(a/nrl_dt[n] - 1.0));
+    // the NRL "DD" entry is the sum of both branches; skip 1 keV where Duane's fit is
+    // known to be poor (45% off Bosch-Hale)
+    if (n > 0) worst_nrl = std::fmax(worst_nrl, std::fabs((b + c)/nrl_dd[n] - 1.0));
+  }
+  if (global_variable::my_rank == 0) {
+    std::cout << "### hed_burn_test: Bosch-Hale vs UWFDM-1268 table max rel dev="
+              << worst << ", vs NRL formulary (2-100 keV DD, 1-100 keV DT)="
+              << worst_nrl << std::endl;
+  }
+  test->CheckTrue(worst < 5.0e-3, "Bosch-Hale <sigma v> matches the published table "
+                                  "(3 significant figures)");
+  test->CheckTrue(worst_nrl < 0.3, "Bosch-Hale <sigma v> within 30% of the NRL "
+                                   "formulary (independent fit)");
+  // range policy: zero below t_min, held at the 100 keV value above the fit range
+  test->CheckTrue(bosch_hale::ClampedReactivity(Reaction::dt_n, 0.1, 0.2) == 0.0,
+                  "no burn below t_min");
+  test->CheckTrue(bosch_hale::ClampedReactivity(Reaction::dt_n, 300.0, 0.2) ==
+                  bosch_hale::Reactivity(Reaction::dt_n, 100.0),
+                  "reactivity held at 100 keV above the fit range");
+}
+
+void BurnFinalize(ParameterInput *pin, Mesh *pm) {
+  unit_test::UnitTest test("hed_burn_test");
+  MeshBlockPack *pmbp = pm->pmb_pack;
+  auto *pmhd = pmbp->pmhd;
+  CheckReactivityTable(&test);
+  test.CheckTrue(pmhd->phed != nullptr && pmhd->phed->burn_on,
+                 "<burn> block builds the HED source object");
+  if (pmhd->phed == nullptr) { test.Finish(); return; }
+
+  const Real tally = GlobalSum(pmhd->phed->burn_tally.edep);
+  const Real yield = GlobalSum(pmhd->phed->burn_tally.yield_n);
+  const Real e_fin = VolumeIntegral(pmbp, IEN);
+  if (global_variable::my_rank == 0) {
+    std::cout << std::setprecision(15) << "### hed_burn_test: edep=" << tally
+              << " dE_tot=" << (e_fin - g_e0) << " yield(mesh)=" << yield << std::endl;
+  }
+  test.CheckTrue(tally > 0.0 && yield > 0.0, "the hot fuel burns");
+  test.CheckNear(e_fin - g_e0, tally, 1.0e-10, 1.0e-13*std::fabs(g_e0),
+                 "total energy rises by exactly the deposited charged-product energy");
+
+  auto &indcs = pm->mb_indcs;
+  const int is = indcs.is, ie = indcs.ie, js = indcs.js, je = indcs.je;
+  const int ks = indcs.ks, ke = indcs.ke;
+  const int nmb1 = pmbp->nmb_thispack - 1;
+  auto u0 = pmhd->u0;
+  Real emin = 1.0e300, emax = -1.0e300, vmax = 0.0;
+  Kokkos::parallel_reduce("burn_uniform",
+    Kokkos::MDRangePolicy<Kokkos::Rank<4>>({0,ks,js,is},{nmb1+1,ke+1,je+1,ie+1}),
+    KOKKOS_LAMBDA(const int m, const int k, const int j, const int i,
+                  Real &lmin, Real &lmax, Real &lv) {
+      lmin = fmin(lmin, u0(m,IEN,k,j,i));
+      lmax = fmax(lmax, u0(m,IEN,k,j,i));
+      lv = fmax(lv, fabs(u0(m,IM1,k,j,i)/u0(m,IDN,k,j,i)));
+    }, Kokkos::Min<Real>(emin), Kokkos::Max<Real>(emax), Kokkos::Max<Real>(vmax));
+  if (pin->GetOrAddReal("problem", "rho_slope", 0.0) == 0.0) {
+    test.CheckTrue((emax - emin) < 1.0e-12*emax, "every cell burns identically");
+    test.CheckTrue(vmax < 1.0e-8, "the uniform burning gas stays static");
+  }
+  test.Finish();
+}
+}  // namespace
+
+//----------------------------------------------------------------------------------------
+//! \fn ProblemGenerator::UserProblem()
+//! \brief Seed a static uniform hot fuel cylinder; enroll the burn history and checks.
+
+void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
+  MeshBlockPack *pmbp = pmy_mesh_->pmb_pack;
+  if (pmbp->pmhd == nullptr || pmbp->pmhd->phed == nullptr) {
+    std::cout << "### hed_burn_test FAILED: needs <mhd> and a <burn> block" << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
+  auto *pmhd = pmbp->pmhd;
+  auto &indcs = pmy_mesh_->mb_indcs;
+  const int is = indcs.is, ie = indcs.ie, js = indcs.js, je = indcs.je;
+  const int ks = indcs.ks, ke = indcs.ke;
+  const int nmb1 = pmbp->nmb_thispack - 1;
+  const int nmhd = pmhd->nmhd;
+  const int nscal = pmhd->nscalars;
+  const Real rho0 = pin->GetReal("problem", "rho0");
+  const Real p0   = pin->GetReal("problem", "p0");
+  const Real fele = pin->GetOrAddReal("problem", "fele0", 0.0);   // e_ele/e_int (scal 0)
+  const Real ffuel = pin->GetOrAddReal("problem", "fuel_frac", 1.0);
+  // isobaric radial profile rho = rho0 (1 + rho_slope r^2), p = p0 (static, ideal EOS):
+  // T_i varies with r, so the burn weighting of Eq. 24 is exercised
+  const Real slope = pin->GetOrAddReal("problem", "rho_slope", 0.0);
+  const int nx1 = indcs.nx1;
+  auto size = pmbp->pmb->mb_size;
+  const int fs = pmhd->phed->burn.fuel_scalar;
+  const bool ele = ((pmhd->ele_pdv || pmhd->peos->eos_data.is_tabulated) && nscal > 0);
+  // tabulated_3t leg: seed the state from the table at T_e = T_i = problem/t0_ev
+  const bool tab = pmhd->peos->eos_data.is_tabulated;
+  Real eint0 = p0/(pmhd->peos->eos_data.gamma - 1.0);
+  Real eele0 = fele*eint0;
+  if (tab) {
+    const Real t0 = pin->GetReal("problem", "t0_ev");
+    // the table lives in device memory: evaluate it in a one-element device reduction
+    auto tbl = pmhd->eos_tbl;
+    Real ee = 0.0, ei = 0.0;
+    Kokkos::parallel_reduce("burn_tab_seed", Kokkos::RangePolicy<>(DevExeSpace(), 0, 1),
+    KOKKOS_LAMBDA(const int, Real &se, Real &si) {
+      se += tbl.EnergyEle(rho0, t0);
+      si += tbl.EnergyIon(rho0, t0);
+    }, Kokkos::Sum<Real>(ee), Kokkos::Sum<Real>(ei));
+    eele0 = rho0*ee;
+    eint0 = eele0 + rho0*ei;
+  }
+
+  Kokkos::deep_copy(pmhd->b0.x1f, 0.0);
+  Kokkos::deep_copy(pmhd->b0.x2f, 0.0);
+  Kokkos::deep_copy(pmhd->b0.x3f, 0.0);
+  auto u0 = pmhd->u0;
+  par_for("burn_seed", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
+  KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+    Real r = CellCenterX(i-is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
+    u0(m,IDN,k,j,i) = rho0*(1.0 + slope*r*r);
+    u0(m,IM1,k,j,i) = 0.0;
+    u0(m,IM2,k,j,i) = 0.0;
+    u0(m,IM3,k,j,i) = 0.0;
+    u0(m,IEN,k,j,i) = eint0;
+    for (int n = 0; n < nscal; ++n) { u0(m,nmhd+n,k,j,i) = 0.0; }
+    if (ele) { u0(m,nmhd,k,j,i) = eele0; }
+    if (fs >= 0) { u0(m,nmhd+fs,k,j,i) = ffuel*u0(m,IDN,k,j,i); }
+  });
+  g_e0 = VolumeIntegral(pmbp, IEN);
+  user_hist_func = BurnHistory;
+  pgen_final_func = BurnFinalize;
+}

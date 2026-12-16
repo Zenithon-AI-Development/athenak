@@ -83,6 +83,7 @@
 #include "circuit/lumped_circuit.hpp"
 #include "pgen/maglif_temperature_seed.hpp"
 #include "pgen/maglif_magnetization.hpp"
+#include "srcterms/hed_sources.hpp"
 #include "pgen.hpp"
 
 // Forward declaration (defined below): the cons/div(B) history filler, reused by the
@@ -420,7 +421,8 @@ void MagLIFAppendBRHistory(HistoryData *pdata, Mesh *pm) {
 //! \fn MagLIFHistory
 //! \brief The single enrolled user history.  Appends, in a FIXED order, the conservation
 //! / div(B) block (problem/user_hist), the circuit block (modes B/C, #236: I_circuit,
-//! V_cap, V_load, Bphi_flux) and the fuel-magnetization block (problem/br_hist, #237).
+//! V_cap, V_load, Bphi_flux), the fuel-magnetization block (problem/br_hist, #237) and
+//! the burn block (<burn> on, #239).
 //! With br_hist off the column layout is exactly the pre-#237 one (circuit-only,
 //! cons-only, or cons then circuit).
 
@@ -429,6 +431,12 @@ void MagLIFHistory(HistoryData *pdata, Mesh *pm) {
   if (cons_hist_) { MagLIFConsHistory(pdata, pm); }
   if (circuit_mode_) { MagLIFAppendCircuitHistory(pdata, pm); }
   if (br_hist_) { MagLIFAppendBRHistory(pdata, pm); }
+  // #239: a run with <burn> on also writes the burn history (yield, ndot, deposited
+  // energy, Eq.-24 burn-weighted T_i, p, rho) after the columns above
+  auto *pmhd = pm->pmb_pack->pmhd;
+  if (pmhd != nullptr && pmhd->phed != nullptr && pmhd->phed->burn_on) {
+    pmhd->phed->AppendBurnHistory(pdata);
+  }
 }
 }  // namespace
 
@@ -580,7 +588,9 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
       exit(EXIT_FAILURE);
     }
   }
-  if (circuit_mode_ || cons_hist_ || br_hist_) {
+  const bool burn_hist = (pmbp->pmhd != nullptr && pmbp->pmhd->phed != nullptr &&
+                          pmbp->pmhd->phed->burn_on);
+  if (circuit_mode_ || cons_hist_ || br_hist_ || burn_hist) {
     user_hist = true;
     user_hist_func = MagLIFHistory;
   }

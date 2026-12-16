@@ -1,0 +1,88 @@
+# AthenaK input for the thermonuclear burn source test
+# (unit_tests/hed_burn_test, issue #239; srcterms/hed_sources.hpp, bosch_hale.hpp).
+#
+# A static, field-free, uniform cylinder of hot fuel in a CLOSED box (r=0 axis,
+# reflecting outer wall, periodic phi) burns with the <burn> block on.  Units: 1 code
+# length = 0.01 cm, 1 code density = 1 g/cc, 1 code velocity = 1e7 cm/s, so 1 code time
+# = 1 ns and 1 code pressure = 1e14 erg/cc.  The Python wrapper
+# (test_unit_hed_burn_cpu.py) overrides the fuel and state per leg and checks the history
+# against its own 0-D ODE integration.
+
+<comment>
+problem   = thermonuclear burn test (#239)
+
+<job>
+basename  = hed_burn_test
+
+<mesh>
+nghost    = 2
+nx1       = 16
+x1min     = 0.0
+x1max     = 1.0
+ix1_bc    = axis
+ox1_bc    = reflect
+
+nx2       = 1
+x2min     = 0.0
+x2max     = 0.5        # phi extent [rad]
+ix2_bc    = periodic
+ox2_bc    = periodic
+
+nx3       = 1
+x3min     = 0.0
+x3max     = 1.0
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<meshblock>
+nx1       = 16
+nx2       = 1
+nx3       = 1
+
+<coord>
+system    = cylindrical
+
+<units>
+length_cgs   = 0.01
+density_cgs  = 1.0
+velocity_cgs = 1.0e7
+
+<time>
+evolution  = dynamic
+integrator = rk2
+cfl_number = 0.05
+nlim       = -1
+tlim       = 0.05
+ndiag      = 1000
+
+<mhd>
+eos         = ideal
+reconstruct = plm
+rsolver     = hlld
+gamma       = 1.6666666666666667
+nscalars    = 0
+ele_pdv     = false
+eos_table   = inputs/ionmix/DD-006-imx.cn4   # tabulated_3t leg only (wrapper: abs path)
+eos_mass_per_ion = 3.3445e-24                # tabulated_3t leg: D ion mass [g]
+
+<burn>
+fuel        = dt       # dd | dt (sets the default d_fraction 1 | 0.5)
+d_fraction  = 0.5      # deuterium atom fraction (wrapper sets it per leg)
+ideal_t_kev = 0.26     # T_i[keV] = ideal_t_kev*(gamma-1)*e_ion/rho (wrapper sets it)
+f_ele       = 0.0
+fuel_scalar = -1
+
+<problem>
+user_hist = true       # burn history columns (HEDSources::AppendBurnHistory)
+rho0      = 1.0
+p0        = 30.0
+fele0     = 0.0        # initial e_ele / e_int (ele_pdv legs)
+fuel_frac = 1.0        # fuel-tracer mass fraction (fuel_scalar legs)
+rho_slope = 0.0        # isobaric profile rho0 (1 + rho_slope r^2) (weighting leg)
+t0_ev     = 5000.0     # tabulated_3t leg: initial T_e = T_i [eV]
+
+<output1>
+file_type   = hst
+user_hist_only = true
+dt          = 0.005
+data_format = %.15e
