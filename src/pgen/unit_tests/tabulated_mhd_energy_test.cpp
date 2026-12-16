@@ -36,6 +36,11 @@
 //                  isothermal LLF branch (iso_cs=0), exerts no pressure force, and the
 //                  gas stays exactly at rest.
 //
+//  Static leg (#282, problem/amp = 0, run in cylindrical coordinates by the wrapper): a
+//  uniform, field-free, at-rest tabulated gas is an exact equilibrium; the radial
+//  geometric source <1/r> p_gas must use the same tabulated pressure as the LLF flux, so
+//  max|v_x| stays at round-off (< 1e-10 cs0).  Volume integrals carry the r weight.
+//
 //  ORACLE (ADR-0008): method-independent analytic anchors -- exact conservation of two
 //  conserved integrals, and the table's own forward/inverse round-trip on the final
 //  state.  No fabricated values.
@@ -52,6 +57,7 @@
 #include "parameter_input.hpp"
 #include "mesh/mesh.hpp"
 #include "mesh/meshblock_pack.hpp"
+#include "coordinates/coordinates.hpp"
 #include "mhd/mhd.hpp"
 #include "eos/eos.hpp"
 #include "eos/eos_table_3t.hpp"
@@ -67,6 +73,7 @@ namespace {
 Real g_e0     = 0.0;   //!< initial volume-integrated conserved total energy
 Real g_s0     = 0.0;   //!< initial volume-integrated electron-energy scalar (e_ele)
 Real g_cs0    = 0.0;   //!< initial background sound speed sqrt(gamma*p0/rho0) (tabulated)
+bool g_static = false; //!< #282 static leg: uniform state (amp = 0) must stay at rest
 
 //! \brief MPI_Allreduce a scalar sum across all ranks (identity on a single rank).
 Real GlobalSum(Real local) {
@@ -88,13 +95,17 @@ Real ConservedIntegral(MeshBlockPack *pmbp, int nidx) {
   auto h_u  = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pmhd->u0);
   auto size = pmbp->pmb->mb_size;
   const int nmb1 = pmbp->nmb_thispack - 1;
+  // cylindrical cell volume carries the cell-centre radius r = 1/2(rp^2-rm^2)/dr
+  const bool cyl = (pmbp->pcoord->coord_system == CoordSystem::cylindrical);
   Real s = 0.0;
   for (int m = 0; m <= nmb1; ++m) {
     Real vol = size.h_view(m).dx1 * size.h_view(m).dx2 * size.h_view(m).dx3;
     for (int k = ks; k <= ke; ++k) {
       for (int j = js; j <= je; ++j) {
         for (int i = is; i <= ie; ++i) {
-          s += h_u(m,nidx,k,j,i)*vol;
+          Real r = cyl ? size.h_view(m).x1min + (static_cast<Real>(i - is) + 0.5)
+                                                *size.h_view(m).dx1 : 1.0;
+          s += h_u(m,nidx,k,j,i)*vol*r;
         }
       }
     }
@@ -164,10 +175,18 @@ void TabulatedEnergyFinalize(ParameterInput *pin, Mesh *pm) {
                  "evolved T_e matches the table: rho*EnergyEle(rho,T_e) == e_ele");
   test.CheckTrue(max_ti_res < rt,
                  "evolved T_i matches the table: rho*EnergyIon(rho,T_i) == e_ion");
-  // the tabulated pressure actually drove flow (RED->GREEN discriminator): without the
-  // [P2] routing the gas would stay exactly at rest (max_vx == 0).
-  test.CheckTrue(max_vx > 1.0e-2*g_cs0,
-                 "tabulated gas pressure drove flow (max|v_x| > 1e-2 cs0)");
+  if (g_static) {
+    // #282: a uniform, field-free, static tabulated gas is an exact equilibrium (in
+    // cylindrical coordinates the radial geometric source <1/r> p_gas must cancel the
+    // pressure-flux divergence); any velocity beyond round-off is spurious.
+    test.CheckTrue(max_vx < 1.0e-10*g_cs0,
+                   "uniform static tabulated gas stays at rest (max|v_x| < 1e-10 cs0)");
+  } else {
+    // the tabulated pressure actually drove flow (RED->GREEN discriminator): without the
+    // [P2] routing the gas would stay exactly at rest (max_vx == 0).
+    test.CheckTrue(max_vx > 1.0e-2*g_cs0,
+                   "tabulated gas pressure drove flow (max|v_x| > 1e-2 cs0)");
+  }
 
   if (global_variable::my_rank == 0) {
     std::cout << std::setprecision(12)
@@ -215,11 +234,18 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
 
   // background state at the table log-midpoints (interior -> clean monotone round trip),
   // and a central electron+ion temperature bump amplitude (in T, multiplicative).
-  const eos_table_3t::EosTable3T &tbl = pmhd->eos_tbl;
-  const Real rho0 = std::sqrt(tbl.RhoMin()*tbl.RhoMax());
-  const Real t0   = std::pow(10.0, 0.5*std::log10(tbl.TempMin())
-                                   + 0.5*std::log10(tbl.TempMax()));
+  // (the table Views live on the device: read the range in a one-element kernel)
+  eos_table_3t::EosTable3T tbl_r = pmhd->eos_tbl;
+  Real rho_lo = 0.0, rho_hi = 0.0, t_lo = 0.0, t_hi = 0.0;
+  Kokkos::parallel_reduce("tab_energy_range", Kokkos::RangePolicy<>(DevExeSpace(), 0, 1),
+  KOKKOS_LAMBDA(const int, Real &a, Real &b, Real &c, Real &d) {
+    a = tbl_r.RhoMin(); b = tbl_r.RhoMax(); c = tbl_r.TempMin(); d = tbl_r.TempMax();
+  }, Kokkos::Max<Real>(rho_lo), Kokkos::Max<Real>(rho_hi), Kokkos::Max<Real>(t_lo),
+     Kokkos::Max<Real>(t_hi));
+  const Real rho0 = std::sqrt(rho_lo*rho_hi);
+  const Real t0   = std::pow(10.0, 0.5*std::log10(t_lo) + 0.5*std::log10(t_hi));
   const Real amp  = pin->GetOrAddReal("problem", "amp", 0.5);   // bump amplitude in T
+  g_static = (amp == 0.0);   // #282 static-equilibrium leg (no bump)
   const Real xc   = pin->GetReal("mesh","x1min")
                   + 0.5*(pin->GetReal("mesh","x1max") - pin->GetReal("mesh","x1min"));
   const Real wbump = 0.08*(pin->GetReal("mesh","x1max") - pin->GetReal("mesh","x1min"));
@@ -255,9 +281,14 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   // tabulated background pressure -> sound speed (gamma is the wave-speed bookkeeping)
   const Real gamma = pmhd->peos->eos_data.gamma;
   {
-    eos_table_3t::GasState2T s0 = eos_table_3t::ConsToPrim2T(
-        tbl, rho0, rho0*tbl.EnergyEle(rho0, t0), rho0*tbl.EnergyIon(rho0, t0));
-    g_cs0 = std::sqrt(gamma*s0.p_gas/rho0);
+    Real p0 = 0.0;
+    Kokkos::parallel_reduce("tab_energy_p0", Kokkos::RangePolicy<>(DevExeSpace(), 0, 1),
+    KOKKOS_LAMBDA(const int, Real &p) {
+      eos_table_3t::GasState2T s0 = eos_table_3t::ConsToPrim2T(
+          tbl_r, rho0, rho0*tbl_r.EnergyEle(rho0, t0), rho0*tbl_r.EnergyIon(rho0, t0));
+      p = s0.p_gas;
+    }, Kokkos::Max<Real>(p0));
+    g_cs0 = std::sqrt(gamma*p0/rho0);
   }
 
   // enroll the finalize hook (pmy_mesh_->pgen is not yet assigned in this ctor).

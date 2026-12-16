@@ -158,6 +158,14 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
 
   // (2) Initialize scalars, diffusion, source terms
   nscalars = pin->GetOrAddInteger("mhd","nscalars",0);
+  // tabulated 3T: e_ele rides passive scalar 0 (ADR-0002); without it the cons->prim,
+  // LLF and cylindrical-source closures read past the end of u0/w0 (#282 review).
+  if (eqn_of_state.compare("tabulated_3t") == 0 && nscalars < 1) {
+    std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
+              << "<mhd> eos = tabulated_3t needs nscalars >= 1 (scalar 0 carries e_ele)"
+              << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
 
   // Viscosity (only constructed if needed)
   if (pin->DoesParameterExist("mhd","viscosity")) {
@@ -983,6 +991,10 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
                   << " rsolver=llf; rsolver='" << rsolver << "' will use an ideal-gamma"
                   << " (iso_cs=0) pressure in the flux." << std::endl;
       }
+      // the cylindrical geometric source must use the pressure the flux carries (#282):
+      // the table pressure only with LLF; zero (iso_cs=0) with HLLE/HLLD.
+      peos->eos_data.tab_p_in_flux =
+          peos->eos_data.is_tabulated && (rsolver.compare("llf") == 0);
       // LLF solver
       if (rsolver.compare("llf") == 0) {
         rsolver_method = MHD_RSolver::llf;

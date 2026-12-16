@@ -290,3 +290,11 @@ GPU/SI runs (#119/#120/#121).
 > the committed-input length; the new baseline is **byte-identical** to the old on the
 > overlapping first 86 points (no physics drift — only the 15 phantom trailing points were
 > trimmed).
+
+> Baseline note (#282): `baselines/maglif_b1_sinars.json` was recaptured on an A100
+> (`ATHENAK_UPDATE_BASELINES=1`, then a verify-mode rerun that passed) because #282 fixes
+> the cylindrical geometric source for `eos = tabulated_3t` + `rsolver = llf`: it now adds
+> the table gas pressure p/r that the LLF flux carries (before it added 0). The B1 deck uses
+> exactly that path, so the trajectory changes on purpose: the missing outward p/r term had
+> made the run-in implode too fast (final R_liner 1.32 -> 1.38, R_front 0.29 -> 0.58 in
+> code units). All binding gates still pass, including `GROWTH_MIN`.

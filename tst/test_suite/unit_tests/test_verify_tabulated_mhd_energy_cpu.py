@@ -23,8 +23,17 @@ The pgen's finalize hook then asserts:
 The .cn4 path is passed as an absolute-path command-line override because the unit-test
 binary runs from tst/build_unit/<name>/src.
 
+test_static_cyl (#282): the same binary with problem/amp=0 in cylindrical coordinates
+(r in [0,1], axis + reflecting wall).  A uniform, field-free, static gas is an exact
+equilibrium; the radial geometric source <1/r> p_gas must use the tabulated pressure the
+LLF flux carries (before the fix it used p_gas = 0 because eos.is_ideal is false), so
+max|v_r| must stay below 1e-10 cs0, with the r-weighted energy and e_ele integrals
+conserved and the cached temperatures table-consistent.  The hlld leg checks the source
+still matches the flux when the solver does not carry the table pressure (warned config).
+
 Oracle: Layer 1 -- analytic.  Method-independent anchors (exact conservation of two
-conserved integrals + the table's own forward/inverse round-trip on the final state).
+conserved integrals + the table's own forward/inverse round-trip on the final state;
+the static leg: a uniform gas at rest is an exact equilibrium).
 References: tabulated EOS inversion; FLASH IONMIX aluminum table (al-imx-004.cn4).
 """
 
@@ -45,3 +54,32 @@ def test_run():
         "tabulated_mhd_energy_test", args=[f"mhd/eos_table={table}"]
     )
     assert passed, "tabulated_mhd_energy_test reported a failing check (nonzero exit)"
+
+
+def _static_cyl(extra=None):
+    table = _table_path("al-imx-004.cn4")
+    return testutils.run_unit_test(
+        "tabulated_mhd_energy_test",
+        args=[
+            f"mhd/eos_table={table}",
+            "coord/system=cylindrical",
+            "mesh/ix1_bc=axis",
+            "mesh/ox1_bc=reflect",
+            "problem/amp=0.0",
+        ] + (extra or []),
+    )
+
+
+def test_static_cyl_hlld():
+    """#282 review: with hlld (flux p = 0) the source must not add a table pressure."""
+    passed = _static_cyl(["mhd/rsolver=hlld"])
+    assert passed, "tabulated static cylindrical gas with hlld did not stay at rest"
+
+
+def test_static_cyl():
+    """#282: uniform static tabulated gas in a closed r-cylinder stays at rest."""
+    passed = _static_cyl()
+    assert passed, (
+        "tabulated_mhd_energy_test (static cylindrical, #282) reported a failing check: "
+        "the cylindrical geometric source must carry the tabulated gas pressure"
+    )

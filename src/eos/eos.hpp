@@ -31,6 +31,9 @@ struct EOS_Data {
   Real iso_cs;       // isothermal sound speed
   bool is_ideal;     // flag to denote ideal gas EOS
   bool is_tabulated = false;  // flag to denote the tabulated 3T (IONMIX) MHD EOS (#162)
+  // tabulated 3T: true when the Riemann solver carries the table pressure in its flux
+  // (only rsolver=llf); the cylindrical geometric source uses the same pressure (#282)
+  bool tab_p_in_flux = false;
   bool use_e, use_t; // use internal energy density (e) or temperature (t) as primitive
   Real dfloor, pfloor, tfloor, sfloor;  // density, pressure, temperature, entropy floors
   Real gamma_max;    // ceiling on Lorentz factor in SR/GR
