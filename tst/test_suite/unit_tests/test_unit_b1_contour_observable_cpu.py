@@ -4,11 +4,12 @@ Ellison arXiv:2504.10760 SS3.1 (Fig. 3) defines the B1 observable as the
 (max - min) radius of the ABSOLUTE rho = 0.1 g/cc density contour at the
 vacuum/conductor interface -- a criterion the paper states is "not very
 sensitive to the exact choice of density threshold".  Our existing reduction
-(a_sb, #208/#212) is the synthetic-radiograph half-max limb: a RELATIVE
+(a_sb, #208/#212) was then the synthetic-radiograph half-max limb: a RELATIVE
 criterion that moves as the shell decompresses and can switch features when a
-brighter structure appears in the projection (the suspected 2.1x single-step
-jump at 51->54 ns on the 432 leg).  The paper's contour is the independent
-second observable:
+brighter structure appears in the projection (the 2.1x single-step jump at
+51->54 ns on the 432 leg).  Since #223 a_sb uses the absolute 50 %
+transmission edge; tests below that call _limb_edge exercise the old finder.
+The paper's contour is the independent second observable:
 
   _contour_edge(d, rho_gcc)  = per-z OUTERMOST radial crossing of the absolute
                                density level rho_gcc [g/cc] (code units via
@@ -173,3 +174,25 @@ def test_postprocess_reduces_snapshot_dicts():
         assert np.all(np.abs(a - 2.0 * DELTA) < 2.0 * DR)
     assert np.asarray(out["a_sb"]).shape == (2,)
     assert np.asarray(out["a_sb_raw"]).shape == (2,)
+
+
+def test_postprocess_counts_slices_with_no_limb():
+    """A frame where the #223 guards drop some z slices still gives a finite a_sb (the
+    band limit fills the holes), so the post-processor reports the per-frame count of
+    slices with no limb (PR #320 review).  Oracle: the synthetic frame has exactly
+    nz // 4 transparent slices (rho 1e-4 code, column far below ln2/mu)."""
+    import test_suite.cylindrical.b1_contour_postprocess as pp
+    nr, nz, dr = 288, 16, 0.0125
+    r = (np.arange(nr) + 0.5) * dr
+    dens = np.zeros((nz, 1, nr))
+    dens[:, 0, (r >= 2.9) & (r <= 3.2)] = 1.0
+    dens[::4, 0, :] = 1.0e-4
+    full = {"x1v": r, "dens": dens.copy(), "Time": 1.0}
+    full["dens"][::4, 0, (r >= 2.9) & (r <= 3.2)] = 1.0
+    holed = {"x1v": r, "dens": dens, "Time": 2.0}
+    for d in (full, holed):
+        d["x3v"] = (np.arange(nz) + 0.5) / nz
+    out = pp.reduce_snapshot_dicts([holed, full])
+    assert out["n_nolimb"] == [0, nz // 4]
+    assert np.isfinite(out["a_sb"][1])                 # why the count is needed
+    assert "no-limb" in pp._format_table(out)

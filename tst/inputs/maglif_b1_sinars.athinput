@@ -11,8 +11,12 @@
 #     liner (r_out 3.4688 mm, a 581 um wall) carrying ~2x the mass, which suppressed the
 #     MRT feed -- g ~ B_phi^2/(rho dr) and Gamma ~ sqrt(g), so a 2x wall is a ~sqrt(2)x
 #     error in the growth exponent;
-#   * the REAL measured z2173 Z-machine load current -- the #160/[P3] tabulated drive
-#     (peak about 20 MA at about 100 ns; the Sinars and z2173 shots share the Z driver);
+#   * the z2173 Z-machine load current -- the #160/[P3] tabulated drive (peak 20 MA at
+#     100 ns).  NOTE (#219/#243): this is NOT the Series-1 pulse.  z2173 is a Be-liner shot
+#     (McBride 2012) and the committed trace is a parametrized sin^2 reconstruction, not a
+#     pixel trace; Series-1 is ~20 MA with a ~90 ns rise (arXiv:2504.10760 section 3.1).
+#     Until #243 digitizes the Series-1 current, every B1 amplitude/timing comparison runs
+#     on this 20 MA / 100 ns stand-in drive;
 #   * a SINGLE seeded axial sinusoid at lambda 400 um (within the published 25 to 400 um
 #     Sinars seeding range), seed amplitude 20 um (the Sinars initial radiographic
 #     amplitude, matching the first committed Sinars datum point 0.0197 mm);
@@ -67,7 +71,7 @@
 # the GPU paper-resolution gate is test_verify_maglif_b1_sinars_gpu.py.
 
 <comment>
-problem   = Ellison B1 faithful single-mode MRT, AR6 Al liner, z2173 drive, lambda 400 um seed
+problem   = Ellison B1 faithful single-mode MRT, Series-1 Al liner, z2173 drive, lambda 400 um seed
 
 <job>
 basename  = maglif_b1_sinars
@@ -246,7 +250,7 @@ eiq_coupling         = true       # #234: point-implicit electron-ion temperatur
 <problem>
 # ---- drive (ADR-0005 mode A): faithful z2173 tabulated load current ----
 current_mode     = driven
-current_waveform = tabulated        # prescribed I(t) replayed from the measured z2173 trace
+current_waveform = tabulated        # prescribed I(t) replayed from the z2173 trace (#219: not Series-1)
 current_file     = z2173_current.dat  # committed trace (tst/inputs); peak 20 MA, rise 100 ns
 current_si       = true            # convert the trace from SI (ns, MA) to code units (ADR-0010)
 mu0              = 1.0              # code-unit permeability (Heaviside-Lorentz)
