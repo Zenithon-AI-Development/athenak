@@ -37,6 +37,11 @@ The issue text asked to keep the total-energy update unchanged; the adversarial 
 keeping the ion share on `∇T_e` heats or cools the ions with electron gradients (e_ion can go
 negative at a T_e peak with cold ions), so the total flux is the sum of the two species fluxes.
 Coulomb log: `acond_lnlam` (or `CoulombLog` at the species temperature) for both species.
-Larsen: one `acond_vfs` for both species, so the ion flux (whose `R` is ~`sqrt(m_e/m_i)` of the
-electron one) practically never saturates; a separate ion cap is deferred. Where `e_ion` is not a
+Larsen: by default one `acond_vfs` for both species, so the ion flux (whose `R` is
+~`sqrt(m_e/m_i)` of the electron one) practically never saturates (measured: the shared cap that
+cuts the electron heat moved 3x changes the ion heat moved by 0.1%). **Decision (#281):** keep the
+shared speed as the default (byte-identical), and add `acond_vfs_ion` for the ion flux alone
+(read only when set). The physical ion free-streaming speed is ~`sqrt(m_e/m_i)` of the
+electron one, so a run that wants the ions capped sets it about that much smaller; it does not
+touch `e_ele`. Where `e_ion` is not a
 resolved positive share of `e_int` (below 1e-8, subtraction noise) the ions do not conduct.

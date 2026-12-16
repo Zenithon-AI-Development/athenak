@@ -23,10 +23,21 @@ test_verify_aniso_conduction_multiblock).  The other species stays put to round-
 oblique/tab: per-species energy conservation in the insulated box, the T_e and T_i
 maximum principles, d(e_ele) = d(IEN) when T_i is uniform.  RED before #232: e_ele never
 changes, so the T_e mode ratio is 1 instead of 1/e and e_ion absorbs the electron heat.
+
+#281 gate-on coverage, each asserting the VOLUME-weighted sums of e_ele and e_ion are
+conserved in the insulated box (plus both maximum principles): static SMR (the c/f ghost
+exchange and the flux correction on the e_ele index), cylindrical (r, phi) with r dr dphi
+weights, and the Larsen cap on.  The Larsen leg also runs the same state uncapped and
+checks the cap cuts the electron heat moved (it must bind) while, with the shared speed,
+the ion heat moved stays within 1% (the ion flux is far below that limit, ADR-0006); a
+small acond_vfs_ion then caps the ions and leaves e_ele exactly as before.  The MPI leg is
+test_unit_acond_ele_energy_mpicpu.py.
 """
 
 # Modules
 import os
+import re
+import subprocess
 
 import test_suite.testutils as testutils
 
@@ -38,9 +49,33 @@ def _table_path(name):
     return os.path.join(testutils._repo_root(), "inputs", "ionmix", name)
 
 
-def _run(args, what):
-    passed = testutils.run_unit_test(_NAME, args=args)
+def _deck(name):
+    return os.path.join(testutils._repo_root(), "inputs", "unit_tests", name)
+
+
+def _run(args, what, input_file=None):
+    passed = testutils.run_unit_test(_NAME, input_file=input_file, args=args)
     assert passed, f"{_NAME} ({what}) reported a failing check (nonzero exit)"
+
+
+def _moved(args):
+    """Run the built binary (tst/build_unit/<name>/src, as run_unit_test builds it) and
+    return (moved_e, moved_i) from its summary line; exit 0 means every check passed."""
+    exe = os.path.join(
+        testutils._repo_root(), "tst", "build_unit", _NAME, "src", "athena"
+    )
+    out = subprocess.run(
+        [exe, "-i", _deck(_NAME + ".athinput")] + args,
+        capture_output=True,
+        text=True,
+        errors="replace",
+        check=False,
+    )
+    assert out.returncode == 0, f"{_NAME} rerun failed:\n{out.stdout[-2000:]}"
+    me = re.search(r"moved_e=(\S+)", out.stdout)
+    mi = re.search(r"moved_i=(\S+)", out.stdout)
+    assert me and mi, "summary line without moved_e/moved_i"
+    return float(me.group(1)), float(mi.group(1))
 
 
 def test_mode():
@@ -134,4 +169,51 @@ def test_tabulated():
             "units/velocity_cgs=1e7",
         ],
         "tab",
+    )
+
+
+_OBLIQUE = [
+    "problem/check=oblique",
+    "mesh/nx2=64",
+    "meshblock/nx2=32",
+    "problem/b_angle_deg=30",
+    "problem/amp=0.5",
+    "problem/amp_i=0.5",
+]
+
+
+def test_oblique_smr():
+    """Static SMR (centre refined): conservation across the c/f boundaries."""
+    _run([], "oblique SMR", input_file=_deck("acond_ele_energy_smr_test.athinput"))
+
+
+def test_oblique_cylindrical():
+    """Cylindrical (r, phi) annulus: r dr dphi-weighted conservation."""
+    _run(
+        [], "oblique cylindrical", input_file=_deck("acond_ele_energy_cyl_test.athinput")
+    )
+
+
+def test_oblique_larsen():
+    """Larsen cap on: conservation holds; the shared cap binds on the electrons only, and
+    the separate ion speed (acond_vfs_ion, #281) caps the ions without touching e_ele."""
+    capped = _OBLIQUE + ["mhd/acond_vfs=1.0", "mhd/acond_vfs_ion=1.0"]
+    ion_capped = _OBLIQUE + ["mhd/acond_vfs=1.0", "mhd/acond_vfs_ion=0.01"]
+    # _moved() asserts exit 0, i.e. every check in the leg passed
+    assert testutils.run_unit_test(_NAME, args=_OBLIQUE), "oblique leg (build + run)"
+    me_u, mi_u = _moved(_OBLIQUE + ["mhd/acond_vfs=-1.0", "mhd/acond_vfs_ion=-1.0"])
+    me_c, mi_c = _moved(capped)
+    me_ic, mi_ic = _moved(ion_capped)
+    assert me_c < 0.5 * me_u, (
+        f"Larsen cap did not bind on the electrons: moved {me_c:.4e} vs {me_u:.4e} "
+        "uncapped"
+    )
+    assert abs(mi_c - mi_u) <= 0.01 * mi_u, (
+        f"shared cap changed the ion heat moved by more than 1%: {mi_c:.4e} vs {mi_u:.4e}"
+    )
+    assert mi_ic < 0.5 * mi_u, (
+        f"acond_vfs_ion did not cap the ions: moved {mi_ic:.4e} vs {mi_u:.4e} uncapped"
+    )
+    assert abs(me_ic - me_c) <= 1.0e-12 * me_c, (
+        f"the ion cap changed the electron heat moved: {me_ic:.6e} vs {me_c:.6e}"
     )

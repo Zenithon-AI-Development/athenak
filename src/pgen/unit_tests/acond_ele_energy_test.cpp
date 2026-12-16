@@ -62,6 +62,10 @@
 #include "pgen/pgen.hpp"
 #include "pgen/unit_tests/unit_test.hpp"
 
+#if MPI_PARALLEL_ENABLED
+#include <mpi.h>
+#endif
+
 namespace {
 
 //! \brief The AnisoCondParams the MHD constructor builds from the deck (uncalibrated
@@ -102,6 +106,18 @@ void OracleKappa(const anisocond::AnisoCondParams &p, int s, Real rho, Real tcod
     kpar  = p.kappa_conv*braginskii::ConductivityParIon(ni, T, tau, p.mi_si);
     kperp = p.kappa_conv*braginskii::ConductivityPerpIon(ni, T, tau, p.mi_si, x);
   }
+}
+
+//! \brief Global reduction over MPI ranks (identity on one rank), so every rank checks
+//! the same values and Finish() exits the same way everywhere (#281).
+Real Reduce(Real v, int how) {   // how: 0 sum, 1 max, 2 min
+#if MPI_PARALLEL_ENABLED
+  MPI_Op op = (how == 0) ? MPI_SUM : ((how == 1) ? MPI_MAX : MPI_MIN);
+  MPI_Allreduce(MPI_IN_PLACE, &v, 1, MPI_ATHENA_REAL, op, MPI_COMM_WORLD);
+#else
+  (void)how;
+#endif
+  return v;
 }
 
 using HostU = decltype(Kokkos::create_mirror_view(DvceArray5D<Real>()));
@@ -171,6 +187,9 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   const bool cosine = (check == "mode" || check == "mode_ion" || check == "perp"
                        || check == "off");
   const Real sig = pin->GetOrAddReal("problem","sigma",0.15);
+  // hot-spot centre as a fraction of the box (default 0.5).  #281 MPI leg: off the
+  // block corner, so one rank holds the hottest cells and binds the explicit dt.
+  const Real xcf = pin->GetOrAddReal("problem","spot_frac",0.5);
   auto size = pmbp->pmb->mb_size;
 
   Kokkos::deep_copy(pmhd->b0.x1f, bx0);
@@ -191,7 +210,8 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
       ti = Ti0*(1.0 + ampi*c);
     } else {
       // T_e hot spot at the centre; T_i hot spot offset by +sigma in x (oblique leg)
-      Real xc = 0.5*(x1min + x1max), yc = multi_d ? 0.5*(x2min + x2max) : 0.0;
+      Real xc = x1min + xcf*(x1max - x1min);
+      Real yc = multi_d ? x2min + xcf*(x2max - x2min) : 0.0;
       Real r2e = (x - xc)*(x - xc) + (y - yc)*(y - yc);
       Real r2i = (x - xc - sig)*(x - xc - sig) + (y - yc)*(y - yc);
       te = Te0*(1.0 + ampe*Kokkos::exp(-r2e/(sig*sig)));
@@ -237,7 +257,8 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     dt_super = (1.0/lmax)/static_cast<Real>(nsuper);
   } else {
     nsuper = 4;
-    dt_super = 20.0*pmhd->pacond_op->ExplicitStableDt();
+    // global min over ranks: one super-step size everywhere (ExplicitStableDt is local)
+    dt_super = 20.0*Reduce(pmhd->pacond_op->ExplicitStableDt(), 2);
   }
   const Real tfinal = dt_super*nsuper;
 
@@ -272,16 +293,22 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   Real ti0mx = -1.0e300, ti0mn = 1.0e300, ti1mx = -1.0e300, ti1mn = 1.0e300;
   Real ne0 = 0.0, ne1 = 0.0, ni0 = 0.0, ni1 = 0.0;
   bool finite = true;
+  // #281: the species sums are VOLUME-weighted (smaller fine cells under SMR; r dr dphi
+  // dz in cylindrical), and reduced over MPI ranks below.
+  const bool cyl = (pmbp->pcoord->coord_system != CoordSystem::cartesian);
   for (int m = 0; m <= nmb1; ++m) {
+    const Real dvol = size.h_view(m).dx1*size.h_view(m).dx2*size.h_view(m).dx3;
     for (int k = ks; k <= ke; ++k) {
       for (int j = js; j <= je; ++j) {
         for (int i = is; i <= ie; ++i) {
+          const Real vol = cyl ? dvol*CellCenterX(i-is, nx1, size.h_view(m).x1min,
+                                                  size.h_view(m).x1max) : dvol;
           Real ee0 = h0(m,nmhd,k,j,i), ee1 = h1(m,nmhd,k,j,i);
           Real en0 = h0(m,IEN,k,j,i),  en1 = h1(m,IEN,k,j,i);
           finite = finite && std::isfinite(ee1) && std::isfinite(en1);
           Real ei0 = en0 - me - ee0, ei1 = en1 - me - ee1;
-          se0 += ee0; se1 += ee1; si0 += ei0; si1 += ei1;
-          sabe += std::fabs(ee1 - ee0); sabi += std::fabs(ei1 - ei0);
+          se0 += vol*ee0; se1 += vol*ee1; si0 += vol*ei0; si1 += vol*ei1;
+          sabe += vol*std::fabs(ee1 - ee0); sabi += vol*std::fabs(ei1 - ei0);
           max_dion = std::fmax(max_dion, std::fabs(ei1 - ei0)/std::fabs(ei0));
           max_dele = std::fmax(max_dele, std::fabs(ee1 - ee0)/std::fabs(ee0));
           max_den  = std::fmax(max_den, std::fabs(en1 - en0)/std::fabs(en0));
@@ -303,6 +330,16 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
       }
     }
   }
+  se0 = Reduce(se0, 0); se1 = Reduce(se1, 0); si0 = Reduce(si0, 0); si1 = Reduce(si1, 0);
+  sabe = Reduce(sabe, 0); sabi = Reduce(sabi, 0);
+  ne0 = Reduce(ne0, 0); ne1 = Reduce(ne1, 0); ni0 = Reduce(ni0, 0); ni1 = Reduce(ni1, 0);
+  max_dion = Reduce(max_dion, 1); max_dele = Reduce(max_dele, 1);
+  max_den = Reduce(max_den, 1); max_ien_vs_ele = Reduce(max_ien_vs_ele, 1);
+  te0mx = Reduce(te0mx, 1); te1mx = Reduce(te1mx, 1);
+  ti0mx = Reduce(ti0mx, 1); ti1mx = Reduce(ti1mx, 1);
+  te0mn = Reduce(te0mn, 2); te1mn = Reduce(te1mn, 2);
+  ti0mn = Reduce(ti0mn, 2); ti1mn = Reduce(ti1mn, 2);
+  finite = (Reduce(finite ? 1.0 : 0.0, 2) > 0.5);
   const Real re = (ne0 != 0.0) ? ne1/ne0 : 0.0;
   const Real ri = (ni0 != 0.0) ? ni1/ni0 : 0.0;
   const Real xe = std::exp(lam_e*tfinal), xi = std::exp(lam_i*tfinal);
@@ -316,6 +353,9 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
             << " max_dE/E=" << max_den << " max_de/e=" << max_dele
             << " max_dion/eion=" << max_dion
             << " drift_e=" << drift_e << " drift_i=" << drift_i
+            << " moved_e=" << sabe << " moved_i=" << sabi
+            << " nmb_total=" << pmy_mesh_->nmb_total << " multilevel="
+            << pmy_mesh_->multilevel << " cyl=" << cyl
             << " Te0=[" << te0mn << "," << te0mx << "] Te1=[" << te1mn << ","
             << te1mx << "] Ti0=[" << ti0mn << "," << ti0mx << "] Ti1=[" << ti1mn << ","
             << ti1mx << "]" << std::endl;
@@ -355,6 +395,20 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     test.CheckNear(ri, xi, 5.0e-3, 0.0, "cross-field T_i mode decays at kperp_i");
   } else if (check == "oblique") {
     test.CheckTrue(multi_d, "oblique leg is multi-dimensional");
+    const int want_nmb = pin->GetOrAddInteger("problem","want_nmb",0);
+    if (want_nmb > 0) {
+      test.CheckTrue(pmy_mesh_->nmb_total >= want_nmb, "leg spans the requested blocks");
+    }
+    const int want_ranks = pin->GetOrAddInteger("problem","want_ranks",0);
+    if (want_ranks > 0) {
+      test.CheckTrue(global_variable::nranks >= want_ranks, "leg runs on >1 MPI rank");
+    }
+    if (pin->GetOrAddBoolean("problem","want_multilevel",false)) {
+      test.CheckTrue(pmy_mesh_->multilevel, "leg runs on a refined (multilevel) mesh");
+    }
+    if (pin->GetOrAddBoolean("problem","want_cyl",false)) {
+      test.CheckTrue(cyl, "leg runs in cylindrical coordinates");
+    }
     test.CheckTrue(te1mx <= te0mx*(1.0 + 1.0e-12) && te1mn >= te0mn*(1.0 - 1.0e-12),
                    "T_e maximum principle (no new extrema)");
     test.CheckTrue(ti1mx <= ti0mx*(1.0 + 1.0e-12) && ti1mn >= ti0mn*(1.0 - 1.0e-12),

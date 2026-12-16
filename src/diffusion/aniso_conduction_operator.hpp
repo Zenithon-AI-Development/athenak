@@ -96,6 +96,8 @@ struct AnisoCondParams {
   Real kappa_conv = 1.0;  //!< SI conductivity [W/m/K] -> code conductivity
   Real nlarsen = 2.0;     //!< Larsen flux-limiter exponent n
   Real vfs = -1.0;        //!< free-streaming speed [code] for Larsen cap; <=0 disables
+  Real vfs_i = -1.0;      //!< #281 two_temp: the ION flux's Larsen speed (<=0 disables);
+                          //!< the MHD ctor defaults it to vfs (one cap for both species)
   bool incl_e = true;     //!< include the electron conduction contribution
   bool incl_i = true;     //!< include the ion conduction contribution
 };
@@ -349,6 +351,9 @@ class AnisotropicConductionOperator : public parabolic::ParabolicOperator {
   // conservative fine->coarse flux correction at AMR/SMR level boundaries (#33); built
   // only on a multilevel mesh, nullptr otherwise -> no-op on a uniform grid.
   MeshBoundaryValuesCC *pbval_flux_;
+  // #281 two-temperature conduction: per-cell (T_e, T_i) on the conducted scale, filled
+  // once per OperatorAction (1^5 when the gate is off).
+  DvceArray5D<Real> tsp_;
 };
 
 #endif  // DIFFUSION_ANISO_CONDUCTION_OPERATOR_HPP_
