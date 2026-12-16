@@ -24,10 +24,13 @@ on:
   pull_request:
     branches: [main]
 
-# Cancel superseded runs on the same PR/branch to save runner minutes.
+# Cancel superseded runs on the same PR to save runner minutes. Pushes to main are NOT
+# cancelled (#252): main's run is the post-merge signal, and with several merges an hour a
+# cancel-on-push main never finished a run. (GitHub still keeps at most one pending run per
+# group, so a burst of merges queues only the newest.)
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # ----------------------------------------------------------------------------------------
