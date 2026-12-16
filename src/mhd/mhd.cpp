@@ -422,6 +422,13 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
                                   : pin->GetOrAddReal("mhd","acond_kappa_conv", 1.0);
     apar.nlarsen    = pin->GetOrAddReal("mhd","acond_n_larsen", 2.0);
     apar.vfs        = pin->GetOrAddReal("mhd","acond_vfs", -1.0);
+    // #281: the ion flux's own Larsen speed under acond_ele_energy (default: acond_vfs,
+    // one cap for both species as before).  The ion free-streaming flux is ~sqrt(m_e/m_i)
+    // of the electron one, so with the shared speed the ion flux practically never
+    // saturates (ADR-0006).
+    // Read only when set, so the parameter echo in outputs stays unchanged by default.
+    apar.vfs_i = pin->DoesParameterExist("mhd","acond_vfs_ion")
+                 ? pin->GetReal("mhd","acond_vfs_ion") : apar.vfs;
     apar.incl_e     = pin->GetOrAddBoolean("mhd","acond_incl_e", true);
     apar.incl_i     = pin->GetOrAddBoolean("mhd","acond_incl_i", true);
     Real agamma = peos->eos_data.gamma;

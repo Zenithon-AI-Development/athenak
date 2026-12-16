@@ -1,0 +1,93 @@
+# AthenaK input file for the anisotropic-conduction e_ele update test
+# (unit_tests/acond_ele_energy_test, issue #232, 3T consistency 2/4).
+#
+# The pgen seeds a frozen, quiescent, magnetized box with T_e and T_i perturbations (cosine
+# modes or Gaussian hot spots), then advances the MHD package's own
+# anisotropic conduction operator (acond_operator_split) with parabolic::OperatorSplitStep.
+# The Python wrapper (test_unit_acond_ele_energy_cpu.py) selects the leg with
+# problem/check and overrides the knobs each leg needs.
+
+<comment>
+problem   = anisotropic conduction updates e_ele (#232): cylindrical leg (#281)
+
+<job>
+basename  = acond_ele_energy_cyl_test
+
+<mesh>
+nghost    = 2
+nx1       = 64
+x1min     = 0.5  # r_min (off-axis annulus)
+x1max     = 1.5  # r_max
+ix1_bc    = outflow    # insulating domain face (zero conducted flux)
+ox1_bc    = outflow
+
+nx2       = 64  # phi zones
+x2min     = -0.5  # phi [rad]
+x2max     = 0.5
+ix2_bc    = outflow
+ox2_bc    = outflow
+
+nx3       = 1
+x3min     = -0.5
+x3max     = 0.5
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<coord>
+system    = cylindrical  # (x1,x2,x3) = (r,phi,z)
+
+<meshblock>
+nx1       = 32         # 2 MeshBlocks along x1: the cross-block exchange carries e_ele
+nx2       = 32
+nx3       = 1
+
+<time>
+evolution            = dynamic
+integrator           = rk2
+parabolic_integrator = sts      # RKL2 super-time-stepping backend
+cfl_number           = 0.3
+nlim                 = 0        # UserProblem runs the checks; no hyperbolic steps
+tlim                 = 0
+ndiag                = 1
+
+<mhd>
+eos         = ideal
+gamma       = 1.6666666666666667
+reconstruct = plm
+rsolver     = llf
+nscalars    = 1                 # passive scalar 0 carries e_ele (ADR-0002)
+acond_operator_split = true
+acond_ele_energy     = true     # #232 gate under test (the off leg overrides)
+acond_eos_aware  = false        # tab leg: true (the tabulated T_e closure)
+acond_zbar       = 1.0
+acond_mi_si      = 1.67262192369e-27   # proton mass [kg] (explicit: the test oracle
+                                 #   re-reads it, so it must not round-trip a default)
+acond_n_larsen   = 2.0
+acond_lnlam      = 10.0         # fixed Coulomb log: kappa ~ T^(5/2) exactly
+acond_dens_conv  = 1.0e20       # code density -> n_i [m^-3]
+acond_temp_conv  = 1.0e6        # code temperature -> T [K]
+acond_bmag_conv  = 1.0e2        # code |B| -> B [T]
+acond_kappa_conv = 1.0e-4       # SI conductivity -> code
+acond_vfs        = -1.0         # Larsen cap off
+acond_vfs_ion    = -1.0         # ion Larsen cap off
+acond_incl_e     = true
+acond_incl_i     = true         # ions too (mode_ion leg: electrons off)
+eos_table        = inputs/ionmix/al-imx-004.cn4   # tab leg only (wrapper: absolute path)
+eos_mass_per_ion = 1.0          # tab leg only (wrapper: Al value)
+
+<problem>
+check       = oblique     # mode | mode_ion | perp | oblique | tab | off
+rho0        = 1.0
+T0          = 1.0
+Ti_frac     = 0.5      # T_i = Ti_frac*T0 (different from T_e)
+amp         = 0.5   # relative T_e perturbation (cosine legs: linear regime)
+amp_i       = 0.5      # relative T_i perturbation
+sigma       = 0.15     # hot-spot width (oblique/tab legs)
+B0          = 0.6
+b_angle_deg = 30.0      # field angle from x1 (perp leg: 90, oblique leg: 30)
+
+want_cyl    = true     # #281: assert cylindrical coordinates
+
+<units>
+density_cgs  = 1.0     # code density = g/cc
+velocity_cgs = 1.0     # tab leg: 1e7, so the table's specific energies are O(1-100)

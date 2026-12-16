@@ -43,6 +43,10 @@
 #include "parameter_input.hpp"   // ParameterInput
 #include "driver/parabolic_operator.hpp"  // ParabolicOperator (operator-split task body)
 
+#if MPI_PARALLEL_ENABLED
+#include <mpi.h>
+#endif
+
 namespace parabolic {
 
 //----------------------------------------------------------------------------------------
@@ -418,7 +422,14 @@ struct OperatorActionFunctor {
 inline void OperatorSplitStep(const ParabolicIntegrator &integ, ParabolicOperator &op,
                               DvceArray5D<Real> field, Real dt) {
   op.ApplyBoundary(field);
-  const Real dt_exp = op.ExplicitStableDt();
+  Real dt_exp = op.ExplicitStableDt();
+#if MPI_PARALLEL_ENABLED
+  // #281: the global minimum over ranks, so every rank takes the same RKL2 stage count
+  // and the per-stage ghost exchange stays matched.  Sub-operators stay MPI-free (the
+  // Strang composite reduces too; the min of a global min is unchanged).  This covers
+  // every Lie-path operator task, which call this with a single operator.
+  MPI_Allreduce(MPI_IN_PLACE, &dt_exp, 1, MPI_ATHENA_REAL, MPI_MIN, MPI_COMM_WORLD);
+#endif
   OperatorActionFunctor opfunc{&op};
   integ.Superstep(field, dt, dt_exp, opfunc);
   // positivity / invariant projection after the full super-step (#194); no-op by default.

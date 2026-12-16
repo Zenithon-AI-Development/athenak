@@ -45,26 +45,26 @@ bool InsulatingBdry(BoundaryFlag flag) {
 //! but on that species' own temperature TempS(s) and coefficients kappa_s(T_s).
 //! `len[d]` is the physical length dividing the d-difference (face-normal spacing for
 //! d==dir, the transverse widths otherwise); `act[d]` marks the active dimensions.
+//! `ts(m,s,k,j,i)` holds TempS(s) per cell, filled once per OperatorAction (#281).
 KOKKOS_INLINE_FUNCTION
-Real SpeciesFaceFlux(const anisocond::EosAwareTemp &et,
-                     const anisocond::AnisoCondParams &par, int s,
-                     const DvceArray5D<Real> &u, const DvceArray5D<Real> &bcc,
+Real SpeciesFaceFlux(const anisocond::AnisoCondParams &par, int s,
+                     const DvceArray5D<Real> &ts,
                      int m, int k, int j, int i, int dir, const Real len[3],
                      const bool act[3], const Real bh[3], Real bmag, Real rho_f) {
   const Real tiny = 1.0e-30;
   // unit offsets (dk,dj,di) per direction
   const int ok[3] = {0, 0, 1}, oj[3] = {0, 1, 0}, oi[3] = {1, 0, 0};
   const int kl = k - ok[dir], jl = j - oj[dir], il = i - oi[dir];
-  Real tr = et.TempS(s, u, bcc, m, k, j, i);
-  Real tl = et.TempS(s, u, bcc, m, kl, jl, il);
+  Real tr = ts(m,s,k,j,i);
+  Real tl = ts(m,s,kl,jl,il);
   Real g[3] = {0.0, 0.0, 0.0};
   g[dir] = (tr - tl)/len[dir];
   for (int d = 0; d < 3; ++d) {
     if (d == dir || !act[d]) continue;
-    Real fr = et.TempS(s, u, bcc, m, k+ok[d], j+oj[d], i+oi[d]) - tr;
-    Real br = tr - et.TempS(s, u, bcc, m, k-ok[d], j-oj[d], i-oi[d]);
-    Real fl = et.TempS(s, u, bcc, m, kl+ok[d], jl+oj[d], il+oi[d]) - tl;
-    Real bl = tl - et.TempS(s, u, bcc, m, kl-ok[d], jl-oj[d], il-oi[d]);
+    Real fr = ts(m,s,k+ok[d],j+oj[d],i+oi[d]) - tr;
+    Real br = tr - ts(m,s,k-ok[d],j-oj[d],i-oi[d]);
+    Real fl = ts(m,s,kl+ok[d],jl+oj[d],il+oi[d]) - tl;
+    Real bl = tl - ts(m,s,kl-ok[d],jl-oj[d],il-oi[d]);
     g[d] = anisocond::VL4(fr, br, fl, bl)/len[d];
   }
   Real t_f = 0.5*(tl + tr);
@@ -72,8 +72,9 @@ Real SpeciesFaceFlux(const anisocond::EosAwareTemp &et,
   anisocond::SpeciesConductivities(par, s, rho_f, t_f, bmag, kpar, kperp);
   Real bdg = bh[0]*g[0] + bh[1]*g[1] + bh[2]*g[2];
   Real kpar_eff = kpar;
-  if (par.vfs > 0.0) {
-    Real R = 3.0*kpar*Kokkos::fabs(bdg)/(par.vfs*Kokkos::fmax(t_f, tiny));
+  const Real vfs = (s == 0) ? par.vfs : par.vfs_i;   // #281: species Larsen speed
+  if (vfs > 0.0) {
+    Real R = 3.0*kpar*Kokkos::fabs(bdg)/(vfs*Kokkos::fmax(t_f, tiny));
     kpar_eff = 3.0*kpar*anisocond::LarsenLimiter(R, par.nlarsen);
   }
   return -(kperp*g[dir] + (kpar_eff - kperp)*bh[dir]*bdg);
@@ -96,7 +97,8 @@ AnisotropicConductionOperator::AnisotropicConductionOperator(MeshBlockPack *pp,
         cons.extent_int(2), cons.extent_int(3), cons.extent_int(4)),
   pbval_(nullptr),
   coarse_("aniso_cond_coarse", 1, 1, 1, 1, 1),
-  pbval_flux_(nullptr) {
+  pbval_flux_(nullptr),
+  tsp_("aniso_cond_tsp", 1, 1, 1, 1, 1) {
   // The ideal-gamma temperature fallback always uses THIS operator's gamma, so a caller
   // that constructs the operator with the default EosAwareTemp() (no eos-aware override,
   // gm1 unset) still recovers the correct T=(gamma-1)eint/rho -- byte-identical to the
@@ -104,6 +106,11 @@ AnisotropicConductionOperator::AnisotropicConductionOperator(MeshBlockPack *pp,
   // tabulated closure is used instead; gm1 is then irrelevant but kept consistent.
   etemp_.gm1 = gamma - 1.0;
   const int nvar = cons.extent_int(1);
+  // #281 per-cell species-temperature scratch (two-temperature conduction only)
+  if (etemp_.two_temp) {
+    Kokkos::realloc(tsp_, cons.extent_int(0), 2, cons.extent_int(2), cons.extent_int(3),
+                    cons.extent_int(4));
+  }
   // own boundary-values object for the per-substage neighbour ghost exchange: unique MPI
   // communicator for this operator's exchange, buffers sized to the diffused field's
   // variable width (#112/[A5]).  Only built when `pin` is supplied (the production
@@ -169,6 +176,25 @@ void AnisotropicConductionOperator::OperatorAction(const DvceArray5D<Real> &u_in
   const bool two_t = etemp_.two_temp;
   const int eidx = etemp_.eele_idx;
   const bool act[3] = {true, !one_d, !one_d && !two_d};
+  // #281: species temperatures once per cell (TempS is a table inversion on the
+  // tabulated path; the face kernels read each cell's T_s up to ~10 times).  Filled over
+  // the active cells plus one ghost layer in each active direction (a superset of the
+  // cells the face stencils read).  The values are the ones TempS returns, so the fluxes
+  // agree with the inline evaluation (bit-identical on the CPU legs checked; at most
+  // round-off where a compiler contracts the two code paths differently).
+  // ExplicitStableDt keeps its own per-cell TempS: it runs on the live cons_, not on the
+  // RKL2 stage state this scratch holds.
+  auto tsp = tsp_;
+  if (two_t) {
+    const int il = is - 1, iu = ie + 1;
+    const int jl = act[1] ? js - 1 : js, ju = act[1] ? je + 1 : je;
+    const int kl = act[2] ? ks - 1 : ks, ku = act[2] ? ke + 1 : ke;
+    par_for("aniso_tsp", DevExeSpace(), 0, nmb1, kl, ku, jl, ju, il, iu,
+    KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+      tsp(m,0,k,j,i) = etemp.TempS(0, u_in, bcc, m, k, j, i);
+      tsp(m,1,k,j,i) = etemp.TempS(1, u_in, bcc, m, k, j, i);
+    });
+  }
 
   // rhs_out is fully overwritten: zero every conserved component first, so the components
   // this operator does not evolve (everything but IEN) carry M = 0 and the RKL2 recursion
@@ -197,10 +223,10 @@ void AnisotropicConductionOperator::OperatorAction(const DvceArray5D<Real> &u_in
       Real rho_f = 0.5*(u_in(m,IDN,k,j,i-1) + u_in(m,IDN,k,j,i));
       Real len[3] = {size.d_view(m).dx1, Edge2Length(csys, size.d_view(m).dx2, rface),
                      size.d_view(m).dx3};
-      Real fe = SpeciesFaceFlux(etemp, par, 0, u_in, bcc, m, k, j, i, 0, len, act, bh,
-                                bm, rho_f);
-      Real fi = SpeciesFaceFlux(etemp, par, 1, u_in, bcc, m, k, j, i, 0, len, act, bh,
-                                bm, rho_f);
+      Real fe = SpeciesFaceFlux(par, 0, tsp, m, k, j, i, 0, len, act, bh, bm,
+                                rho_f);
+      Real fi = SpeciesFaceFlux(par, 1, tsp, m, k, j, i, 0, len, act, bh, bm,
+                                rho_f);
       flx1(m,IEN,k,j,i)  = fe + fi;
       flx1(m,eidx,k,j,i) = fe;
       return;
@@ -261,10 +287,10 @@ void AnisotropicConductionOperator::OperatorAction(const DvceArray5D<Real> &u_in
         Real rho_f = 0.5*(u_in(m,IDN,k,j-1,i) + u_in(m,IDN,k,j,i));
         Real len[3] = {size.d_view(m).dx1, CenterWidth2(csys, size.d_view(m).dx2, x1v),
                        size.d_view(m).dx3};
-        Real fe = SpeciesFaceFlux(etemp, par, 0, u_in, bcc, m, k, j, i, 1, len, act, bh,
-                                  bm, rho_f);
-        Real fi = SpeciesFaceFlux(etemp, par, 1, u_in, bcc, m, k, j, i, 1, len, act, bh,
-                                  bm, rho_f);
+        Real fe = SpeciesFaceFlux(par, 0, tsp, m, k, j, i, 1, len, act, bh, bm,
+                                  rho_f);
+        Real fi = SpeciesFaceFlux(par, 1, tsp, m, k, j, i, 1, len, act, bh, bm,
+                                  rho_f);
         flx2(m,IEN,k,j,i)  = fe + fi;
         flx2(m,eidx,k,j,i) = fe;
         return;
@@ -323,10 +349,10 @@ void AnisotropicConductionOperator::OperatorAction(const DvceArray5D<Real> &u_in
         Real rho_f = 0.5*(u_in(m,IDN,k-1,j,i) + u_in(m,IDN,k,j,i));
         Real len[3] = {size.d_view(m).dx1, CenterWidth2(csys, size.d_view(m).dx2, x1v),
                        size.d_view(m).dx3};
-        Real fe = SpeciesFaceFlux(etemp, par, 0, u_in, bcc, m, k, j, i, 2, len, act, bh,
-                                  bm, rho_f);
-        Real fi = SpeciesFaceFlux(etemp, par, 1, u_in, bcc, m, k, j, i, 2, len, act, bh,
-                                  bm, rho_f);
+        Real fe = SpeciesFaceFlux(par, 0, tsp, m, k, j, i, 2, len, act, bh, bm,
+                                  rho_f);
+        Real fi = SpeciesFaceFlux(par, 1, tsp, m, k, j, i, 2, len, act, bh, bm,
+                                  rho_f);
         flx3(m,IEN,k,j,i)  = fe + fi;
         flx3(m,eidx,k,j,i) = fe;
         return;

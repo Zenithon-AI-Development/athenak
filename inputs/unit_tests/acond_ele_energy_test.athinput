@@ -66,6 +66,7 @@ acond_temp_conv  = 1.0e6        # code temperature -> T [K]
 acond_bmag_conv  = 1.0e2        # code |B| -> B [T]
 acond_kappa_conv = 1.0e-4       # SI conductivity -> code
 acond_vfs        = -1.0         # Larsen cap off
+acond_vfs_ion    = -1.0         # ion Larsen cap off (#281 Larsen leg overrides)
 acond_incl_e     = true
 acond_incl_i     = true         # ions too (mode_ion leg: electrons off)
 eos_table        = inputs/ionmix/al-imx-004.cn4   # tab leg only (wrapper: absolute path)
@@ -81,6 +82,9 @@ amp_i       = 0.0      # relative T_i perturbation
 sigma       = 0.15     # hot-spot width (oblique/tab legs)
 B0          = 0.6
 b_angle_deg = 0.0      # field angle from x1 (perp leg: 90, oblique leg: 30)
+want_nmb    = 0        # #281 MPI leg: assert at least this many MeshBlocks
+want_ranks  = 0        # #281 MPI leg: assert at least this many MPI ranks
+spot_frac   = 0.5      # hot-spot centre as a fraction of the box (MPI leg: 0.3)
 
 <units>
 density_cgs  = 1.0     # code density = g/cc
