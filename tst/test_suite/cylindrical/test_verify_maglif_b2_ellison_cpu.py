@@ -105,13 +105,16 @@ HALF = 0.5           # half-max density level isolating the dense Be liner
 # Qualitative morphology thresholds (sign/shape gates; McBride quant anchor is #155).
 CONV_FRAC = 0.95     # require >= 5% bulk convergence (R_liner shrinks; calibrated ~15%)
 
-# Synthetic-radiograph instrument response for the McBride spike/bubble extrema (#229,
+# Synthetic-radiograph instrument response for the McBride spike/bubble reduction (#229,
 # mirroring the #212 B1 fix): McBride 2012's monochromatic radiography has 15 um spatial
 # resolution, so the synthetic extrema compared against its fit laws are band-limited to
 # the instrument's own band -- otherwise (max - min) also counts grid-scale structure the
 # radiograph could never have seen (resolution-divergent, like B1's a_sb before #212).
 # At the reduced CPU gate (nx3 48, Nyquist mode 24 < 53) this is a no-op by construction;
-# it bites at the committed paper-resolution deck (nx3 128, Nyquist 64 > 53).
+# it bites at the committed paper-resolution deck (nx3 128, Nyquist 64 > 53).  Since #263
+# the compared growth fraction uses McBride's BULK definitions (dominant-bubble edge +
+# spike centre of mass, mcbride_b2_anchor.bulk_spike_bubble); the dominant mode is picked
+# inside this band and the bubble edge is read from the band-limited trace.
 RADIOGRAPH_RES_UM = 15.0                                  # McBride 2012 quoted resolution
 K_MAX_BAND = int(LZ * 1.0e3 / (2.0 * RADIOGRAPH_RES_UM))  # cycles across LZ (= 53)
 STRUCT_MIN = 1.0e-2  # delta_T>0 driven roughness must reach this (calibrated ~5.8e-2)
@@ -206,14 +209,15 @@ def _participation(rz, z):
 def _trajectory(files):
     """Reduce a run's snapshots to the discriminating time series.
 
-    Also returns the driven-surface spike/bubble extrema per snapshot (R_spike=max,
-    R_bubble=min of the finite outer interface, band-limited to the radiograph's own
-    resolution, #229) -- the inputs to the McBride soft quantitative anchor
-    (#155 [B2-S2]); they do NOT enter the regression baseline.
+    Also returns, per snapshot, the McBride-faithful BULK spike/bubble radii (#263:
+    R_bubble = dominant-bubble edge, R_spike = centre of mass of the material beyond
+    it) -- the inputs to the McBride soft quantitative anchor (#155 [B2-S2]) -- and,
+    as a diagnostic, the instrument-band-limited raw extrema (max/min of the outer
+    interface, #229) they replace.  None of these enter the regression baseline.
     """
     z = None
     times, r_liner, rms_outer, rms_inner, kdom, npart = [], [], [], [], [], []
-    r_spike, r_bubble = [], []
+    r_spike, r_bubble, x_spike, x_bubble = [], [], [], []
     for fp in files:
         d = bin_convert.read_binary_as_athdf(fp)
         if z is None:
@@ -225,12 +229,18 @@ def _trajectory(files):
         rms_inner.append(_rms(r_in))
         kdom.append(_kdom(r_out, z))
         npart.append(_participation(r_out, z))
-        sp, bu = mb2.outer_surface_extrema(r_out, k_max=K_MAX_BAND)
+        sp, bu = mb2.bulk_spike_bubble(
+            np.asarray(d["x1v"], dtype=float),
+            np.asarray(d["dens"], dtype=float).mean(axis=1), r_out, k_max=K_MAX_BAND)
         r_spike.append(sp)
         r_bubble.append(bu)
+        sp, bu = mb2.outer_surface_extrema(r_out, k_max=K_MAX_BAND)
+        x_spike.append(sp)
+        x_bubble.append(bu)
     return (z, np.array(times), np.array(r_liner), np.array(rms_outer),
             np.array(rms_inner), np.array(kdom, dtype=float), np.array(npart),
-            np.array(r_spike), np.array(r_bubble))
+            np.array(r_spike), np.array(r_bubble), np.array(x_spike),
+            np.array(x_bubble))
 
 
 def _report_mcbride_anchor(times, r_spike, r_bubble, kdom):
@@ -375,7 +385,7 @@ def test_verify_maglif_b2_ellison():
         # --- faithful run (delta_T = 100 K, the Ellison B2 seed) ---
         files = _run("maglif_b2_ellison", 100.0)
         (z, times, r_liner, rms_outer, rms_inner,
-         kdom, npart, r_spike, r_bubble) = _trajectory(files)
+         kdom, npart, r_spike, r_bubble, x_spike, x_bubble) = _trajectory(files)
 
         # Final snapshot is finite (the implosion ran in cleanly, no blow-up).
         fin = bin_convert.read_binary_as_athdf(files[-1])
@@ -439,7 +449,7 @@ def test_verify_maglif_b2_ellison():
         # (axisymmetric, NO axial structure) -- proving the morphology comes from
         # the Ellison temperature seed, not the numerics.  This is the binding control.
         cfiles = _run("maglif_b2_ellison_ctl", 0.0)
-        _, ctimes, cr_liner, crms_outer, _, _, _, _, _ = _trajectory(cfiles)
+        _, ctimes, cr_liner, crms_outer, _, _, _, _, _, _, _ = _trajectory(cfiles)
         assert crms_outer.max() < FLAT_TOL, (
             f"delta_T=0 control developed axial structure (max rms_outer="
             f"{crms_outer.max():.3e} >= {FLAT_TOL}); not 1-D without the seed"
@@ -458,7 +468,14 @@ def test_verify_maglif_b2_ellison():
         # the binding gate is the morphology signature above), so it cannot fail the test.
         gf_final, x_final = _report_mcbride_anchor(times, r_spike, r_bubble, kdom)
         print(f"[B2-S2] McBride soft anchor: growth_fraction={gf_final:.4f} "
-              f"at convergence x={x_final:.4f} (band [0.05, 0.15], report-only)")
+              f"at convergence x={x_final:.4f} (band [0.05, 0.15], report-only; "
+              f"bulk spike-CoM / dominant-bubble reduction, #263)")
+        # Diagnostic only (#263): the band-limited raw extrema the bulk measure replaced.
+        # Their gap to the bulk value is the extreme-value inflation (#229).
+        x0 = 0.5 * (float(x_spike[0]) + float(x_bubble[0]))
+        print(f"[B2-S2] diagnostic: band-limited extrema growth_fraction="
+              f"{mb2.growth_fraction(x_spike[-1], x_bubble[-1], x0):.4f} at x="
+              f"{mb2.convergence_x(x_bubble[-1], x0):.4f} (not compared)")
 
         # Regression baseline: the faithful-run trajectory (captured on first run).
         harness.verify(

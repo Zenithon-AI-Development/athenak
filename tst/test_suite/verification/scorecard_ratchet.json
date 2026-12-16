@@ -26,7 +26,7 @@
       "binding": false,
       "count": 1,
       "issue": "#229",
-      "note": "PENDING since #261 (closes #229): the reduced CPU gate reaches only x~0.214, outside McBride Fig. 7(a) measured window [0.4, 0.95]; a valid comparison needs a deeper-converging gate"
+      "note": "PENDING since #261 (closes #229): the reduced CPU gate reaches only x~0.19 (bulk dominant-bubble edge since #263; 0.214 by the earlier raw min), outside McBride Fig. 7(a) measured window [0.4, 0.95]; a valid comparison needs a deeper-converging gate"
     },
     {
       "benchmark": "B2",
