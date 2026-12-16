@@ -37,6 +37,7 @@
 #include "diffusion/resistive_bphi_operator.hpp"
 #include "driver/composite_parabolic_operator.hpp"
 #include "mhd/mhd.hpp"
+#include "srcterms/hed_sources.hpp"
 
 namespace mhd {
 //----------------------------------------------------------------------------------------
@@ -619,6 +620,12 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
     }
   }
 
+  // Operator-split HED energy sources (B5/B6: laser preheat #235).  Built only when a
+  // source block exists, so default runs allocate nothing (byte-identical).
+  if (hed::HEDSources::Enabled(pin)) {
+    phed = new hed::HEDSources(pmy_pack, this, pin);
+  }
+
   // Strang-split orchestration of the coupled timestep (#115/[B2], ADR-0009).  Group the
   // active stiff operator-split operators into one CompositeParabolicOperator PER EVOLVED
   // FIELD (operators that share a field sum into one super-step; distinct fields get
@@ -1073,6 +1080,7 @@ MHD::~MHD() {
   if (pacond_op != nullptr) {delete pacond_op;}
   if (presb_op != nullptr) {delete presb_op;}
   if (pbval_resb_eta != nullptr) {delete pbval_resb_eta;}
+  if (phed != nullptr) {delete phed;}
   for (auto *c : strang_comps) {delete c;}
   if (psrc!= nullptr) {delete psrc;}
   if (pcond != nullptr) {delete pcond;}
