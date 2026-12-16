@@ -29,6 +29,7 @@
 #include "radiation_fld/local_grey_opacity.hpp"
 #include "radiation_fld/fld_grey_operator.hpp"
 #include "radiation_fld/fld_multigroup_operator.hpp"
+#include "radiation_fld/multigroup_coupling.hpp"
 #include "diffusion/aniso_conduction_operator.hpp"
 #include "diffusion/braginskii_transport.hpp"
 #include "diffusion/operator_si_calibration.hpp"
@@ -367,6 +368,23 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
     Real mg_up  = pin->GetOrAddReal("mhd","mgfld_upwind", 1.0);
     pmg_op = new FLDMultigroupOperator(ppack, pin, erad_mg, mg_table, mg_c, mg_rho, mg_te,
                                        mg_nl, mg_es, mg_ef, mg_up);
+    // #230: per-group matter-radiation coupling (checked against the rest of the setup
+    // below, once strang_split and the EOS are known).  Keep the group bounds and the
+    // frozen per-group Planck extinction at the operator's background.
+    mgfld_coupling = pin->GetOrAddBoolean("mhd","mgfld_coupling",false);
+    if (mgfld_coupling) {
+      if (mg_table.ngroups > radiationfld::kMaxCoupledGroups) {
+        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                  << std::endl << "<mhd> mgfld_coupling supports at most "
+                  << radiationfld::kMaxCoupledGroups << " groups (table has "
+                  << mg_table.ngroups << ")" << std::endl;
+        std::exit(EXIT_FAILURE);
+      }
+      Kokkos::realloc(mg_cpl_bounds, mg_table.ngroups + 1);
+      Kokkos::deep_copy(mg_cpl_bounds, mg_table.group_bounds);
+      Kokkos::realloc(mg_cpl_chi, mg_table.ngroups);
+      InitMGCouplingChi(mg_table, mg_rho, mg_te);
+    }
   }
 
   // Anisotropic (magnetized) Braginskii electron+ion thermal conduction wired operator-
@@ -716,6 +734,56 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
     eiq_par.k_to_code = eiq_par.t_to_kelvin*time_s/edens_si;
   }
 
+  // #230: multigroup matter-radiation coupling.  Default off => no task does anything.
+  // A deck that sets mgfld_coupling without the multigroup operator is an error (the knob
+  // would silently do nothing).
+  if (!mgfld_operator_split && pin->DoesParameterExist("mhd","mgfld_coupling")
+      && pin->GetBoolean("mhd","mgfld_coupling")) {
+    std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+              << std::endl << "<mhd> mgfld_coupling requires mgfld_operator_split=true"
+              << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
+  if (mgfld_coupling) {
+    auto fatal = [](const std::string &msg) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << ": <mhd> " << msg << std::endl;
+      std::exit(EXIT_FAILURE);
+    };
+    if (!strang_split) {
+      fatal("mgfld_coupling is a Strang-branch task: set strang_split=true");
+    }
+    if (mrad_coupling) {
+      // both would draw the same matter energy into two radiation fields over the same
+      // spectrum (double emission); no split-spectrum model is defined
+      fatal("mgfld_coupling and mrad_coupling cannot both be on");
+    }
+    if (!peos->eos_data.use_e) {
+      fatal("mgfld_coupling requires an EOS that evolves internal energy (use_e)");
+    }
+    mgfld_ele_energy = pin->GetOrAddBoolean("mhd","mgfld_ele_energy",false);
+    mgfld_eos_aware  = pin->GetOrAddBoolean("mhd","mgfld_eos_aware",false);
+    if (!mgfld_eos_aware) { mgfld_cv = pin->GetReal("mhd","mgfld_cv"); }
+    // a and k (x_g = eps_g/(k T)) carry the deck's units: no silent 1.0 defaults
+    mgfld_arad   = pin->GetReal("mhd","mgfld_arad");
+    mgfld_kboltz = pin->GetReal("mhd","mgfld_kboltz");
+    const bool tab3t = (eqn_of_state.compare("tabulated_3t") == 0);
+    if (mgfld_ele_energy && nscalars < 1) {
+      fatal("mgfld_ele_energy requires nscalars >= 1 (e_ele rides scalar 0)");
+    }
+    if (mgfld_eos_aware && !(tab3t && mgfld_ele_energy)) {
+      fatal("mgfld_eos_aware requires eos=tabulated_3t and mgfld_ele_energy=true");
+    }
+    if (tab3t && !mgfld_eos_aware) {
+      fatal("mgfld_coupling on eos=tabulated_3t requires mgfld_eos_aware=true");
+    }
+    if (!mgfld_eos_aware && !(mgfld_cv > 0.0)) {
+      fatal("mgfld_cv must be > 0");
+    }
+    if (!(mgfld_arad > 0.0) || !(mgfld_kboltz > 0.0)) {
+      fatal("mgfld_arad and mgfld_kboltz must be > 0");
+    }
+  }
+
   // Orbital advection and shearing box BCs (if requested in input file)
   if (pin->DoesBlockExist("shearing_box")) {
     porb_u = new OrbitalAdvectionCC(ppack, pin, (nmhd+nscalars));
@@ -975,4 +1043,21 @@ void MHD::RefreshFldLocalChi() {
                                     fld_chi_floor, fld_chi_cell);
 }
 
-} // namespace mhd
+//----------------------------------------------------------------------------------------
+//! \fn void MHD::InitMGCouplingChi()
+//! \brief #230: per-group Planck extinction chi_P,g = rho_bg kappa_P,g(rho_bg, T_bg) of
+//! the multigroup coupling, frozen at the multigroup operator's background (its transport
+//! chi_g is frozen the same way).  A member function, not inline in the constructor:
+//! nvcc rejects an extended __device__ lambda inside a constructor.
+
+void MHD::InitMGCouplingChi(const opacity::MultigroupOpacity &table, Real rho_bg,
+                            Real te_bg) {
+  opacity::MultigroupOpacity tab = table;   // shallow View copy: device-valid in kernel
+  auto chi = mg_cpl_chi;
+  const Real rho = rho_bg, te = te_bg;
+  par_for("mg_cpl_chi", DevExeSpace(), 0, table.ngroups - 1, KOKKOS_LAMBDA(const int ig) {
+    chi(ig) = rho*tab.PlanckAbsorption(ig, rho, te);
+  });
+}
+
+}  // namespace mhd

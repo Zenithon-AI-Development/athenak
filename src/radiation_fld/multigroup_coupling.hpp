@@ -277,6 +277,115 @@ bool MultigroupArrowheadCoupling(int ngroups, const Real *e_rad_old,
   return true;
 }
 
+//----------------------------------------------------------------------------------------
+//! \brief Largest group count the driver-level coupling (MHD::MatterRadCouplingMGHalf,
+//! #230) holds in per-cell stack scratch; the MHD constructor rejects larger tables.
+constexpr int kMaxCoupledGroups = 64;
+
+//----------------------------------------------------------------------------------------
+//! \fn Real MultigroupElectronExchangeTable
+//! \brief #230: backward-Euler electron <-> MULTIGROUP radiation exchange on a TABULATED
+//! electron closure (no linearisation), the multigroup analogue of
+//! ElectronRadiationExchangeTable (#233).  Each group is eliminated as in the arrowhead
+//! solve, E_g(T) = (E_g^n + beta_g B_g(T))/(1 + beta_g), beta_g = dt c chi_g, leaving
+//!     g(T) = rho e_e(rho,T) - e_ele + sum_g b_g (B_g(T) - E_g^n) = 0,
+//! b_g = beta_g/(1+beta_g),
+//! with the table's specific electron energy e_e(rho,T) (`tbl` is any type with
+//! EnergyEle/CvEle/TempMin/TempMax, e.g. eos_table_3t::EosTable3T).  g is monotone
+//! increasing in T (the Planck function B_nu(T) increases with T at every frequency, so
+//! each band integral B_g does), so the root is bracketed by the table range and found by
+//! safeguarded Newton-bisection.  Writes the new group energies `e_rad_new[g]` and
+//! returns X = sum_g (E_g^new - E_g^n), the energy the electrons give to the radiation
+//! (sum_g E_g + e_ele is conserved exactly when the caller applies e_ele -= X).
+//! Table edges, as in the grey solve:
+//!   * no root above Tmin: the electrons give X = max(e_ele - rho e_e(Tmin), 0) (cool to
+//!     the floor, or nothing if already at/below it);
+//!   * no root below Tmax: they take -X = max(rho e_e(Tmax) - e_ele, 0) (heat to the
+//!     ceiling, or nothing).
+//! At an edge each group's change at the edge temperature is scaled by the same factor
+//! s in [0,1] so the groups share the capped X (E_g stays >= 0: |s dE_g| <= b_g E_g^n
+//! when a group loses energy).
+template <typename Tbl>
+KOKKOS_INLINE_FUNCTION
+Real MultigroupElectronExchangeTable(const Tbl &tbl, Real rho, Real e_ele, int ngroups,
+    const Real *e_rad_old, const Real *group_bounds, const Real *chi, Real c_light,
+    Real a_rad, Real kboltz, Real dt, Real *e_rad_new) {
+  for (int g = 0; g < ngroups; ++g) { e_rad_new[g] = e_rad_old[g]; }
+  if (!(rho > 0.0) || !(dt > 0.0) || ngroups < 1) return 0.0;
+  const Real beta_c = dt*c_light;
+  // sum_g b_g (B_g(T) - E_g^n) and its T derivative
+  auto rad = [&](Real t, Real &drad) {
+    Real inv_kt = 1.0/(kboltz*t);
+    Real t3 = t*t*t, t4 = t3*t;
+    Real r = 0.0;
+    drad = 0.0;
+    for (int g = 0; g < ngroups; ++g) {
+      Real bg = beta_c*chi[g];
+      Real b = bg/(1.0 + bg);
+      Real xlo = group_bounds[g]*inv_kt, xhi = group_bounds[g+1]*inv_kt;
+      Real dfr = PlanckFraction(xhi) - PlanckFraction(xlo);
+      Real dg = PlanckFractionXDeriv(xhi) - PlanckFractionXDeriv(xlo);
+      r += b*(a_rad*t4*dfr - e_rad_old[g]);
+      drad += b*a_rad*t3*(4.0*dfr - dg);
+    }
+    return r;
+  };
+  // new group energies at temperature t, scaled by s (s = 1: the full backward-Euler
+  // update); returns their summed gain
+  auto apply = [&](Real t, Real s) {
+    Real inv_kt = 1.0/(kboltz*t);
+    Real t4 = t*t*t*t;
+    Real x = 0.0;
+    for (int g = 0; g < ngroups; ++g) {
+      Real bg = beta_c*chi[g];
+      Real xlo = group_bounds[g]*inv_kt, xhi = group_bounds[g+1]*inv_kt;
+      Real bgt = a_rad*t4*(PlanckFraction(xhi) - PlanckFraction(xlo));
+      Real eg = (e_rad_old[g] + bg*bgt)/(1.0 + bg);
+      e_rad_new[g] = e_rad_old[g] + s*(eg - e_rad_old[g]);
+      x += e_rad_new[g] - e_rad_old[g];
+    }
+    return x;
+  };
+  Real xl = tbl.TempMin(), xh = tbl.TempMax();
+  Real d;
+  Real e_lo = rho*tbl.EnergyEle(rho, xl);
+  Real r_lo = rad(xl, d);
+  if (e_lo - e_ele + r_lo >= 0.0) {          // cool to the floor / nothing
+    Real cap = Kokkos::fmax(e_ele - e_lo, 0.0);
+    if (!(r_lo > 0.0) || !(cap > 0.0)) return 0.0;
+    return apply(xl, Kokkos::fmin(cap/r_lo, 1.0));
+  }
+  Real e_hi = rho*tbl.EnergyEle(rho, xh);
+  Real r_hi = rad(xh, d);
+  if (e_hi - e_ele + r_hi <= 0.0) {          // heat to the ceiling / nothing
+    Real cap = Kokkos::fmax(e_hi - e_ele, 0.0);
+    if (!(r_hi < 0.0) || !(cap > 0.0)) return 0.0;
+    return apply(xh, Kokkos::fmin(cap/(-r_hi), 1.0));
+  }
+  // safeguarded Newton-bisection (rtsafe) with geometric bisection steps
+  Real t = Kokkos::sqrt(xl*xh), dxold = xh - xl, dx = dxold;
+  Real g  = rho*tbl.EnergyEle(rho, t) - e_ele + rad(t, d);
+  Real dg = rho*tbl.CvEle(rho, t) + d;
+  for (int it = 0; it < 200; ++it) {
+    if ((((t - xh)*dg - g)*((t - xl)*dg - g) > 0.0)
+        || (Kokkos::fabs(2.0*g) > Kokkos::fabs(dxold*dg))) {
+      dxold = dx;
+      Real tn = Kokkos::sqrt(xl*xh);
+      dx = t - tn;
+      t = tn;
+    } else {
+      dxold = dx;
+      dx = g/dg;
+      t -= dx;
+    }
+    if (Kokkos::fabs(dx) < 1.0e-14*t) break;
+    g  = rho*tbl.EnergyEle(rho, t) - e_ele + rad(t, d);
+    dg = rho*tbl.CvEle(rho, t) + d;
+    if (g < 0.0) { xl = t; } else { xh = t; }
+  }
+  return apply(t, 1.0);
+}
+
 }  // namespace radiationfld
 
 #endif  // RADIATION_FLD_MULTIGROUP_COUPLING_HPP_

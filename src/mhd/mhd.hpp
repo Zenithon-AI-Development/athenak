@@ -68,6 +68,8 @@ struct MHDTaskIDs {
   TaskID eiqb;       // e-i equilibration, before (Strang) -- half step (#234)
   TaskID eiqa;       // e-i equilibration, after  (Strang) -- half step (#234)
   TaskID opseiq;     // e-i equilibration, full step (Lie path, #234)
+  TaskID cplmgb;     // multigroup matter-radiation coupling, before (Strang, #230)
+  TaskID cplmga;     // multigroup matter-radiation coupling, after  (Strang, #230)
   TaskID irecv;
   TaskID copyu;
   TaskID flux;
@@ -306,6 +308,20 @@ class MHD {
   Real eiq_f_ele = 1.0, eiq_f_ion = 1.0;
   bool mrad_opacity_local = false;  // #204: per-cell Planck chi_a(rho,Te) vs the frozen
                                     //   constant; shares fld_opac_tbl + the unit convs
+  // #230: per-cell point-implicit MULTIGROUP matter-radiation coupling (the arrowhead
+  // solve of radiation_fld/multigroup_coupling.hpp) wrapped outside the super-step like
+  // the grey coupling.  Gated on `<mhd> mgfld_coupling` (needs the multigroup operator
+  // and strang_split).  Default off => no change.  The per-group Planck extinction
+  // chi_P,g = rho_bg kappa_P,g(rho_bg, T_bg) is frozen at the operator's background, like
+  // its transport chi_g (per-cell chi_g is #217).
+  bool mgfld_coupling = false;
+  bool mgfld_ele_energy = false;  // exchange with the electrons (e_ele and E) vs e_gas
+  bool mgfld_eos_aware = false;   // tabulated_3t electron closure (no linearisation)
+  Real mgfld_cv = 1.0;            // ideal: volumetric heat capacity (e = c_v T)
+  Real mgfld_arad = 1.0;          // radiation constant a
+  Real mgfld_kboltz = 1.0;        // x_g = eps_g/(kboltz T): group-bound energy per T unit
+  DvceArray1D<Real> mg_cpl_bounds;  // group photon-energy bounds [ngroups+1]
+  DvceArray1D<Real> mg_cpl_chi;     // per-group Planck extinction chi_P,g [1/length]
 
   // following only used for time-evolving flow
   DvceArray5D<Real> u1;       // conserved variables, second register
@@ -354,6 +370,9 @@ class MHD {
   // point-implicit coupling HALF step (outside the super-step).
   TaskStatus StrangParabolicHalf(Driver *d, int stage);
   TaskStatus MatterRadCouplingHalf(Driver *d, int stage);
+  TaskStatus MatterRadCouplingMGHalf(Driver *d, int stage);  // #230, Strang half step
+  void InitMGCouplingChi(const opacity::MultigroupOpacity &table, Real rho_bg,
+                         Real te_bg);
   TaskStatus EIEquilibrationHalf(Driver *d, int stage);   // #234, Strang half step
   TaskStatus EIEquilibrationFull(Driver *d, int stage);   // #234, Lie full step
   void ApplyEIEquilibration(const Real dt);

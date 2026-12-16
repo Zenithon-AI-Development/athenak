@@ -35,6 +35,7 @@
 #include "radiation_fld/matter_radiation_coupling.hpp"
 #include "radiation_fld/fld_grey_operator.hpp"
 #include "radiation_fld/fld_multigroup_operator.hpp"
+#include "radiation_fld/multigroup_coupling.hpp"
 #include "diffusion/aniso_conduction_operator.hpp"
 #include "diffusion/resistive_bphi_operator.hpp"
 #include "mhd/mhd.hpp"
@@ -114,12 +115,18 @@ void MHD::AssembleMHDTasks(std::map<std::string, std::shared_ptr<TaskList>> tl) 
                                                       id.savest);
     id.cplb    = tl["before_timeintegrator"]->AddTask(&MHD::MatterRadCouplingHalf, this,
                                                       id.eiqb);
-    id.strangb = tl["before_timeintegrator"]->AddTask(&MHD::StrangParabolicHalf, this,
+    // #230: the multigroup coupling sits next to the grey one, mirrored on the after side
+    // (before = cpl -> cplmg -> sts, after = sts -> cplmg -> cpl); no-op unless on.
+    id.cplmgb  = tl["before_timeintegrator"]->AddTask(&MHD::MatterRadCouplingMGHalf, this,
                                                       id.cplb);
+    id.strangb = tl["before_timeintegrator"]->AddTask(&MHD::StrangParabolicHalf, this,
+                                                      id.cplmgb);
     id.stranga = tl["after_timeintegrator"]->AddTask(&MHD::StrangParabolicHalf, this,
                                                      none);
-    id.cpla    = tl["after_timeintegrator"]->AddTask(&MHD::MatterRadCouplingHalf, this,
+    id.cplmga  = tl["after_timeintegrator"]->AddTask(&MHD::MatterRadCouplingMGHalf, this,
                                                      id.stranga);
+    id.cpla    = tl["after_timeintegrator"]->AddTask(&MHD::MatterRadCouplingHalf, this,
+                                                     id.cplmga);
     id.eiqa    = tl["after_timeintegrator"]->AddTask(&MHD::EIEquilibrationHalf, this,
                                                      id.cpla);
   }
@@ -532,6 +539,77 @@ TaskStatus MHD::MatterRadCouplingHalf(Driver *pdrive, int stage) {
                                             cl, arad, half_dt, e_rad_new, e_gas_new);
     er(m,0,k,j,i) = e_rad_new;
     u(m,IEN,k,j,i) = e_gas_new + ke_d + me_d;
+  });
+  return TaskStatus::complete;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn TaskStatus MHD::MatterRadCouplingMGHalf
+//! \brief #230: one per-cell backward-Euler MULTIGROUP matter-radiation coupling step
+//! over HALF the hyperbolic dt, the multigroup partner of MatterRadCouplingHalf.  Each
+//! group relaxes toward its slice of the Planck spectrum at the matter temperature,
+//!     dE_g/dt = c chi_P,g (B_g(T) - E_g),  B_g = a T^4 [F(x_{g+1}) - F(x_g)],
+//! with the matter losing what the groups gain, so sum_g E_g + E is conserved per cell.
+//! Matter target: e_gas = E - KE - ME (1T), or with `mgfld_ele_energy` the electrons
+//! (e_ele and E; e_ion untouched).  Closure: ideal -- e = c_v T with constant mgfld_cv
+//! (the arrowhead solve, MultigroupArrowheadCoupling, without the e-i term: #234 owns
+//! that); tabulated_3t (`mgfld_eos_aware`) -- the table's own e_e(rho,T) with no
+//! linearisation (MultigroupElectronExchangeTable).  No-op unless `mgfld_coupling`.
+
+TaskStatus MHD::MatterRadCouplingMGHalf(Driver *, int) {
+  if (!mgfld_coupling || pmg_op == nullptr) { return TaskStatus::complete; }
+  const Real half_dt = 0.5*pmy_pack->pmesh->dt;
+  auto &indcs = pmy_pack->pmesh->mb_indcs;
+  int is = indcs.is, ie = indcs.ie;
+  int js = indcs.js, je = indcs.je;
+  int ks = indcs.ks, ke = indcs.ke;
+  int nmb1 = pmy_pack->nmb_thispack - 1;
+  auto u = u0;
+  auto b = b0;
+  auto er = erad_mg;
+  auto gbnd = mg_cpl_bounds;
+  auto chi = mg_cpl_chi;
+  auto tbl = eos_tbl;
+  const int ng = pmg_op->ngroups();
+  const int eele_idx = nmhd;
+  const bool to_ele = mgfld_ele_energy, tab = mgfld_eos_aware;
+  const Real cv = mgfld_cv, arad = mgfld_arad, kb = mgfld_kboltz;
+  const Real cl = pmg_op->c_light();
+  par_for("mrad_mg_cpl", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
+  KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+    Real rho = u(m,IDN,k,j,i);
+    Real eold[radiationfld::kMaxCoupledGroups], enew[radiationfld::kMaxCoupledGroups];
+    for (int g = 0; g < ng; ++g) { eold[g] = er(m,g,k,j,i); }
+    // matter energy the coupling acts on
+    Real e_mat;
+    if (to_ele) {
+      e_mat = u(m,eele_idx,k,j,i);
+    } else {
+      Real mx = u(m,IM1,k,j,i), my = u(m,IM2,k,j,i), mz = u(m,IM3,k,j,i);
+      Real ke_d = (rho > 0.0) ? 0.5*(mx*mx + my*my + mz*mz)/rho : 0.0;
+      Real bx = 0.5*(b.x1f(m,k,j,i) + b.x1f(m,k,j,i+1));
+      Real by = 0.5*(b.x2f(m,k,j,i) + b.x2f(m,k,j+1,i));
+      Real bz = 0.5*(b.x3f(m,k,j,i) + b.x3f(m,k+1,j,i));
+      e_mat = u(m,IEN,k,j,i) - ke_d - 0.5*(bx*bx + by*by + bz*bz);
+    }
+    if (!(rho > 0.0) || !(e_mat > 0.0)) { return; }   // vacuum / floor: no exchange
+    // X = energy the matter gives to the radiation over the half step
+    Real x = 0.0;
+    if (tab) {
+      x = radiationfld::MultigroupElectronExchangeTable(tbl, rho, e_mat, ng, eold,
+              gbnd.data(), chi.data(), cl, arad, kb, half_dt, enew);
+    } else {
+      Real e_new, e_ion_dummy;
+      bool ok = radiationfld::MultigroupArrowheadCoupling(ng, eold, gbnd.data(),
+                    chi.data(), e_mat, 0.0, cv, 0.0, cl, arad, kb, 0.0, half_dt, enew,
+                    e_new, e_ion_dummy);
+      if (!ok) { return; }
+      for (int g = 0; g < ng; ++g) { x += enew[g] - eold[g]; }
+    }
+    if (x == 0.0) { return; }
+    for (int g = 0; g < ng; ++g) { er(m,g,k,j,i) = enew[g]; }
+    if (to_ele) { u(m,eele_idx,k,j,i) -= x; }
+    u(m,IEN,k,j,i) -= x;
   });
   return TaskStatus::complete;
 }

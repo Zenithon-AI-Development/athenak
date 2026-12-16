@@ -1,0 +1,82 @@
+# AthenaK input file for the driver-level multigroup matter-radiation coupling test
+# (unit_tests/mgfld_coupling_test, issue #230).
+#
+# A uniform, quiescent box (FLD transport is a no-op on a flat field) run through the real
+# Strang driver with the multigroup FLD operator and the multigroup coupling.  The Python
+# wrapper (test_unit_mgfld_coupling_cpu.py) selects the leg, the EOS and the matter target,
+# and overrides mgfld_opacity_file with an absolute path.
+
+<comment>
+problem   = multigroup matter-radiation coupling in the MHD driver (#230)
+
+<job>
+basename  = mgfld_coupling_test
+
+<mesh>
+nghost    = 2
+nx1       = 4
+x1min     = 0.0
+x1max     = 1.0e-3     # small cells: hydro dt ~ 1e-3 of the fastest group relaxation
+ix1_bc    = periodic
+ox1_bc    = periodic
+nx2       = 1
+x2min     = -0.5
+x2max     = 0.5
+ix2_bc    = periodic
+ox2_bc    = periodic
+nx3       = 1
+x3min     = -0.5
+x3max     = 0.5
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<meshblock>
+nx1       = 4
+nx2       = 1
+nx3       = 1
+
+<time>
+evolution            = dynamic
+integrator           = rk2
+parabolic_integrator = sts
+cfl_number           = 0.3
+nlim                 = -1
+tlim                 = 0.1
+ndiag                = 100
+
+<mhd>
+eos          = ideal            # tab legs: tabulated_3t
+eos_table    = inputs/ionmix/al-imx-004.cn4   # tab legs only (wrapper: absolute path)
+gamma        = 1.6666666666666667
+reconstruct  = plm
+rsolver      = llf
+nscalars     = 1                # passive scalar 0 carries e_ele (ADR-0002)
+strang_split = true             # MatterRadCouplingMGHalf is a Strang-branch task
+mgfld_operator_split = true
+mgfld_opacity_file  = inputs/radiation_fld/multigroup_opacity.cn4
+mgfld_c_light = 1.0
+mgfld_rho_bg  = 1.0e-3          # chi_P,g = rho_bg kappa_P,g(rho_bg, T_bg) = 6.3, 12.6, 19
+                                # (table units g/cc, eV, cm^2/g, used as 1/code length,
+                                # as the transport chi_g: a numerical fixture, not
+                                # matched to <units> or to rho0)
+mgfld_te_bg   = 1.0
+mgfld_coupling   = true         # #230 gate under test (off leg overrides)
+mgfld_ele_energy = true         # electrons are the matter target (gas legs override)
+mgfld_eos_aware  = false        # tab legs: true
+mgfld_cv     = 1.5              # ideal: volumetric heat capacity (e = c_v T)
+mgfld_arad   = 1.0
+mgfld_kboltz = 100.0            # x_g = eps_g/(100 T): groups 1-10-100-1000 -> x 0.01..10 at T=1
+
+<units>
+length_cgs   = 0.1      # tab legs: 1 mm, solid Al, 1 ns
+density_cgs  = 2.7
+velocity_cgs = 1.0e8
+
+<problem>
+check   = relax         # relax | lock | edge | off
+rho0    = 1.0
+Te0     = 0.5           # matter (electron) temperature; tab legs: eV
+Ti0     = 0.5
+er0     = 2.0           # initial radiation energy, all in group 0 (er_g<N> reshapes)
+dt      = 1.0           # edge leg: the hyperbolic dt (coupling uses dt/2)
+ceil    = false         # edge leg: every cell just below the table ceiling
