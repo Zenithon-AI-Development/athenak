@@ -118,6 +118,8 @@ CONTOUR_THRESHOLDS_GCC = (0.05, 0.1, 0.2)   # the paper's insensitivity band [g/
 # magnitude matches (the magnitude is the reported oracle verdict).
 CONV_FRAC = 0.85       # require >= 15% bulk convergence (R_liner shrinks)
 DOM_FRAC = 0.2         # seeded mode holds >= 20% of interface z-variance at its peak
+T_VERIFY_MAX = 115.0   # ns: baseline window end -- keeps the 114 ns sample, stops before
+#                        the inner face reaches the axis (~117 ns); see harness.verify
 GROWTH_MIN = 1.5       # seeded-mode amplitude grows >= 1.5x at peak (MRT feed)
 FLAT_TOL = 1.0e-6      # pert_amp=0 control seeded-mode amplitude stays below
 
@@ -135,6 +137,13 @@ GPU_FLAGS = [
 
 input_file = os.path.join(
     testutils._repo_root(), "tst", "inputs", "maglif_b1_sinars.athinput"
+)
+# The deck's eos_table is repo-relative (inputs/ionmix/...) and the pgen runs from
+# tst/build_pgen/maglif/src, which has no inputs/ link, so pass the table by absolute
+# path (same pattern as test_verify_maglif_b1_operators_gpu.py).  Without it the binary
+# exits at start-up with "could not open IONMIX cn4 file" (#214).
+table_file = os.path.join(
+    testutils._repo_root(), "inputs", "ionmix", "al-imx-004.cn4"
 )
 trace_file = os.path.join(
     testutils._repo_root(), "tst", "inputs", "z2173_current.dat"
@@ -166,6 +175,7 @@ def _run(basename, pert_amp=None):
     args = [
         f"problem/current_file={trace_file}",
         f"job/basename={basename}",
+        f"mhd/eos_table={table_file}",
     ]
     if pert_amp is not None:
         args.append(f"problem/pert_amp={pert_amp}")
@@ -433,8 +443,15 @@ def test_verify_maglif_b1_sinars_gpu():
 
         # Final snapshot is finite and stable (the implosion ran in cleanly, no blow-up).
         fin = bin_convert.read_binary_as_athdf(files[-1])
-        for v in ("dens", "velx", "vely", "velz", "eint", "bcc1", "bcc2", "bcc3"):
+        # This deck is tabulated_3t: mhd_w_bcc writes no eint/press for a non-ideal EOS
+        # (src/outputs/basetype_output.cpp), so the energy check is on the electron
+        # specific energy scalar s_00 = e_ele/rho instead.  It must be checked: p_ele =
+        # fmax(PressureEle, DegeneracyFloor) (cons_to_prim_2t.hpp) would mask a NaN
+        # electron energy in the pressure, so dens/vel alone can stay finite (#214).
+        for v in ("dens", "velx", "vely", "velz", "bcc1", "bcc2", "bcc3", "s_00"):
+            assert v in fin, f"{v} missing from the mhd_w_bcc output"
             assert np.all(np.isfinite(np.asarray(fin[v]))), f"{v} non-finite (unstable)"
+        assert np.all(np.asarray(fin["s_00"]) >= 0.0), "negative electron energy s_00"
 
         # (1) The liner actually converges (bulk implosion, not a static/expanding shell).
         assert r_liner[-1] < CONV_FRAC * r_liner[0], (
@@ -570,17 +587,23 @@ def test_verify_maglif_b1_sinars_gpu():
             title="Faithful single-mode MRT growth vs Sinars 2011 (MagLIF benchmark 1)",
         )
 
+        # The regression baseline covers the run-in only (t <= T_VERIFY_MAX).  After the
+        # inner face reaches the axis (~117 ns in the #214 capture) the empty-liner
+        # collapse is chaotic (a_sb -> ~0, a_outer swings 0.50 -> 0.01 -> 0.22) and the
+        # rho=0.1 g/cc contour pins to the outer boundary, so later samples would freeze
+        # round-off-sensitive / boundary artefacts rather than physics (#214 review).
+        win = times <= T_VERIFY_MAX
         harness.verify(
             "maglif_b1_sinars",
-            times,
+            times[win],
             {
-                "R_liner": r_liner,
-                "R_front": r_front,
-                "a_outer": a_outer,
-                "rad_mod": rad_mod,
-                "a_sb": a_sb,
-                "a_sb_raw": a_sb_raw,
-                "a_contour": a_contour,
+                "R_liner": r_liner[win],
+                "R_front": r_front[win],
+                "a_outer": a_outer[win],
+                "rad_mod": rad_mod[win],
+                "a_sb": a_sb[win],
+                "a_sb_raw": a_sb_raw[win],
+                "a_contour": a_contour[win],
             },
             coord_label="t",
             xlabel="t [ns]",
