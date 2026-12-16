@@ -37,6 +37,49 @@ bool InsulatingBdry(BoundaryFlag flag) {
 }
 
 //----------------------------------------------------------------------------------------
+//! \fn Real SpeciesFaceFlux()
+//! \brief #232 two-temperature conduction: the normal heat flux of ONE species (s=0
+//! electrons, s=1 ions) on the lower face of cell (k,j,i) in direction `dir` (0=x1,
+//! 1=x2, 2=x3), built exactly like the single-T flux -- two-point normal derivative,
+//! Sharma-Hammett (VL4) limited transverse derivatives, Larsen-capped parallel flux --
+//! but on that species' own temperature TempS(s) and coefficients kappa_s(T_s).
+//! `len[d]` is the physical length dividing the d-difference (face-normal spacing for
+//! d==dir, the transverse widths otherwise); `act[d]` marks the active dimensions.
+KOKKOS_INLINE_FUNCTION
+Real SpeciesFaceFlux(const anisocond::EosAwareTemp &et,
+                     const anisocond::AnisoCondParams &par, int s,
+                     const DvceArray5D<Real> &u, const DvceArray5D<Real> &bcc,
+                     int m, int k, int j, int i, int dir, const Real len[3],
+                     const bool act[3], const Real bh[3], Real bmag, Real rho_f) {
+  const Real tiny = 1.0e-30;
+  // unit offsets (dk,dj,di) per direction
+  const int ok[3] = {0, 0, 1}, oj[3] = {0, 1, 0}, oi[3] = {1, 0, 0};
+  const int kl = k - ok[dir], jl = j - oj[dir], il = i - oi[dir];
+  Real tr = et.TempS(s, u, bcc, m, k, j, i);
+  Real tl = et.TempS(s, u, bcc, m, kl, jl, il);
+  Real g[3] = {0.0, 0.0, 0.0};
+  g[dir] = (tr - tl)/len[dir];
+  for (int d = 0; d < 3; ++d) {
+    if (d == dir || !act[d]) continue;
+    Real fr = et.TempS(s, u, bcc, m, k+ok[d], j+oj[d], i+oi[d]) - tr;
+    Real br = tr - et.TempS(s, u, bcc, m, k-ok[d], j-oj[d], i-oi[d]);
+    Real fl = et.TempS(s, u, bcc, m, kl+ok[d], jl+oj[d], il+oi[d]) - tl;
+    Real bl = tl - et.TempS(s, u, bcc, m, kl-ok[d], jl-oj[d], il-oi[d]);
+    g[d] = anisocond::VL4(fr, br, fl, bl)/len[d];
+  }
+  Real t_f = 0.5*(tl + tr);
+  Real kpar, kperp;
+  anisocond::SpeciesConductivities(par, s, rho_f, t_f, bmag, kpar, kperp);
+  Real bdg = bh[0]*g[0] + bh[1]*g[1] + bh[2]*g[2];
+  Real kpar_eff = kpar;
+  if (par.vfs > 0.0) {
+    Real R = 3.0*kpar*Kokkos::fabs(bdg)/(par.vfs*Kokkos::fmax(t_f, tiny));
+    kpar_eff = 3.0*kpar*anisocond::LarsenLimiter(R, par.nlarsen);
+  }
+  return -(kperp*g[dir] + (kpar_eff - kperp)*bh[dir]*bdg);
+}
+
+//----------------------------------------------------------------------------------------
 //! \brief AnisotropicConductionOperator constructor.
 
 AnisotropicConductionOperator::AnisotropicConductionOperator(MeshBlockPack *pp,
@@ -96,6 +139,9 @@ AnisotropicConductionOperator::~AnisotropicConductionOperator() {
 //----------------------------------------------------------------------------------------
 //! \fn void AnisotropicConductionOperator::OperatorAction()
 //! \brief M(u): write anisotropic heat-flux divergence into rhs_out(IEN), 0 elsewhere.
+//! With the #232 two_temp gate the flux is the sum of an electron flux (on grad T_e,
+//! kappa_e(T_e)) and an ion flux (on grad T_i, kappa_i(T_i)); the electron flux is also
+//! differenced into rhs_out(e_ele), so e_ion (by subtraction) gets exactly the ion flux.
 //! Per face: the face-normal dT is the direct two-point difference; the transverse dT are
 //! Sharma-Hammett van-Leer-limited (VL4) so heat cannot leak across field lines; the
 //! field-aligned flux is capped at the free-streaming limit by the Larsen limiter.
@@ -119,6 +165,10 @@ void AnisotropicConductionOperator::OperatorAction(const DvceArray5D<Real> &u_in
   bool one_d = pmy_pack->pmesh->one_d;
   bool two_d = pmy_pack->pmesh->two_d;
   const Real tiny = 1.0e-30;
+  // #232 two-temperature conduction: per-species fluxes, electron flux also into e_ele.
+  const bool two_t = etemp_.two_temp;
+  const int eidx = etemp_.eele_idx;
+  const bool act[3] = {true, !one_d, !one_d && !two_d};
 
   // rhs_out is fully overwritten: zero every conserved component first, so the components
   // this operator does not evolve (everything but IEN) carry M = 0 and the RKL2 recursion
@@ -136,6 +186,24 @@ void AnisotropicConductionOperator::OperatorAction(const DvceArray5D<Real> &u_in
     Real rface = 0.0;
     if (csys != CoordSystem::cartesian) {
       rface = LeftEdgeX(i-is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
+    }
+    if (two_t) {   // #232: per-species fluxes (gate off => the single-T path below)
+      Real b[3] = {0.5*(bcc(m,IBX,k,j,i-1) + bcc(m,IBX,k,j,i)),
+                   0.5*(bcc(m,IBY,k,j,i-1) + bcc(m,IBY,k,j,i)),
+                   0.5*(bcc(m,IBZ,k,j,i-1) + bcc(m,IBZ,k,j,i))};
+      Real bm = Kokkos::sqrt(b[0]*b[0] + b[1]*b[1] + b[2]*b[2]);
+      Real ib = (bm > tiny) ? 1.0/bm : 0.0;
+      Real bh[3] = {b[0]*ib, b[1]*ib, b[2]*ib};
+      Real rho_f = 0.5*(u_in(m,IDN,k,j,i-1) + u_in(m,IDN,k,j,i));
+      Real len[3] = {size.d_view(m).dx1, Edge2Length(csys, size.d_view(m).dx2, rface),
+                     size.d_view(m).dx3};
+      Real fe = SpeciesFaceFlux(etemp, par, 0, u_in, bcc, m, k, j, i, 0, len, act, bh,
+                                bm, rho_f);
+      Real fi = SpeciesFaceFlux(etemp, par, 1, u_in, bcc, m, k, j, i, 0, len, act, bh,
+                                bm, rho_f);
+      flx1(m,IEN,k,j,i)  = fe + fi;
+      flx1(m,eidx,k,j,i) = fe;
+      return;
     }
     Real tl = etemp.Temp(u_in, bcc, m, k, j, i-1);
     Real tr = etemp.Temp(u_in, bcc, m, k, j, i);
@@ -183,6 +251,24 @@ void AnisotropicConductionOperator::OperatorAction(const DvceArray5D<Real> &u_in
       if (csys != CoordSystem::cartesian) {
         x1v = CellCenterX(i-is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
       }
+      if (two_t) {   // #232: per-species fluxes (gate off => the single-T path below)
+        Real b[3] = {0.5*(bcc(m,IBX,k,j-1,i) + bcc(m,IBX,k,j,i)),
+                     0.5*(bcc(m,IBY,k,j-1,i) + bcc(m,IBY,k,j,i)),
+                     0.5*(bcc(m,IBZ,k,j-1,i) + bcc(m,IBZ,k,j,i))};
+        Real bm = Kokkos::sqrt(b[0]*b[0] + b[1]*b[1] + b[2]*b[2]);
+        Real ib = (bm > tiny) ? 1.0/bm : 0.0;
+        Real bh[3] = {b[0]*ib, b[1]*ib, b[2]*ib};
+        Real rho_f = 0.5*(u_in(m,IDN,k,j-1,i) + u_in(m,IDN,k,j,i));
+        Real len[3] = {size.d_view(m).dx1, CenterWidth2(csys, size.d_view(m).dx2, x1v),
+                       size.d_view(m).dx3};
+        Real fe = SpeciesFaceFlux(etemp, par, 0, u_in, bcc, m, k, j, i, 1, len, act, bh,
+                                  bm, rho_f);
+        Real fi = SpeciesFaceFlux(etemp, par, 1, u_in, bcc, m, k, j, i, 1, len, act, bh,
+                                  bm, rho_f);
+        flx2(m,IEN,k,j,i)  = fe + fi;
+        flx2(m,eidx,k,j,i) = fe;
+        return;
+      }
       Real tl = etemp.Temp(u_in, bcc, m, k, j-1, i);
       Real tr = etemp.Temp(u_in, bcc, m, k, j, i);
       Real dtdx2 = (tr - tl)/CenterWidth2(csys, size.d_view(m).dx2, x1v);
@@ -226,6 +312,24 @@ void AnisotropicConductionOperator::OperatorAction(const DvceArray5D<Real> &u_in
       Real x1v = 0.0;
       if (csys != CoordSystem::cartesian) {
         x1v = CellCenterX(i-is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
+      }
+      if (two_t) {   // #232: per-species fluxes (gate off => the single-T path below)
+        Real b[3] = {0.5*(bcc(m,IBX,k-1,j,i) + bcc(m,IBX,k,j,i)),
+                     0.5*(bcc(m,IBY,k-1,j,i) + bcc(m,IBY,k,j,i)),
+                     0.5*(bcc(m,IBZ,k-1,j,i) + bcc(m,IBZ,k,j,i))};
+        Real bm = Kokkos::sqrt(b[0]*b[0] + b[1]*b[1] + b[2]*b[2]);
+        Real ib = (bm > tiny) ? 1.0/bm : 0.0;
+        Real bh[3] = {b[0]*ib, b[1]*ib, b[2]*ib};
+        Real rho_f = 0.5*(u_in(m,IDN,k-1,j,i) + u_in(m,IDN,k,j,i));
+        Real len[3] = {size.d_view(m).dx1, CenterWidth2(csys, size.d_view(m).dx2, x1v),
+                       size.d_view(m).dx3};
+        Real fe = SpeciesFaceFlux(etemp, par, 0, u_in, bcc, m, k, j, i, 2, len, act, bh,
+                                  bm, rho_f);
+        Real fi = SpeciesFaceFlux(etemp, par, 1, u_in, bcc, m, k, j, i, 2, len, act, bh,
+                                  bm, rho_f);
+        flx3(m,IEN,k,j,i)  = fe + fi;
+        flx3(m,eidx,k,j,i) = fe;
+        return;
       }
       Real tl = etemp.Temp(u_in, bcc, m, k-1, j, i);
       Real tr = etemp.Temp(u_in, bcc, m, k, j, i);
@@ -277,9 +381,11 @@ void AnisotropicConductionOperator::OperatorAction(const DvceArray5D<Real> &u_in
   KOKKOS_LAMBDA(const int m, const int k, const int j) {
     if (InsulatingBdry(mbbcs.d_view(m,BoundaryFace::inner_x1))) {
       flx1(m,IEN,k,j,is)   = 0.0;
+      if (two_t) { flx1(m,eidx,k,j,is)   = 0.0; }
     }
     if (InsulatingBdry(mbbcs.d_view(m,BoundaryFace::outer_x1))) {
       flx1(m,IEN,k,j,ie+1) = 0.0;
+      if (two_t) { flx1(m,eidx,k,j,ie+1) = 0.0; }
     }
   });
   if (!one_d) {
@@ -287,9 +393,11 @@ void AnisotropicConductionOperator::OperatorAction(const DvceArray5D<Real> &u_in
     KOKKOS_LAMBDA(const int m, const int k, const int i) {
       if (InsulatingBdry(mbbcs.d_view(m,BoundaryFace::inner_x2))) {
         flx2(m,IEN,k,js,i)   = 0.0;
+        if (two_t) { flx2(m,eidx,k,js,i)   = 0.0; }
       }
       if (InsulatingBdry(mbbcs.d_view(m,BoundaryFace::outer_x2))) {
         flx2(m,IEN,k,je+1,i) = 0.0;
+        if (two_t) { flx2(m,eidx,k,je+1,i) = 0.0; }
       }
     });
   }
@@ -298,9 +406,11 @@ void AnisotropicConductionOperator::OperatorAction(const DvceArray5D<Real> &u_in
     KOKKOS_LAMBDA(const int m, const int j, const int i) {
       if (InsulatingBdry(mbbcs.d_view(m,BoundaryFace::inner_x3))) {
         flx3(m,IEN,ks,j,i)   = 0.0;
+        if (two_t) { flx3(m,eidx,ks,j,i)   = 0.0; }
       }
       if (InsulatingBdry(mbbcs.d_view(m,BoundaryFace::outer_x3))) {
         flx3(m,IEN,ke+1,j,i) = 0.0;
+        if (two_t) { flx3(m,eidx,ke+1,j,i) = 0.0; }
       }
     });
   }
@@ -334,6 +444,20 @@ void AnisotropicConductionOperator::OperatorAction(const DvceArray5D<Real> &u_in
                         size.d_view(m).dx3);
     }
     rhs_out(m,IEN,k,j,i) = -divf;
+    // #232: electron flux divergence onto the e_ele scalar (same geometry).
+    if (two_t) {
+      Real divf_e = FluxDivX1(csys, flx1(m,eidx,k,j,i), flx1(m,eidx,k,j,i+1),
+                              size.d_view(m).dx1, rm, rp);
+      if (!one_d) {
+        divf_e += FluxDivX2(csys, flx2(m,eidx,k,j,i), flx2(m,eidx,k,j+1,i),
+                            size.d_view(m).dx2, x1v);
+      }
+      if (!one_d && !two_d) {
+        divf_e += FluxDivX3(csys, flx3(m,eidx,k,j,i), flx3(m,eidx,k+1,j,i),
+                            size.d_view(m).dx3);
+      }
+      rhs_out(m,eidx,k,j,i) = -divf_e;
+    }
   });
 }
 
@@ -341,6 +465,8 @@ void AnisotropicConductionOperator::OperatorAction(const DvceArray5D<Real> &u_in
 //! \fn Real AnisotropicConductionOperator::ExplicitStableDt()
 //! \brief Forward-Euler stability dt = fac * min(dx^2 rho/(kappa_par (gamma-1))); the
 //! parallel conductivity is the most restrictive coefficient for anisotropic diffusion.
+//! With #232 two-temperature conduction: fac * min over species of
+//! dx^2 (d e_s/d T_s)/kappa_par,s(T_s).
 
 Real AnisotropicConductionOperator::ExplicitStableDt() {
   auto &indcs = pmy_pack->pmesh->mb_indcs;
@@ -361,6 +487,7 @@ Real AnisotropicConductionOperator::ExplicitStableDt() {
   Real gm1 = gamma_ - 1.0;
   Real fac = (three_d) ? (1.0/6.0) : ((multi_d) ? 0.25 : 0.5);
   const Real tiny = 1.0e-30;
+  const bool two_t = etemp.two_temp;   // #232
 
   Real dtnew = static_cast<Real>(std::numeric_limits<float>::max());
   Kokkos::parallel_reduce("aniso_newdt", Kokkos::RangePolicy<>(DevExeSpace(), 0, nmkji),
@@ -372,12 +499,8 @@ Real AnisotropicConductionOperator::ExplicitStableDt() {
     k += ks;
     j += js;
     Real rho = u(m,IDN,k,j,i);
-    Real tcode = etemp.Temp(u, bcc, m, k, j, i);
     Real bmag = Kokkos::sqrt(SQR(bcc(m,IBX,k,j,i)) + SQR(bcc(m,IBY,k,j,i))
                            + SQR(bcc(m,IBZ,k,j,i)));
-    Real kpar, kperp;
-    anisocond::Conductivities(par, rho, tcode, bmag, kpar, kperp);
-    Real kuse = Kokkos::fmax(kpar, tiny);
     // physical cell-center widths (cylindrical x2 width = x1v*dx2); reduce to dx in
     // Cartesian -> byte-identical there.
     Real x1v = 0.0;
@@ -387,6 +510,29 @@ Real AnisotropicConductionOperator::ExplicitStableDt() {
     Real w1 = CenterWidth1(csys, size.d_view(m).dx1);
     Real w2 = CenterWidth2(csys, size.d_view(m).dx2, x1v);
     Real w3 = CenterWidth3(csys, size.d_view(m).dx3);
+    if (two_t) {
+      // #232: each species diffuses its own energy, diffusivity kappa_s/(d e_s/d T_s),
+      // with the heat capacity of its closure (tabulated c_v,s carries a 0.5 safety
+      // factor: the table's c_v and the slope of its interpolated e(T) differ between
+      // nodes, and c_v is frozen at the start-of-step state).
+      Real wmin2 = SQR(w1);
+      if (multi_d) { wmin2 = fmin(wmin2, SQR(w2)); }
+      if (three_d) { wmin2 = fmin(wmin2, SQR(w3)); }
+      for (int s = 0; s < 2; ++s) {
+        Real ts = etemp.TempS(s, u, bcc, m, k, j, i);
+        Real kps, kts;
+        anisocond::SpeciesConductivities(par, s, rho, ts, bmag, kps, kts);
+        if (kps <= 0.0) continue;
+        Real cvs = etemp.HeatCapS(s, rho, ts);
+        if (etemp.eos_aware) { cvs *= 0.5; }
+        min_dt = fmin(min_dt, wmin2*Kokkos::fmax(cvs, tiny)/kps);
+      }
+      return;
+    }
+    Real tcode = etemp.Temp(u, bcc, m, k, j, i);
+    Real kpar, kperp;
+    anisocond::Conductivities(par, rho, tcode, bmag, kpar, kperp);
+    Real kuse = Kokkos::fmax(kpar, tiny);
     min_dt = fmin(min_dt, SQR(w1)*rho/(kuse*gm1));
     if (multi_d) {
       min_dt = fmin(min_dt, SQR(w2)*rho/(kuse*gm1));

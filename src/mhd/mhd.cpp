@@ -426,6 +426,47 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
     etemp.eele_idx  = nmhd;          // electron internal energy density rides scalar 0
     etemp.gm1       = agamma - 1.0;
     etemp.table     = eos_tbl;       // shallow View handle; only read when eos_aware
+    // #232 (3T consistency 2/4): conducted electron heat must reach the evolved e_ele
+    // scalar, not only the total energy (else it lands on the ions by subtraction and
+    // T_e never feels electron conduction).  `acond_ele_energy` (default off =>
+    // byte-identical) turns the operator into TWO-TEMPERATURE conduction: electrons
+    // conduct on grad T_e with kappa_e(T_e) into e_ele and E, ions on grad T_i with
+    // kappa_i(T_i) into E only (e_ion by subtraction), each with the same Sharma-Hammett
+    // slopes and Larsen form as the single-T flux.  Species temperatures: the tabulated
+    // T_e/T_i (requires acond_eos_aware) or, on the ideal EOS, (gamma-1) e_s/rho mapped
+    // onto the 1T code-temperature scale temp_conv calibrates (f_e=(1+Z)/Z, f_i=1+Z).
+    bool acond_ele_energy = pin->GetOrAddBoolean("mhd","acond_ele_energy",false);
+    if (acond_ele_energy) {
+      if (nscalars < 1) {
+        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                  << std::endl << "<mhd> acond_ele_energy requires nscalars >= 1 (the"
+                  << " e_ele electron internal-energy scalar rides scalar 0)"
+                  << std::endl;
+        std::exit(EXIT_FAILURE);
+      }
+      if (!peos->eos_data.use_e) {
+        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                  << std::endl << "<mhd> acond_ele_energy requires an EOS that evolves"
+                  << " internal energy (use_e)" << std::endl;
+        std::exit(EXIT_FAILURE);
+      }
+      if (tab3t && !etemp.eos_aware) {
+        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                  << std::endl << "<mhd> acond_ele_energy on eos=tabulated_3t requires"
+                  << " acond_eos_aware=true (the species temperatures come from the"
+                  << " tabulated closure)" << std::endl;
+        std::exit(EXIT_FAILURE);
+      }
+      if (!(apar.zbar > 0.0)) {
+        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                  << std::endl << "<mhd> acond_ele_energy requires acond_zbar > 0"
+                  << std::endl;
+        std::exit(EXIT_FAILURE);
+      }
+      etemp.two_temp = true;
+      etemp.f_ele    = (1.0 + apar.zbar)/apar.zbar;   // ideal EOS only (see above)
+      etemp.f_ion    = 1.0 + apar.zbar;
+    }
     pacond_op = new AnisotropicConductionOperator(ppack, pin, u0, bcc0, agamma, apar,
                                                   etemp);
   }

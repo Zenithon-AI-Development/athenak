@@ -153,5 +153,7 @@ against); **(c) [CLOSED, #183/[P7c]]** `acond` (conduction) and `mrad` (coupling
 temperature from the tabulated electron closure (`T_e=table.Te(ρ,e_ele/ρ)`, the same `e→T` inversion
 `ConsToPrim2T` caches) instead of `T=(γ-1)e/ρ`, and the grey coupling reads the volumetric
 `c_v=ρ(c_v,e+c_v,i)` from the tabulated closure instead of the constant `mrad_cv`, so both are
-thermodynamically consistent with the faithful EOS. (SI calibration of the coefficients is **(d)
+thermodynamically consistent with the faithful EOS. With `acond_ele_energy` (#232) conduction is
+**two-temperature**: electrons on `T_e` into `e_ele` and `E`, ions on `T_i` into `E` only
+([ADR-0006](docs/adr/0006-anisotropic-braginskii-conduction.md) amendment). (SI calibration of the coefficients is **(d)
 #184/[P7d]**.) ([ADR-0012](docs/adr/0012-b1-operator-coupling-attribution.md).)
