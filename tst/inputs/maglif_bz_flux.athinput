@@ -1,0 +1,104 @@
+# AthenaK input: axial premagnetization + fuel-magnetization (BR) diagnostic (issue #237).
+#
+# 1-D radial ideal-MHD flux-compression test of the maglif pgen (-D PROBLEM=maglif).  A
+# beryllium-like liner is driven inward by a constant load current and compresses the
+# deuterium-like fuel together with the uniform axial premagnetization B_z, which is given
+# in TESLA (problem/bz0_tesla, converted with the SI magnetic-pressure calibration; the
+# <units> below make 1 code length = 1 mm, 1 code density = 1 g/cc, 1 code velocity =
+# 10 km/s, so 1 code pressure = 1 Mbar and 1 T = 2.8209e-3 code field).  The fuel is
+# tagged with a passive-scalar tracer (problem/fuel_scalar) and the history carries the
+# Ellison 2025 Eq. 17 diagnostic BR = (2/R) int_0^R r B_z dr (problem/br_hist).
+#
+# Ideal MHD freezes B_z into the fuel: B_z/rho is constant along fluid elements and the
+# flux threading the fuel is a Lagrangian invariant, so BR(t)*R(t) = B_z0*R_0^2 -- the
+# analytic flux-compression value test_verify_maglif_bz_flux_cpu.py checks.  The
+# geometry/drive mirror maglif_icf.athinput (code units there), stopped before
+# stagnation at a fuel convergence ratio of ~3.  No coupled transport (ideal MHD only).
+
+<comment>
+problem   = MagLIF axial premagnetization flux compression + BR diagnostic (#237)
+
+<job>
+basename  = maglif_bz_flux
+
+<mesh>
+nghost    = 2
+nx1       = 256
+x1min     = 0.0        # r = 0 axis
+x1max     = 1.0        # outer radius (code: 1 mm)
+ix1_bc    = axis
+ox1_bc    = user       # driven B_phi boundary
+
+nx2       = 1
+x2min     = 0.0
+x2max     = 1.0
+ix2_bc    = periodic
+ox2_bc    = periodic
+
+nx3       = 1
+x3min     = 0.0
+x3max     = 1.0
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<meshblock>
+nx1       = 256
+nx2       = 1
+nx3       = 1
+
+<coord>
+system    = cylindrical
+
+<units>
+length_cgs   = 0.1     # 1 code length = 1 mm
+density_cgs  = 1.0     # 1 code density = 1 g/cc
+velocity_cgs = 1.0e6   # 1 code velocity = 10 km/s  (1 code pressure = 1e12 dyn/cm^2)
+
+<time>
+evolution  = dynamic
+integrator = rk2
+cfl_number = 0.3
+nlim       = 200000
+tlim       = 0.6
+ndiag      = 1000
+
+<mhd>
+eos         = ideal
+reconstruct = plm
+rsolver     = hlld
+gamma       = 1.6666666666666667
+dfloor      = 1.0e-6
+pfloor      = 1.0e-8
+nscalars    = 1        # scalar 0 = fuel mass-fraction tracer
+
+<problem>
+current_mode     = driven
+current_waveform = constant
+i0               = 3.0          # load current (code units)
+mu0              = 1.0
+r_fuel           = 0.04         # [cm] fuel/liner interface (0.4 mm)
+r_liner          = 0.06         # [cm] liner/vacuum interface
+d_fuel           = 0.01         # [g/cc]
+d_liner          = 1.85         # [g/cc]
+d_vac            = 0.001        # [g/cc]
+p0               = 1.0e11       # [dyn/cm^2] (0.1 Mbar)
+bz0_tesla        = 35.0         # axial premagnetization [T] (= 0.0987 code)
+fuel_scalar      = 0            # passive scalar 0 tags the fuel
+br_hist          = true         # append R_fuel, BR history columns
+user_hist        = true
+perturbation     = none         # (the 3-D wedge leg overrides: single_mode)
+pert_amp         = 0.0          # [cm] seeded interface amplitude (wedge leg only)
+pert_mode        = 1            # axial mode number (wedge leg only)
+
+<output1>
+file_type   = bin
+variable    = mhd_w_bcc
+id          = prim
+dt          = 0.1
+
+<output2>
+file_type      = hst
+variable       = mhd
+user_hist_only = true
+data_format    = %.15e   # full precision: the test checks BR(0) = B_z0*R_0 to 1e-10
+dt             = 0.02
