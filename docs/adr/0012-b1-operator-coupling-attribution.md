@@ -164,3 +164,20 @@ lands on the ions by subtraction. Cells with `ρ ≤ 0` or `e_ele ≤ 0` skip th
 below the table floor (or heat above its ceiling) in one step, while a cell at the floor can still
 absorb. The faithful B1 deck turns it on together with the e-i equilibration
 (#234), which gives the ions their path to the radiation.
+
+With `eiq_coupling` (#234) electrons and ions exchange energy collisionally as a point-implicit
+operator-split source (Strang: half steps outside the coupling; Lie: one full step per cycle):
+`Q_ei = 3(m_e/m_i) n_e k_B (T_e − T_i)/τ_e`, with the Braginskii/NRL `τ_e` and the Lee & More (1984)
+Coulomb logarithm `lnΛ = max(2, ½ ln(1 + b_max²/b_min²))` as in the paper's model set. Fidelity
+note: `λ_D` and `b_min` use the classical `T_e`; Lee & More replace it by `(T_e² + T_F²)^½` in
+degenerate matter, which matters for the cold, dense liner. On the tabulated path `T_e`, `T_i`,
+`Z̄(ρ,T_e)` and `c_v,s` come from the table, and the step is capped at the exchange that equalises
+the table temperatures when the step is stiff (`dt K (1/C_e + 1/C_i) ≥ 1`). The cold IONMIX `Z̄` is
+≈0 below ~1 eV (no free electrons, no coupling in the cold liner); `eiq_zbar_floor` (default
+`eos_deg_zstar`, #209) floors it. Like every split operator, the half steps that run after the
+last ConsToPrim do not refresh `w0` or the derived temperatures; the next hydro stage sees them
+only through `u0` (#283). Coulomb logs differ by operator: the exchange uses Lee–More (floor 2), while
+conduction and resistivity use the fixed `si_calib_lnlam`. **Deck decision:** the faithful B1
+model set has `eiq_coupling` and `mrad_ele_energy` on. The deck keeps both `false` until the B1
+Layer-2 baseline and the operator-attribution GPU tests are recaptured with them, because the
+exchange is active in every run of the deck (#283).
