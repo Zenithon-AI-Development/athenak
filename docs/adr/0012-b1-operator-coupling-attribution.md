@@ -152,3 +152,15 @@ All three reference-model-set gaps (a)/(b)/(c) are now closed; the remaining pie
 calibration** of the operator coefficients (`resb_eta`, `acond_kappa`, the `fld_*`/`mrad_*` opacity
 set) — gap (d), #184/[P7d] — after which the paper-resolution amplitude(t) oracle re-attribution
 (#120 AC#2) can be re-run on a fully consistent, calibrated model set.
+
+**3T consistency (#231-#234).** The operators must also put their energy into the right
+species. With `mrad_ele_energy` (#233) the grey matter-radiation exchange is with the electrons:
+the backward-Euler balance `ρe_e(ρ,T) − e_ele + b(aT⁴ − E_r) = 0`, `b = β/(1+β)`, is solved for
+`T_e` on the table's own electron energy (no linearisation, so `e_ele` stays on the table and above
+its floor `ρe_e(ρ,T_min)`; the closed-form quartic with the constant `mrad_cv` on the ideal EOS), and
+the exchanged energy is applied to `e_ele` and `E`, so `E_gas+E_rad` is conserved and `e_ion` is
+untouched. The default (off) keeps the legacy `e_gas` exchange with `ρ(c_v,e+c_v,i)`, whose heat
+lands on the ions by subtraction. Cells with `ρ ≤ 0` or `e_ele ≤ 0` skip the exchange; electrons never cool
+below the table floor (or heat above its ceiling) in one step, while a cell at the floor can still
+absorb. The faithful B1 deck turns it on together with the e-i equilibration
+(#234), which gives the ions their path to the radiation.

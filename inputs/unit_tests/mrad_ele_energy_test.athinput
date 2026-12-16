@@ -1,0 +1,80 @@
+# AthenaK input file for the electron-targeted grey matter-radiation exchange test
+# (unit_tests/mrad_ele_energy_test, issue #233, 3T consistency 3/4).
+#
+# direct/legacy legs: one production MatterRadCouplingHalf step on a row of cells with
+# different T_e, T_i and E_r (time/nlim=0).  driver leg: a few real driver cycles
+# (strang_split + grey FLD + mrad) on a uniform, quiescent box.  The Python wrapper
+# (test_unit_mrad_ele_energy_cpu.py) selects the leg and the EOS.
+
+<comment>
+problem   = grey matter-radiation exchange heats the electrons (#233)
+
+<job>
+basename  = mrad_ele_energy_test
+
+<mesh>
+nghost    = 2
+nx1       = 8
+x1min     = 0.0
+x1max     = 1.0
+ix1_bc    = outflow
+ox1_bc    = outflow
+nx2       = 1
+x2min     = -0.5
+x2max     = 0.5
+ix2_bc    = periodic
+ox2_bc    = periodic
+nx3       = 1
+x3min     = -0.5
+x3max     = 0.5
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<meshblock>
+nx1       = 8
+nx2       = 1
+nx3       = 1
+
+<time>
+evolution            = dynamic
+integrator           = rk2
+parabolic_integrator = sts
+cfl_number           = 0.3
+nlim                 = 0       # direct/legacy legs; the driver leg runs a few cycles
+tlim                 = 100.0
+ndiag                = 1
+
+<mhd>
+eos          = ideal            # tab leg: tabulated_3t
+eos_table    = inputs/ionmix/al-imx-004.cn4   # tab leg only (wrapper: absolute path)
+gamma        = 1.6666666666666667
+reconstruct  = plm
+rsolver      = llf
+nscalars     = 1                # passive scalar 0 carries e_ele (ADR-0002)
+strang_split = true             # MatterRadCouplingHalf is a Strang-branch task
+fld_operator_split = true       # grey FLD (erad allocated)
+fld_c_light  = 10.0
+fld_chi      = 1.0
+fld_efloor   = 1.0e-30
+mrad_coupling   = true
+mrad_ele_energy = true          # #233 gate under test (legacy leg overrides)
+mrad_eos_aware  = false         # tab leg: true
+mrad_chi_a   = 1.0
+mrad_cv      = 1.5              # ideal-EOS placeholder volumetric heat capacity
+mrad_arad    = 0.5
+mrad_clight  = 10.0
+
+<units>
+length_cgs   = 0.1      # tab leg: B1 deck units (1 mm, solid Al, 1 ns)
+density_cgs  = 2.7
+velocity_cgs = 1.0e8
+
+<problem>
+check   = direct        # direct | stiff | legacy | driver
+rho0    = 1.0
+Te0     = 1.0           # tab leg: eV
+Ti_frac = 0.6
+er_frac = 0.3           # E_r/(a T_e^4) at the first cell
+er_slope = 0.4          # ... rising by this much per cell
+B0      = 0.3
+dt      = 0.2           # direct/legacy: the hyperbolic dt (coupling uses dt/2)

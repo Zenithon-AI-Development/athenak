@@ -163,6 +163,61 @@ bool PointImplicitElectronRadiationCoupling(Real e_rad_old, Real e_ele_old, Real
                                    dt, e_rad_new, e_ele_new);
 }
 
+//----------------------------------------------------------------------------------------
+//! \fn Real ElectronRadiationExchangeTable
+//! \brief #233: backward-Euler electron <-> grey radiation exchange on a TABULATED
+//! electron closure (no linearisation).  Solves for the new electron temperature T
+//!     g(T) = rho*e_e(rho,T) - e_ele + b (a T^4 - E_r) = 0,   b = beta/(1+beta),
+//! beta = dt c chi_a, with the table's specific electron energy e_e(rho,T) (`tbl` is any
+//! type with EnergyEle/CvEle/TempMin/TempMax, e.g. eos_table_3t::EosTable3T).  g is
+//! monotone increasing in T, so the root is bracketed by the table range and found by
+//! safeguarded Newton-bisection (slope rho c_v,e + 4 b a T^3).  Returns the energy the
+//! electrons give to the radiation, X = e_ele - rho*e_e(rho,T) (so the new e_ele is
+//! exactly the table energy at the solved T, and never drops below the floor):
+//!   * no root above Tmin (emission at Tmin exceeds what the electrons hold above the
+//!     floor): they cool to the floor, or nothing happens if already at/below it;
+//!   * no root below Tmax (absorption beyond Tmax): they heat to the ceiling, or nothing
+//!     happens if already at/above it.
+//! A cell at or below the floor still ABSORBS (the root lies above Tmin).
+template <typename Tbl>
+KOKKOS_INLINE_FUNCTION
+Real ElectronRadiationExchangeTable(const Tbl &tbl, Real rho, Real e_ele, Real e_rad,
+                                    Real chi_a, Real c_light, Real a_rad, Real dt) {
+  Real beta = dt*c_light*chi_a;
+  if (!(beta > 0.0) || !(rho > 0.0)) return 0.0;
+  const Real b = beta/(1.0 + beta);
+  Real xl = tbl.TempMin(), xh = tbl.TempMax();
+  Real e_lo = rho*tbl.EnergyEle(rho, xl);
+  Real g_lo = e_lo - e_ele + b*(a_rad*SQR(SQR(xl)) - e_rad);
+  if (g_lo >= 0.0) return Kokkos::fmax(e_ele - e_lo, 0.0);   // cool to floor / nothing
+  Real e_hi = rho*tbl.EnergyEle(rho, xh);
+  Real g_hi = e_hi - e_ele + b*(a_rad*SQR(SQR(xh)) - e_rad);
+  if (g_hi <= 0.0) return Kokkos::fmin(e_ele - e_hi, 0.0);   // heat to ceiling / nothing
+  // safeguarded Newton-bisection (Numerical Recipes rtsafe) with GEOMETRIC bisection
+  // steps (the table spans decades in T); g(xl) < 0 < g(xh)
+  Real t = Kokkos::sqrt(xl*xh), dxold = xh - xl, dx = dxold;
+  Real g  = rho*tbl.EnergyEle(rho, t) - e_ele + b*(a_rad*SQR(SQR(t)) - e_rad);
+  Real dg = rho*tbl.CvEle(rho, t) + 4.0*b*a_rad*t*t*t;
+  for (int it = 0; it < 200; ++it) {
+    if ((((t - xh)*dg - g)*((t - xl)*dg - g) > 0.0)
+        || (Kokkos::fabs(2.0*g) > Kokkos::fabs(dxold*dg))) {
+      dxold = dx;
+      Real tn = Kokkos::sqrt(xl*xh);
+      dx = t - tn;
+      t = tn;
+    } else {
+      dxold = dx;
+      dx = g/dg;
+      t -= dx;
+    }
+    if (Kokkos::fabs(dx) < 1.0e-14*t) break;
+    g  = rho*tbl.EnergyEle(rho, t) - e_ele + b*(a_rad*SQR(SQR(t)) - e_rad);
+    dg = rho*tbl.CvEle(rho, t) + 4.0*b*a_rad*t*t*t;
+    if (g < 0.0) { xl = t; } else { xh = t; }
+  }
+  return e_ele - rho*tbl.EnergyEle(rho, t);
+}
+
 }  // namespace radiationfld
 
 #endif  // RADIATION_FLD_MATTER_RADIATION_COUPLING_HPP_

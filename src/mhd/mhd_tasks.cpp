@@ -423,6 +423,8 @@ TaskStatus MHD::StrangParabolicHalf(Driver *pdrive, int stage) {
 //! diffusion; it is wrapped OUTSIDE the RKL2 super-step (half a step each Strang side),
 //! so it is applied exactly twice per timestep -- NOT inflated by the substage count `s`.
 //! No-op unless `<mhd> mrad_coupling` is on (and grey FLD is active).
+//! With `<mhd> mrad_ele_energy` (#233) the exchange is with the ELECTRONS: solved on T_e
+//! with the electron heat capacity and applied to e_ele as well as E (e_ion untouched).
 
 TaskStatus MHD::MatterRadCouplingHalf(Driver *pdrive, int stage) {
   if (!mrad_coupling || pfld_op == nullptr) { return TaskStatus::complete; }
@@ -447,8 +449,43 @@ TaskStatus MHD::MatterRadCouplingHalf(Driver *pdrive, int stage) {
   auto opac = fld_opac_tbl;
   const int eele_idx = nmhd;
   auto tbl = pmy_pack->pmhd->eos_tbl;
+  // #233: exchange with the ELECTRONS (T_e, C_e) and apply it to e_ele as well as E.
+  const bool to_ele = mrad_ele_energy;
   par_for("mrad_cpl", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
   KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+    if (to_ele) {
+      Real rho = u(m,IDN,k,j,i);
+      Real e_ele = u(m,eele_idx,k,j,i);
+      // no gas or no electron energy (vacuum floor): no exchange
+      if (!(rho > 0.0) || !(e_ele > 0.0)) { return; }
+      Real chia_cell = chia;
+      if (opac_local) {   // per-cell Planck mean at the table T_e (opac_local => table)
+        Real te = tbl.Te(rho, e_ele/rho);
+        Real rho_cgs = rho*dens_cgs;
+        Real kap = radiationfld::GreyPlanckMean(opac, rho_cgs, te, 1.0);
+        Real ch = op_si_calib::OpacityCodeFromCgs(kap, rho_cgs, len_cgs);
+        chia_cell = (ch > 0.0) ? ch : 0.0;       // no exchange for degenerate lookups
+      }
+      // energy the electrons give to the radiation over the half step.  Tabulated: the
+      // backward-Euler balance solved on the table's own e_e(rho,T) (no linearisation,
+      // e_ele stays on the table).  Ideal: the linear closure e_ele = c_v T_e with the
+      // constant placeholder c_v, where the closed-form quartic is exact.
+      Real exch;
+      if (eos_aware) {
+        exch = radiationfld::ElectronRadiationExchangeTable(tbl, rho, e_ele,
+                   er(m,0,k,j,i), chia_cell, cl, arad, half_dt);
+      } else {
+        Real e_rad_new, e_mat_new;
+        radiationfld::PointImplicitElectronRadiationCoupling(er(m,0,k,j,i), e_ele, cv,
+            chia_cell, cl, arad, half_dt, e_rad_new, e_mat_new);
+        exch = e_rad_new - er(m,0,k,j,i);
+      }
+      // the same amount leaves e_ele and E and enters E_r: E_gas + E_rad conserved
+      er(m,0,k,j,i)       += exch;
+      u(m,eele_idx,k,j,i) -= exch;
+      u(m,IEN,k,j,i)      -= exch;
+      return;
+    }
     // recover the gas INTERNAL energy density (subtract kinetic + magnetic) so coupling
     // exchanges only thermal energy; momentum/B are untouched by the local exchange.
     Real rho = u(m,IDN,k,j,i);
