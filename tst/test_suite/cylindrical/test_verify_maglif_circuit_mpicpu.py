@@ -43,7 +43,7 @@ BASENAME = "maglif_circ_mpi"
 def test_maglif_coupled_circuit_mpi():
     """Mode-C flux conservation on 2 ranks: the Faraday reduction is MPI-safe."""
     repo_root = testutils._repo_root()
-    build_dir = os.path.join(repo_root, "tst", "build_pgen", "maglif_mpi")
+    build_dir = testutils.pgen_build_dir("maglif_mpi")
     run_dir = os.path.join(build_dir, "src")
     hst_file = os.path.join(run_dir, f"{BASENAME}.user.hst")
 

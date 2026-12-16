@@ -14,7 +14,10 @@ import pytest
 import logging
 import sys
 
-sys.path.insert(0, "../vis/python")
+# Anchored to this file, not the cwd: pytest-xdist workers (#275) import this module from
+# their per-worker run dir (tst/build/src__gwN), where a cwd-relative path would miss.
+_TST_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # <repo>/tst
+sys.path.insert(0, os.path.join(os.path.dirname(_TST_DIR), "vis", "python"))
 import athena_read  # noqa: E402
 
 athena_read.check_nan_flag = True  # Enable NaN checking in athena_read
@@ -24,10 +27,13 @@ ATHENAK_PATH = ".."
 ATHENAK_BUILD = "build/src"
 
 # Configure logging
-LOG_FILE_PATH = os.path.abspath(os.path.join(ATHENAK_PATH, "tst", "test_log.txt"))
+LOG_FILE_PATH = os.path.join(_TST_DIR, "test_log.txt")
 logging.basicConfig(
     level=logging.INFO,
-    format="%(asctime)s - %(levelname)s - %(message)s",
+    # #275: under pytest-xdist all workers append to this one log; tag each line.
+    format="%(asctime)s - %(levelname)s - "
+    + (f"[{os.environ['PYTEST_XDIST_WORKER']}] " if os.environ.get("PYTEST_XDIST_WORKER")
+       else "") + "%(message)s",
     handlers=[
         logging.FileHandler(LOG_FILE_PATH),
         logging.StreamHandler(),  # Optional: Keep console logging
@@ -215,6 +221,69 @@ def _repo_root() -> str:
     return os.path.dirname(os.path.dirname(here))  # <repo>
 
 
+# ---------------------------------------------------------------------------------------
+# pytest-xdist support (#275).  Under ``pytest -n N`` every worker process gets its own
+# working state, so two tests running at the same time cannot clobber each other:
+#   * its own run dir tst/build/src__<wid> (cwd for ./athena; cleanup() removes *.dat and
+#     tab/ there).  Same depth as tst/build/src, so the relative ``inputs`` link and any
+#     ``../../`` path still resolve;
+#   * its own pgen / unit-test build dirs tst/build_pgen/<problem>__<wid> and
+#     tst/build_unit/<name>__<wid> (many tests share build_pgen/maglif, with different
+#     backends and outputs).
+# A serial run (no worker id) keeps every path exactly as before.
+# ---------------------------------------------------------------------------------------
+def worker_id() -> str:
+    """The pytest-xdist worker id (e.g. "gw0"), or "" in a serial run."""
+    return os.environ.get("PYTEST_XDIST_WORKER", "")
+
+
+def per_worker(name: str) -> str:
+    """``name`` in a serial run, ``name__<tag><wid>`` inside an xdist worker.
+
+    ``ATHENAK_WORKER_TAG`` (default empty) namespaces the dirs of a nested xdist run (the
+    #275 self-test), whose workers are also called gw0, gw1, ... and would otherwise land
+    in the live dirs of the outer run's workers.
+    """
+    wid = worker_id()
+    tag = os.environ.get("ATHENAK_WORKER_TAG", "")
+    return f"{name}__{tag}{wid}" if wid else name
+
+
+def worker_run_dir() -> str:
+    """Absolute run dir of this process: tst/build/src (serial) or src__<wid> (xdist)."""
+    return os.path.join(_TST_DIR, "build", per_worker("src"))
+
+
+def enter_worker_run_dir() -> str:
+    """Create this xdist worker's run dir and chdir into it (no-op in a serial run).
+
+    The dir links ``athena`` to the suite binary in tst/build/src and ``inputs`` to
+    tst/inputs (the same relative link clean_make() makes), so tests that run
+    ``./athena -i inputs/...`` from the cwd work unchanged.  Returns the run dir.
+    """
+    run_dir = worker_run_dir()
+    if not worker_id():
+        return run_dir
+    os.makedirs(run_dir, exist_ok=True)
+    for link, target in (("athena", os.path.join("..", "src", "athena")),
+                         ("inputs", os.path.join("..", "..", "inputs"))):
+        path = os.path.join(run_dir, link)
+        if not os.path.lexists(path):
+            os.symlink(target, path)
+    os.chdir(run_dir)
+    return run_dir
+
+
+def unit_build_dir(name: str) -> str:
+    """Absolute build dir of unit-test pgen ``name`` (per xdist worker)."""
+    return os.path.join(_repo_root(), "tst", "build_unit", per_worker(name))
+
+
+def pgen_build_dir(problem: str) -> str:
+    """Absolute build dir of custom pgen ``problem`` (per xdist worker; see run_pgen)."""
+    return os.path.join(_repo_root(), "tst", "build_pgen", per_worker(problem))
+
+
 def run_unit_test(
     name: str,
     input_file: str = None,
@@ -249,7 +318,7 @@ def run_unit_test(
     args = args or []
     flags = flags or []
     repo_root = _repo_root()
-    build_dir = os.path.join(repo_root, "tst", "build_unit", name)
+    build_dir = unit_build_dir(name)
     if input_file is None:
         input_file = os.path.join(
             repo_root, "inputs", "unit_tests", f"{name}.athinput"
@@ -280,7 +349,7 @@ def pgen_run_dir(problem: str) -> str:
     Outputs (tab/, bin/, *.dat, ...) written by ``run_pgen(problem, ...)`` land here, so
     a test reads its results via e.g. os.path.join(pgen_run_dir(problem), "bin", "...").
     """
-    return os.path.join(_repo_root(), "tst", "build_pgen", problem, "src")
+    return os.path.join(pgen_build_dir(problem), "src")
 
 
 def run_pgen(
@@ -320,7 +389,7 @@ def run_pgen(
     args = args or []
     flags = flags or []
     repo_root = _repo_root()
-    build_dir = os.path.join(repo_root, "tst", "build_pgen", problem)
+    build_dir = pgen_build_dir(problem)
     input_file = os.path.abspath(input_file)
 
     original_dir = os.getcwd()

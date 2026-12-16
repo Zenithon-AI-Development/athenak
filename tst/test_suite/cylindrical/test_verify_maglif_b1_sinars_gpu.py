@@ -152,7 +152,7 @@ bin_dir = os.path.join(testutils.pgen_run_dir("maglif"), "bin")
 # The maglif _cpu tests build into the SAME build_pgen/maglif dir as a Serial-Kokkos (CPU)
 # binary; a parent-level reconfigure does NOT switch Kokkos's backend, so force a CLEAN
 # build dir so the CUDA backend is configured fresh.
-build_dir = os.path.join(testutils._repo_root(), "tst", "build_pgen", "maglif")
+build_dir = testutils.pgen_build_dir("maglif")
 
 
 def _build_dir_is_cuda():

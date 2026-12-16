@@ -116,7 +116,7 @@ trace_file = os.path.join(
     testutils._repo_root(), "tst", "inputs", "z2173_current.dat"
 )
 bin_dir = os.path.join(testutils.pgen_run_dir("maglif"), "bin")
-build_dir = os.path.join(testutils._repo_root(), "tst", "build_pgen", "maglif")
+build_dir = testutils.pgen_build_dir("maglif")
 
 # The four reference-model-set operators, enabled ONE AT A TIME on the faithful setup.
 # ``inert`` is the ADR-0012 structural prediction this test verifies on the GPU.

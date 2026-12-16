@@ -71,6 +71,17 @@ parser.add_argument(
     help="Fast CI tier (#250): exclude tests marked 'heavy' (long simulations). "
     "The weekly heavy-ci workflow runs the full suite without this flag.",
 )
+parser.add_argument(
+    "-n",
+    "--workers",
+    type=int,
+    default=0,
+    help="Run the CPU tier's tests in N parallel pytest-xdist workers (#275; needs "
+    "pytest-xdist). Each worker gets its own run dir (tst/build/src__gwN) and pgen/"
+    "unit-test build dirs, a test file stays on one worker (--dist loadfile), and the "
+    "scorecard rows of all workers are merged before the #228 ratchet runs. "
+    "0 (default) = serial.",
+)
 
 
 args = parser.parse_args()
@@ -110,10 +121,16 @@ tests = os.path.abspath(tests)
 # #250); --durations surfaces the slowest tests in every log so the tier list stays
 # honest as the suite grows.
 extra = ["--durations=25"] + (["-m", "not heavy"] if args.fast else [])
+# -n applies to the CPU tier only: each MPI test already launches several ranks and the
+# GPU tests share one device, so parallel workers there would oversubscribe.
+if args.workers < 0:
+    print("--workers must be >= 0")
+    sys.exit(1)
+xdist = ["-n", str(args.workers), "--dist", "loadfile"] if args.workers > 0 else []
 
 if args.cpu is not None:
     testutils.clean_make(flags=cmake_flags(args.cpu, []))
-    test([tests, "-k", "_cpu"] + extra)  # run all scripts with _cpu in name
+    test([tests, "-k", "_cpu"] + extra + xdist)  # run all scripts with _cpu in name
 
 if args.mpicpu is not None:
     testutils.clean_make(flags=cmake_flags(args.mpicpu, ["-D", "Athena_ENABLE_MPI=ON"]))

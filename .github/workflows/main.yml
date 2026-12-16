@@ -124,6 +124,10 @@ jobs:
   # AND the system tests + golden baseline regression (tst/test_suite/verification + the
   # physics suites). ccache (on PATH) keeps the per-pgen builds fast: config.hpp is
   # pgen-independent (#250), so all per-test builds share one compilation cache.
+  # `-n 4` (#275) runs the tier in 4 pytest-xdist workers (one per hosted-runner core),
+  # each with its own run dir and pgen/unit build dirs; a test file stays on one worker
+  # and the scorecard rows of all workers are merged into the session table (the #228
+  # ratchet itself runs only in heavy-ci, serially; it gives the same verdict under -n).
   # ----------------------------------------------------------------------------------------
   regression-cpu:
     name: CPU regression (unit + system + baseline)
@@ -146,7 +150,7 @@ jobs:
       - name: Install deps
         run: |
           sudo apt-get update && sudo apt-get install -y ccache
-          python3 -m pip install --upgrade numpy pytest flake8 matplotlib h5py
+          python3 -m pip install --upgrade numpy pytest pytest-xdist flake8 matplotlib h5py
       - name: Restore ccache
         uses: actions/cache@v4
         with:
@@ -157,7 +161,7 @@ jobs:
         run: |
           export PATH="/usr/lib/ccache:$PATH"
           cd tst
-          python3 run_test_suite.py --cpu --fast
+          python3 run_test_suite.py --cpu --fast -n 4
       - name: Upload CPU test log
         if: always()
         uses: actions/upload-artifact@v4
@@ -195,7 +199,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ccache libopenmpi-dev openmpi-bin
-          python3 -m pip install --upgrade numpy pytest flake8 matplotlib h5py
+          python3 -m pip install --upgrade numpy pytest pytest-xdist flake8 matplotlib h5py
       - name: Restore ccache
         uses: actions/cache@v4
         with:
