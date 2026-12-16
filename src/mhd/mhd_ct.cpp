@@ -60,8 +60,9 @@ TaskStatus MHD::CT(Driver *pdriver, int stage) {
   //       derivative divides by the cell-center arc width x1v*dphi (= CenterWidth2).
   // B2 (B_phi, phi-face) carries no r-weighting (edges dr, dz; area dr*dz) -> unchanged.
 
-  //---- update B1 (only for 2D/3D problems)
-  if (multi_d) {
+  //---- update B1 (only for 2D/3D problems, including the 2D (r,z) mode of ADR-0016,
+  //     where x2 is inactive but the axial E_phi curl term updates B_r)
+  if (multi_d || three_d) {
     auto bx1f = b0.x1f;
     auto bx1f_old = b1.x1f;
     par_for("CT-b1", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie+1,

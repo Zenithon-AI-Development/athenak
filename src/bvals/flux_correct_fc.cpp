@@ -963,9 +963,13 @@ void MeshBoundaryValuesFC::AverageBoundaryFluxes(DvceEdgeFld4D<Real> &flx,
       } else if (three_d && (n==24 || n==28))  {
         if (v==0) {
           int ni = iu - il + 1;
-          // same level; divide EMFs on face by 2, excluding edges
+          // same level; divide EMFs on face by 2, excluding edges.  In the 2D (r,z) mode
+          // (ADR-0016) x2 is inactive: j=js,je+1 are the two copies of x1e on the
+          // x2-faces of the single phi cell (no x2x3 edges), so both are averaged here.
           if (nghbr.d_view(m,n).lev == mblev.d_view(m)) {
-            jl += 1; ju -= 1;
+            if (multi_d) {
+              jl += 1; ju -= 1;
+            }
             int nj = ju - jl + 1;
             Kokkos::parallel_for(Kokkos::TeamThreadRange<>(tmember, nj*ni),
             [&](const int idx) {

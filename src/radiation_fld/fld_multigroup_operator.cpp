@@ -131,8 +131,8 @@ void FLDMultigroupOperator::OperatorAction(const DvceArray5D<Real> &u_in,
   auto &flx1 = rflx_.x1f;
   auto &flx2 = rflx_.x2f;
   auto &flx3 = rflx_.x3f;
-  bool one_d = pmy_pack->pmesh->one_d;
-  bool two_d = pmy_pack->pmesh->two_d;
+  bool x2on = pmy_pack->pmesh->multi_d;  // x2 active (not in the (r,z) mode)
+  bool x3on = pmy_pack->pmesh->three_d;  // x3 active
 
   // rhs_out is fully overwritten: zero first (every group is evolved below, but this
   // keeps the contract -- any unused component carries M = 0 -> frozen background).
@@ -158,7 +158,7 @@ void FLDMultigroupOperator::OperatorAction(const DvceArray5D<Real> &u_in,
     flx1(m,g,k,j,i) = -D*dedx - 0.5*upwind*alf*(er - el);
   });
 
-  if (!one_d) {
+  if (x2on) {
     par_for("fld_mg_flx2", DevExeSpace(), 0, nmb1, 0, ng1, ks, ke, js, je+1, is, ie,
     KOKKOS_LAMBDA(const int m, const int g, const int k, const int j, const int i) {
       Real cg = chi(g);
@@ -180,7 +180,7 @@ void FLDMultigroupOperator::OperatorAction(const DvceArray5D<Real> &u_in,
       flx2(m,g,k,j,i) = -D*dedx - 0.5*upwind*alf*(er - el);
     });
   }
-  if (!one_d && !two_d) {
+  if (x3on) {
     par_for("fld_mg_flx3", DevExeSpace(), 0, nmb1, 0, ng1, ks, ke+1, js, je, is, ie,
     KOKKOS_LAMBDA(const int m, const int g, const int k, const int j, const int i) {
       Real cg = chi(g);
@@ -221,11 +221,11 @@ void FLDMultigroupOperator::OperatorAction(const DvceArray5D<Real> &u_in,
     }
     Real divf = FluxDivX1(csys, flx1(m,g,k,j,i), flx1(m,g,k,j,i+1),
                           size.d_view(m).dx1, rm, rp);
-    if (!one_d) {
+    if (x2on) {
       divf += FluxDivX2(csys, flx2(m,g,k,j,i), flx2(m,g,k,j+1,i),
                         size.d_view(m).dx2, x1v);
     }
-    if (!one_d && !two_d) {
+    if (x3on) {
       divf += FluxDivX3(csys, flx3(m,g,k,j,i), flx3(m,g,k+1,j,i),
                         size.d_view(m).dx3);
     }
@@ -324,8 +324,8 @@ void FLDMultigroupOperator::ApplyBoundary(DvceArray5D<Real> &u) {
   int nvar = u.extent_int(1);
   int n3 = u.extent_int(2);
   int n2 = u.extent_int(3);
-  bool one_d = pmy_pack->pmesh->one_d;
-  bool two_d = pmy_pack->pmesh->two_d;
+  bool x2on = pmy_pack->pmesh->multi_d;  // x2 active (not in the (r,z) mode)
+  bool x3on = pmy_pack->pmesh->three_d;  // x3 active
   Real esrc = esrc_;
 
   // x1 ghosts (always): zero-gradient at outer-x1; inner-x1 Dirichlet source (every
@@ -341,7 +341,7 @@ void FLDMultigroupOperator::ApplyBoundary(DvceArray5D<Real> &u) {
     }
     u(m,n,k,j,ie+1+g) = u(m,n,k,j,ie);
   });
-  if (!one_d) {
+  if (x2on) {
     int n1 = u.extent_int(4);
     par_for("fld_mg_bcx2", DevExeSpace(), 0, nmb1, 0, nvar-1, 0, n3-1, 0, ng-1, 0, n1-1,
     KOKKOS_LAMBDA(const int m, const int n, const int k, const int g, const int i) {
@@ -349,7 +349,7 @@ void FLDMultigroupOperator::ApplyBoundary(DvceArray5D<Real> &u) {
       u(m,n,k,je+1+g,i) = u(m,n,k,je,i);
     });
   }
-  if (!one_d && !two_d) {
+  if (x3on) {
     int n1 = u.extent_int(4);
     par_for("fld_mg_bcx3", DevExeSpace(), 0, nmb1, 0, nvar-1, 0, ng-1, 0, n2-1, 0, n1-1,
     KOKKOS_LAMBDA(const int m, const int n, const int g, const int j, const int i) {
@@ -386,8 +386,8 @@ void FLDMultigroupOperator::PostSuperstepProject(DvceArray5D<Real> &u) {
   const int nji  = nx2*nx1;
   auto size = pmy_pack->pmb->mb_size;
   auto csys = pmy_pack->pcoord->coord_system;
-  bool one_d = pmy_pack->pmesh->one_d;
-  bool two_d = pmy_pack->pmesh->two_d;
+  bool x2on = pmy_pack->pmesh->multi_d;  // x2 active (not in the (r,z) mode)
+  bool x3on = pmy_pack->pmesh->three_d;  // x3 active
   Real efloor = efloor_;
 
   Real injected = 0.0;
@@ -404,8 +404,8 @@ void FLDMultigroupOperator::PostSuperstepProject(DvceArray5D<Real> &u) {
     Real e = u(m,g,k,j,i);
     Real deficit = efloor - e;
     if (deficit > 0.0) {
-      Real dx2 = one_d ? 1.0 : size.d_view(m).dx2;
-      Real dx3 = (one_d || two_d) ? 1.0 : size.d_view(m).dx3;
+      Real dx2 = !x2on ? 1.0 : size.d_view(m).dx2;
+      Real dx3 = !x3on ? 1.0 : size.d_view(m).dx3;
       Real vol;
       if (csys == CoordSystem::cylindrical) {
         Real x1min = size.d_view(m).x1min, x1max = size.d_view(m).x1max;

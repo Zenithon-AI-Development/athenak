@@ -1,0 +1,96 @@
+# AthenaK input: MagLIF-like premagnetized liner implosion on the native 2D axisymmetric
+# (r,z) mesh (ADR-0016, issue #246).
+#
+# The idealized code-unit liner of maglif_amr.athinput (constant drive current, ideal EOS)
+# with a B_z premagnetization and an axial single-mode seed on the liner interfaces, on a
+# UNIFORM native (r, phi=1, z) mesh.  Every field component evolves: B_phi from the drive
+# (E_r, E_z), and B_r, B_z from the azimuthal E_phi of the seeded, compressing liner.  The
+# verification (test_verify_maglif_rz_wedge_cpu.py) runs it as the native (r,z) mesh and as
+# a 3D phi-wedge (nx2=4) and requires the two to agree to round-off (axisymmetric IC).
+
+<comment>
+problem   = MagLIF-like premagnetized liner on the native (r,z) mesh (#246)
+reference = ADR-0016; FLASH MagLIF arXiv:2504.10760
+
+<job>
+basename  = maglif_rz_liner
+
+<mesh>
+nghost    = 2
+nx1       = 32         # radial zones
+x1min     = 0.0        # r = 0 axis
+x1max     = 1.0        # outer radius (driven boundary)
+ix1_bc    = axis       # cylindrical r = 0 axisymmetric boundary
+ox1_bc    = user       # driven B_phi boundary
+
+nx2       = 1          # native (r,z) mode: ignorable azimuth (ADR-0016)
+x2min     = 0.0
+x2max     = 6.283185307179586  # full circle (the wedge run keeps nx2=4 cells)
+ix2_bc    = periodic
+ox2_bc    = periodic
+
+nx3       = 16         # axial zones
+x3min     = 0.0
+x3max     = 0.5        # one seeded wavelength
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<coord>
+system    = cylindrical
+
+<meshblock>
+nx1       = 16         # 2 x 2 MeshBlocks
+nx2       = 1
+nx3       = 8
+
+<time>
+evolution  = dynamic
+integrator = rk2
+cfl_number = 0.3
+nlim       = 5000
+tlim       = 0.3        # ends before the shock converges on the axis: from t~0.33 an axial
+                       #   mode at the r=0 cell grows ~10x per 0.01 in BOTH geometries and
+                       #   amplifies round-off, so step-by-step equality is only defined before it
+dt_max     = 2.0e-4    # fixed step below every CFL limit: the wedge comparison needs
+                       #   identical step sequences (the wedge's r*dphi near the axis is
+                       #   otherwise the binding CFL width)
+ndiag      = 500
+
+<mhd>
+eos         = ideal
+reconstruct = plm
+rsolver     = hlld
+gamma       = 1.6666666666666667
+dfloor      = 1.0e-4
+pfloor      = 1.0e-6
+
+<problem>
+current_mode     = driven
+current_waveform = constant
+i0               = 4.0             # strong drive: the liner compresses ~2x in radius
+t_rise           = 1.0
+mu0              = 1.0
+r_fuel           = 0.4
+r_liner          = 0.6
+d_fuel           = 0.05
+d_liner          = 1.0
+d_vac            = 0.01
+p0               = 1.0e-3
+bz0              = 0.1
+perturbation     = single_mode   # axial seed on the liner interfaces
+pert_amp         = 0.02          # radial seed amplitude
+pert_mode        = 1             # one wavelength over the 0.5 axial period
+user_hist        = true          # mass / energy / <r> / max|div B| / nmb history
+
+<output1>
+file_type      = bin       # primitive snapshots for the field-by-field wedge comparison
+variable       = mhd_w_bcc
+id             = prim
+dt             = 0.05
+
+<output2>
+file_type      = hst
+variable       = mhd
+user_hist_only = true
+dt             = 0.02
+data_format    = %.16e

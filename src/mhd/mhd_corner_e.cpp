@@ -200,10 +200,79 @@ TaskStatus MHD::CornerE(Driver *pdriver, int stage) {
     });
   }
 
+  //---- 2-D axisymmetric (r,z) problem (ADR-0016, issue #246):
+  // the (x1,x3)-plane mirror of the 2-D branch.  Copy face-centered E1 (from the x3-flux)
+  // and E3 (from the x1-flux) to the two copies of each edge on the x2-faces j=js,je+1 of
+  // the single phi cell, and use the GS07 algorithm to integrate E2 = -(v X B)_phi to the
+  // (x3,x1) corners.  Newtonian only (the cylindrical system refuses SR/GR).
+
+  if (pmy_pack->pmesh->rz_d) {
+    auto w0_ = w0;
+    auto bcc_ = bcc0;
+    auto e2cc_ = e2_cc;
+    // cell-centered E2 = -(v X B)_2 = VxBz - VzBx
+    par_for("e_cc_rz", DevExeSpace(), 0, nmb1, ks-1, ke+1, is-1, ie+1,
+    KOKKOS_LAMBDA(int m, int k, int i) {
+      e2cc_(m,k,js,i) = w0_(m,IVX,k,js,i)*bcc_(m,IBZ,k,js,i) -
+                        w0_(m,IVZ,k,js,i)*bcc_(m,IBX,k,js,i);
+    });
+
+    // capture class variables for the kernels
+    auto e1 = efld.x1e;
+    auto e2 = efld.x2e;
+    auto e3 = efld.x3e;
+    auto e2x1_ = e2x1;
+    auto e3x1_ = e3x1;
+    auto e1x3_ = e1x3;
+    auto e2x3_ = e2x3;
+    auto flx1 = uflx.x1f;
+    auto flx3 = uflx.x3f;
+
+    //  Note e1[is:ie,  js:je+1,ks:ke+1]
+    //       e2[is:ie+1,js:je,  ks:ke+1]
+    //       e3[is:ie+1,js:je+1,ks:ke  ]
+    par_for("emfrz", DevExeSpace(), 0, nmb1, ks, ke+1, is, ie+1,
+    KOKKOS_LAMBDA(const int m, const int k, const int i) {
+      if (i <= ie) {
+        e1(m,k,js  ,i) = e1x3_(m,k,js,i);
+        e1(m,k,je+1,i) = e1x3_(m,k,js,i);
+      }
+      if (k <= ke) {
+        e3(m,k,js  ,i) = e3x1_(m,k,js,i);
+        e3(m,k,je+1,i) = e3x1_(m,k,js,i);
+      }
+
+      // integrate E2 to corner using SG07
+      Real e2_l3, e2_r3, e2_l1, e2_r1;
+      if (flx1(m,IDN,k-1,js,i) >= 0.0) {
+        e2_l3 = e2x3_(m,k,js,i-1) - e2cc_(m,k-1,js,i-1);
+      } else {
+        e2_l3 = e2x3_(m,k,js,i  ) - e2cc_(m,k-1,js,i  );
+      }
+      if (flx1(m,IDN,k,js,i) >= 0.0) {
+        e2_r3 = e2x3_(m,k,js,i-1) - e2cc_(m,k  ,js,i-1);
+      } else {
+        e2_r3 = e2x3_(m,k,js,i  ) - e2cc_(m,k  ,js,i  );
+      }
+      if (flx3(m,IDN,k,js,i-1) >= 0.0) {
+        e2_l1 = e2x1_(m,k-1,js,i) - e2cc_(m,k-1,js,i-1);
+      } else {
+        e2_l1 = e2x1_(m,k  ,js,i) - e2cc_(m,k  ,js,i-1);
+      }
+      if (flx3(m,IDN,k,js,i) >= 0.0) {
+        e2_r1 = e2x1_(m,k-1,js,i) - e2cc_(m,k-1,js,i  );
+      } else {
+        e2_r1 = e2x1_(m,k  ,js,i) - e2cc_(m,k  ,js,i  );
+      }
+      e2(m,k,js,i) = 0.25*(e2_l3 + e2_r3 + e2_l1 + e2_r1 +
+          e2x3_(m,k,js,i-1) + e2x3_(m,k,js,i) + e2x1_(m,k-1,js,i) + e2x1_(m,k,js,i));
+    });
+  }
+
   //---- 3-D problem:
   // Use GS07 algorithm to compute all three of E1, E2, and E3
 
-  if (pmy_pack->pmesh->three_d) {
+  if (pmy_pack->pmesh->three_d && !(pmy_pack->pmesh->rz_d)) {
     // Compute cell-centered electric fields
     // E1=-(v X B)=VzBy-VyBz
     // E2=-(v X B)=VxBz-VzBx

@@ -69,6 +69,8 @@ void Hydro::CalculateFluxes(Driver *pdriver, int stage) {
     il = is-1, iu = ie+2;
     if (pmy_pack->pmesh->two_d) {
       jl = js-1, ju = je+1, kl = ks, ku = ke;
+    } else if (pmy_pack->pmesh->rz_d) {  // 2D (r,z) mode (ADR-0016): x2 inactive
+      jl = js, ju = je, kl = ks-1, ku = ke+1;
     } else {
       jl = js-1, ju = je+1, kl = ks-1, ku = ke+1;
     }
@@ -256,6 +258,7 @@ void Hydro::CalculateFluxes(Driver *pdriver, int stage) {
     // set the loop limits
     il = is, iu = ie, jl = js, ju = je, kl = ks-1, ku = ke+1;
     if (use_fofc) { il = is-1, iu = ie+1, jl = js-1, ju = je+1, kl = ks-2, ku = ke+2; }
+    if (use_fofc && pmy_pack->pmesh->rz_d) { jl = js, ju = je; }  // x2 inactive
 
     par_for_outer("hflux_x3",DevExeSpace(), scr_size, scr_level, 0, nmb1, jl, ju,
     KOKKOS_LAMBDA(TeamMember_t member, const int m, const int j) {

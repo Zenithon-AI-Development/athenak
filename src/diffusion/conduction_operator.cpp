@@ -90,8 +90,8 @@ void ConductionOperator::OperatorAction(const DvceArray5D<Real> &u_in,
   auto &flx1 = hflx_.x1f;
   auto &flx2 = hflx_.x2f;
   auto &flx3 = hflx_.x3f;
-  bool one_d = pmy_pack->pmesh->one_d;
-  bool two_d = pmy_pack->pmesh->two_d;
+  bool x2on = pmy_pack->pmesh->multi_d;  // x2 active (not in the (r,z) mode)
+  bool x3on = pmy_pack->pmesh->three_d;  // x3 active
 
   // rhs_out is fully overwritten: zero every conserved component first, so the components
   // this operator does not evolve (everything but IEN) carry M = 0 and the RKL2 recursion
@@ -106,7 +106,7 @@ void ConductionOperator::OperatorAction(const DvceArray5D<Real> &u_in,
     flx1(m,IEN,k,j,i) = -kappa*dtempdx;
   });
 
-  if (!one_d) {
+  if (x2on) {
     par_for("cond_op_flx2", DevExeSpace(), 0, nmb1, ks, ke, js, je+1, is, ie,
     KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
       // physical phi-gradient uses the arc length at the cell-center radius x1v
@@ -121,7 +121,7 @@ void ConductionOperator::OperatorAction(const DvceArray5D<Real> &u_in,
       flx2(m,IEN,k,j,i) = -kappa*dtempdx;
     });
   }
-  if (!one_d && !two_d) {
+  if (x3on) {
     par_for("cond_op_flx3", DevExeSpace(), 0, nmb1, ks, ke+1, js, je, is, ie,
     KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
       Real dtempdx = (TempFromCons(u_in, gm1, m, k, j, i)
@@ -146,11 +146,11 @@ void ConductionOperator::OperatorAction(const DvceArray5D<Real> &u_in,
     }
     Real divf = FluxDivX1(csys, flx1(m,IEN,k,j,i), flx1(m,IEN,k,j,i+1),
                           size.d_view(m).dx1, rm, rp);
-    if (!one_d) {
+    if (x2on) {
       divf += FluxDivX2(csys, flx2(m,IEN,k,j,i), flx2(m,IEN,k,j+1,i),
                         size.d_view(m).dx2, x1v);
     }
-    if (!one_d && !two_d) {
+    if (x3on) {
       divf += FluxDivX3(csys, flx3(m,IEN,k,j,i), flx3(m,IEN,k+1,j,i),
                         size.d_view(m).dx3);
     }
@@ -178,7 +178,8 @@ Real ConductionOperator::ExplicitStableDt() {
   auto &u = cons_;
   Real gm1 = gamma_ - 1.0;
   Real kappa = kappa_;
-  Real fac = (three_d) ? (1.0/6.0) : ((multi_d) ? 0.25 : 0.5);
+  // 1/(2*number of active directions); the 2D (r,z) mode (three_d && !multi_d) is 2D
+  Real fac = (three_d && multi_d) ? (1.0/6.0) : ((multi_d || three_d) ? 0.25 : 0.5);
 
   Real dtnew = static_cast<Real>(std::numeric_limits<float>::max());
   Kokkos::parallel_reduce("cond_op_newdt", Kokkos::RangePolicy<>(DevExeSpace(), 0, nmkji),
@@ -233,8 +234,8 @@ void ConductionOperator::ApplyBoundary(DvceArray5D<Real> &u) {
   int nvar = u.extent_int(1);
   int n3 = u.extent_int(2);
   int n2 = u.extent_int(3);
-  bool one_d = pmy_pack->pmesh->one_d;
-  bool two_d = pmy_pack->pmesh->two_d;
+  bool x2on = pmy_pack->pmesh->multi_d;  // x2 active (not in the (r,z) mode)
+  bool x3on = pmy_pack->pmesh->three_d;  // x3 active
 
   // x1 ghosts (always)
   par_for("cond_op_bcx1", DevExeSpace(), 0, nmb1, 0, nvar-1, 0, n3-1, 0, n2-1, 0, ng-1,
@@ -242,7 +243,7 @@ void ConductionOperator::ApplyBoundary(DvceArray5D<Real> &u) {
     u(m,n,k,j,is-1-g) = u(m,n,k,j,is);
     u(m,n,k,j,ie+1+g) = u(m,n,k,j,ie);
   });
-  if (!one_d) {
+  if (x2on) {
     int n1 = u.extent_int(4);
     par_for("cond_op_bcx2", DevExeSpace(), 0, nmb1, 0, nvar-1, 0, n3-1, 0, ng-1, 0, n1-1,
     KOKKOS_LAMBDA(const int m, const int n, const int k, const int g, const int i) {
@@ -250,7 +251,7 @@ void ConductionOperator::ApplyBoundary(DvceArray5D<Real> &u) {
       u(m,n,k,je+1+g,i) = u(m,n,k,je,i);
     });
   }
-  if (!one_d && !two_d) {
+  if (x3on) {
     int n1 = u.extent_int(4);
     par_for("cond_op_bcx3", DevExeSpace(), 0, nmb1, 0, nvar-1, 0, ng-1, 0, n2-1, 0, n1-1,
     KOKKOS_LAMBDA(const int m, const int n, const int g, const int j, const int i) {

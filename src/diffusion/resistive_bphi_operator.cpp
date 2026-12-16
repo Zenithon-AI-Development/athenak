@@ -93,8 +93,8 @@ void ResistiveBphiOperator::OperatorAction(const DvceArray5D<Real> &u_in,
   auto &flx1 = bflx_.x1f;
   auto &flx2 = bflx_.x2f;
   auto &flx3 = bflx_.x3f;
-  bool one_d = pmy_pack->pmesh->one_d;
-  bool two_d = pmy_pack->pmesh->two_d;
+  bool x2on = pmy_pack->pmesh->multi_d;  // x2 active (not in the (r,z) mode)
+  bool x3on = pmy_pack->pmesh->three_d;  // x3 active
 
   // rhs_out is fully overwritten: zero every component first, so any component this
   // operator does not evolve carries M = 0 and the RKL2 recursion leaves it frozen.
@@ -111,7 +111,7 @@ void ResistiveBphiOperator::OperatorAction(const DvceArray5D<Real> &u_in,
 
   // x2 resistive flux F2 = -eta (1/r) dB_phi/dphi on the j-face (the physical azimuthal
   // gradient uses the arc length CenterWidth2 = x1v*dx2 at the cell-centre radius).
-  if (!one_d) {
+  if (x2on) {
     par_for("resb_flx2", DevExeSpace(), 0, nmb1, ks, ke, js, je+1, is, ie,
     KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
       Real x1v = 0.0;
@@ -126,7 +126,7 @@ void ResistiveBphiOperator::OperatorAction(const DvceArray5D<Real> &u_in,
   }
 
   // x3 resistive flux F3 = -eta dB_phi/dz on the k-face (axial; z is flat -> plain).
-  if (!one_d && !two_d) {
+  if (x3on) {
     par_for("resb_flx3", DevExeSpace(), 0, nmb1, ks, ke+1, js, je, is, ie,
     KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
       Real eta_f = 0.5*(eta(m,k-1,j,i) + eta(m,k,j,i));
@@ -159,11 +159,11 @@ void ResistiveBphiOperator::OperatorAction(const DvceArray5D<Real> &u_in,
     }
     Real divf = FluxDivX1(csys, flx1(m,ib,k,j,i), flx1(m,ib,k,j,i+1),
                           size.d_view(m).dx1, rm, rp);
-    if (!one_d) {
+    if (x2on) {
       divf += FluxDivX2(csys, flx2(m,ib,k,j,i), flx2(m,ib,k,j+1,i),
                         size.d_view(m).dx2, x1v);
     }
-    if (!one_d && !two_d) {
+    if (x3on) {
       divf += FluxDivX3(csys, flx3(m,ib,k,j,i), flx3(m,ib,k+1,j,i),
                         size.d_view(m).dx3);
     }
@@ -249,8 +249,8 @@ void ResistiveBphiOperator::ApplyBoundary(DvceArray5D<Real> &u) {
   int nvar = u.extent_int(1);
   int n3 = u.extent_int(2);
   int n2 = u.extent_int(3);
-  bool one_d = pmy_pack->pmesh->one_d;
-  bool two_d = pmy_pack->pmesh->two_d;
+  bool x2on = pmy_pack->pmesh->multi_d;  // x2 active (not in the (r,z) mode)
+  bool x3on = pmy_pack->pmesh->three_d;  // x3 active
 
   // x1 ghosts: antisymmetric at both ends (axis at inner; Dirichlet-0 node at outer).
   par_for("resb_bcx1", DevExeSpace(), 0, nmb1, 0, nvar-1, 0, n3-1, 0, n2-1, 0, ng-1,
@@ -258,7 +258,7 @@ void ResistiveBphiOperator::ApplyBoundary(DvceArray5D<Real> &u) {
     u(m,n,k,j,is-1-g) = -u(m,n,k,j,is+g);
     u(m,n,k,j,ie+1+g) = -u(m,n,k,j,ie-g);
   });
-  if (!one_d) {
+  if (x2on) {
     int n1 = u.extent_int(4);
     par_for("resb_bcx2", DevExeSpace(), 0, nmb1, 0, nvar-1, 0, n3-1, 0, ng-1, 0, n1-1,
     KOKKOS_LAMBDA(const int m, const int n, const int k, const int g, const int i) {
@@ -266,7 +266,7 @@ void ResistiveBphiOperator::ApplyBoundary(DvceArray5D<Real> &u) {
       u(m,n,k,je+1+g,i) = u(m,n,k,je,i);
     });
   }
-  if (!one_d && !two_d) {
+  if (x3on) {
     int n1 = u.extent_int(4);
     par_for("resb_bcx3", DevExeSpace(), 0, nmb1, 0, nvar-1, 0, ng-1, 0, n2-1, 0, n1-1,
     KOKKOS_LAMBDA(const int m, const int n, const int g, const int j, const int i) {
