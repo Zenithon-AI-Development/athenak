@@ -102,6 +102,19 @@ void RestartOutput::LoadOutputData(Mesh *pm) {
     Kokkos::realloc(outfield.x3f, nmb, nout3+1, nout2, nout1);
     Kokkos::deep_copy(outfield.x3f, Kokkos::subview(pmhd->b0.x3f, std::make_pair(0,nmb),
                       Kokkos::ALL, Kokkos::ALL, Kokkos::ALL));
+    // #287: operator-split radiation energy (grey `erad`, multigroup `erad_mg`)
+    if (pmhd->pfld_op != nullptr) {
+      Kokkos::realloc(outarray_erad, nmb, pmhd->erad.extent_int(1), nout3, nout2, nout1);
+      Kokkos::deep_copy(outarray_erad, Kokkos::subview(pmhd->erad, std::make_pair(0,nmb),
+                        Kokkos::ALL, Kokkos::ALL, Kokkos::ALL, Kokkos::ALL));
+    }
+    if (pmhd->pmg_op != nullptr) {
+      Kokkos::realloc(outarray_eradmg, nmb, pmhd->erad_mg.extent_int(1),
+                      nout3, nout2, nout1);
+      Kokkos::deep_copy(outarray_eradmg, Kokkos::subview(pmhd->erad_mg,
+                        std::make_pair(0,nmb), Kokkos::ALL, Kokkos::ALL, Kokkos::ALL,
+                        Kokkos::ALL));
+    }
   }
   if (prad != nullptr) {
     Kokkos::realloc(outarray_rad, nmb, nrad, nout3, nout2, nout1);
@@ -152,8 +165,12 @@ void RestartOutput::WriteOutputFile(Mesh *pm, ParameterInput *pin) {
   if (phydro != nullptr) {
     nhydro = phydro->nhydro + phydro->nscalars;
   }
+  // #287: components of the operator-split radiation energies (0 when operator is off)
+  int nerad = 0, neradmg = 0;
   if (pmhd != nullptr) {
     nmhd = pmhd->nmhd + pmhd->nscalars;
+    if (pmhd->pfld_op != nullptr) { nerad = pmhd->erad.extent_int(1); }
+    if (pmhd->pmg_op != nullptr) { neradmg = pmhd->erad_mg.extent_int(1); }
   }
   if (prad != nullptr) {
     nrad = prad->prgeo->nangles;
@@ -290,6 +307,8 @@ void RestartOutput::WriteOutputFile(Mesh *pm, ParameterInput *pin) {
   } else if (padm != nullptr) {
     data_size += nout1*nout2*nout3*nadm*sizeof(Real);   // adm u_adm
   }
+  data_size += nout1*nout2*nout3*nerad*sizeof(Real);     // mhd erad    (#287)
+  data_size += nout1*nout2*nout3*neradmg*sizeof(Real);   // mhd erad_mg (#287)
   if (global_variable::my_rank == 0 || single_file_per_rank) {
     resfile.Write_any_type(&(data_size), sizeof(IOWrapperSizeT), "byte",
                             single_file_per_rank);
@@ -620,6 +639,76 @@ void RestartOutput::WriteOutputFile(Mesh *pm, ParameterInput *pin) {
       }
     }
     offset_myrank += nout1*nout2*nout3*nadm*sizeof(Real); // adm u_adm
+    myoffset = offset_myrank;
+  }
+
+  // #287: operator-split radiation energies, appended last so every other section keeps
+  // its offset (restarts without these operators are byte-identical).
+  if (nerad > 0) {
+    for (int m=0;  m<noutmbs_max; ++m) {
+      // every rank has a MB to write, so write collectively
+      if (m < noutmbs_min) {
+        auto mbptr = Kokkos::subview(outarray_erad, m, Kokkos::ALL, Kokkos::ALL,
+                                     Kokkos::ALL, Kokkos::ALL);
+        std::size_t mbcnt = mbptr.size();
+        if (resfile.Write_any_type_at_all(mbptr.data(),mbcnt,myoffset,"Real",
+                                          single_file_per_rank) != mbcnt) {
+          std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                    << std::endl << "mhd erad data not written correctly"
+                    << " to rst file, restart file is broken." << std::endl;
+          exit(EXIT_FAILURE);
+        }
+        myoffset += data_size;
+      // some ranks are finished writing, so use non-collective write
+      } else if (m < pm->nmb_thisrank) {
+        auto mbptr = Kokkos::subview(outarray_erad, m, Kokkos::ALL, Kokkos::ALL,
+                                     Kokkos::ALL, Kokkos::ALL);
+        std::size_t mbcnt = mbptr.size();
+        if (resfile.Write_any_type_at(mbptr.data(), mbcnt, myoffset,"Real",
+                                      single_file_per_rank) != mbcnt) {
+          std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                    << std::endl << "mhd erad data not written correctly"
+                    << " to rst file, restart file is broken." << std::endl;
+          exit(EXIT_FAILURE);
+        }
+        myoffset += data_size;
+      }
+    }
+    offset_myrank += nout1*nout2*nout3*nerad*sizeof(Real); // mhd erad
+    myoffset = offset_myrank;
+  }
+
+  if (neradmg > 0) {
+    for (int m=0;  m<noutmbs_max; ++m) {
+      // every rank has a MB to write, so write collectively
+      if (m < noutmbs_min) {
+        auto mbptr = Kokkos::subview(outarray_eradmg, m, Kokkos::ALL, Kokkos::ALL,
+                                     Kokkos::ALL, Kokkos::ALL);
+        std::size_t mbcnt = mbptr.size();
+        if (resfile.Write_any_type_at_all(mbptr.data(),mbcnt,myoffset,"Real",
+                                          single_file_per_rank) != mbcnt) {
+          std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                    << std::endl << "mhd erad_mg data not written correctly"
+                    << " to rst file, restart file is broken." << std::endl;
+          exit(EXIT_FAILURE);
+        }
+        myoffset += data_size;
+      // some ranks are finished writing, so use non-collective write
+      } else if (m < pm->nmb_thisrank) {
+        auto mbptr = Kokkos::subview(outarray_eradmg, m, Kokkos::ALL, Kokkos::ALL,
+                                     Kokkos::ALL, Kokkos::ALL);
+        std::size_t mbcnt = mbptr.size();
+        if (resfile.Write_any_type_at(mbptr.data(), mbcnt, myoffset,"Real",
+                                      single_file_per_rank) != mbcnt) {
+          std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                    << std::endl << "mhd erad_mg data not written correctly"
+                    << " to rst file, restart file is broken." << std::endl;
+          exit(EXIT_FAILURE);
+        }
+        myoffset += data_size;
+      }
+    }
+    offset_myrank += nout1*nout2*nout3*neradmg*sizeof(Real); // mhd erad_mg
     myoffset = offset_myrank;
   }
 

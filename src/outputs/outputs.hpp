@@ -245,6 +245,9 @@ class BaseTypeOutput {
   HostArray5D<Real> outarray;
   HostArray5D<Real> outarray_hyd, outarray_mhd, outarray_rad,
                     outarray_force, outarray_z4c, outarray_adm;
+  // operator-split radiation energy of the MHD package (#287): grey FLD `erad` and
+  // multigroup FLD `erad_mg`; written to restarts only when that operator is on.
+  HostArray5D<Real> outarray_erad, outarray_eradmg;
   HostFaceFld4D<Real> outfield;  // FC output field on host
   std::vector<int> noutmbs;   // with MPI, number of output MBs across all ranks
   int noutmbs_min;            // with MPI, minimum number of output MBs across all ranks
