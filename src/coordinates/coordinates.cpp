@@ -57,12 +57,17 @@ Coordinates::Coordinates(ParameterInput *pin, MeshBlockPack *ppack) :
     // fine/coarse boundaries.
     std::string refine = pin->GetOrAddString("mesh_refinement", "refinement", "none");
     bool multilevel = (refine.compare("adaptive")==0) || (refine.compare("static")==0);
+    // 2D (r,phi) (#38) and the 2D axisymmetric (r,z) mode (nx2 = 1, ADR-0016 / #247)
+    // have divergence-preserving prolongation; full 3D (r,phi,z) does not yet.
+    bool phi_on = (pin->GetOrAddInteger("mesh", "nx2", 1) > 1);
     bool three_d = (pin->GetOrAddInteger("mesh", "nx3", 1) > 1);
-    if (multilevel && three_d) {
+    if (multilevel && three_d && phi_on) {
       std::cout << "### FATAL ERROR in "<< __FILE__ <<" at line " << __LINE__ << std::endl
-                << "3D cylindrical SMR/AMR is not yet supported: issue #38 implements "
-                << "the 2D (r,phi) divergence-preserving Balsara prolongation of B. Use "
-                << "a 2D (r,phi) mesh or a uniform (non-refined) grid." << std::endl;
+                << "3D cylindrical SMR/AMR is not yet supported: the divergence-"
+                << "preserving Balsara prolongation of B exists for 2D (r,phi) "
+                << "(issue #38) and 2D axisymmetric (r,z) (nx2 = 1, issue #247) "
+                << "meshes. Use one of those or a uniform (non-refined) grid."
+                << std::endl;
       std::exit(EXIT_FAILURE);
     }
   } else {

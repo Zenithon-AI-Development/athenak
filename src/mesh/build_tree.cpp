@@ -167,6 +167,10 @@ void Mesh::BuildTreeFromScratch(ParameterInput *pin) {
           if (lx2max % 2 == 0) lx2max++;
         }
 
+        // 2D (r,z) mode (ADR-0016): x2 is inactive, so the 3D loop below must visit the
+        // single j=0 row of MeshBlocks (lx2min=0, lx2max=1 gives exactly j=0).
+        if (rz_d) { lx2max = 1; }
+
         // Find range of x3-indices of such MeshBlocks that cover the refinement region
         if (three_d) { // 3D
           lxmax = nmb_rootx3*(1<<phy_ref_lev);

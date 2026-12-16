@@ -1,0 +1,106 @@
+# AthenaK input: MagLIF-like liner implosion on an ADAPTIVE native 2D axisymmetric (r,z)
+# mesh (ADR-0016, issue #247): the adaptive companion of maglif_rz_smr.athinput.  A
+# min_max density criterion refines the MeshBlocks that hold the dense liner and lets
+# them DEREFINE once the liner has moved inward, so the run exercises refinement AND
+# derefinement (the (r,z) restriction of a block family back to its parent) of the
+# tree's j=0-only (r,z) children.  Below: the SMR deck's notes.
+#
+#
+# The idealized code-unit liner of maglif_amr.athinput (constant drive current, ideal
+# EOS, B_z premagnetization), but on the native (r, phi=1, z) mesh with an axial
+# single-mode seed on the liner interfaces, so the imploding liner develops (r,z)
+# structure.  A static refined region (one extra level) covers the liner annulus
+# r in [0.25, 0.75] over the full axial period; the fuel near the axis and the outer
+# vacuum stay on the root grid, so the liner and the driven B_phi cross fine/coarse
+# boundaries throughout the run.  The verification (test_verify_maglif_rz_smr_cpu.py)
+# asserts max|div(B)| at round-off on every row and compares the implosion trajectory
+# against the matched UNIFORM fine (r,z) grid (the same deck with refinement off at
+# twice the root resolution).
+
+<comment>
+problem   = MagLIF-like liner implosion, (r,z) AMR (div-free (r,z) prolongation, #247)
+reference = ADR-0016; Balsara, JCP 174, 614 (2001); Toth & Roe, JCP 180, 736 (2002)
+
+<job>
+basename  = maglif_rz_amr
+
+<mesh>
+nghost    = 2
+nx1       = 64         # radial zones (root); refined region -> 128/unit
+x1min     = 0.0        # r = 0 axis
+x1max     = 1.0        # outer radius (driven boundary)
+ix1_bc    = axis       # cylindrical r = 0 axisymmetric boundary
+ox1_bc    = user       # driven B_phi boundary
+
+nx2       = 1          # native (r,z) mode: ignorable azimuth (ADR-0016)
+x2min     = 0.0
+x2max     = 1.0
+ix2_bc    = periodic
+ox2_bc    = periodic
+
+nx3       = 32         # axial zones (root); refined region -> 64 per 0.5
+x3min     = 0.0
+x3max     = 0.5        # one seeded wavelength
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<coord>
+system    = cylindrical
+
+<meshblock>
+nx1       = 8
+nx2       = 1
+nx3       = 8
+
+<mesh_refinement>
+refinement       = adaptive  # adaptive refinement (with derefinement)
+num_levels       = 2         # root + one refined level
+max_nmb_per_rank = 256
+refinement_interval = 5      # min cycles between changes of the same block
+
+<amr_criterion1>
+method    = min_max          # refine where the density exceeds value_max
+variable  = mhd_w_d
+value_max = 0.3              # the dense liner (1.0) refines; fuel (0.05)/vacuum stay coarse
+
+<time>
+evolution  = dynamic
+integrator = rk2
+cfl_number = 0.3
+nlim       = 5000
+tlim       = 0.6
+ndiag      = 500
+
+<mhd>
+eos         = ideal
+reconstruct = plm
+rsolver     = hlld
+gamma       = 1.6666666666666667
+dfloor      = 1.0e-4
+pfloor      = 1.0e-6
+
+<problem>
+current_mode     = driven
+current_waveform = constant
+i0               = 4.0             # strong drive: the liner reaches the axis, so
+                                   #   liner blocks refine and later derefine
+t_rise           = 1.0
+mu0              = 1.0
+r_fuel           = 0.4
+r_liner          = 0.6
+d_fuel           = 0.05
+d_liner          = 1.0
+d_vac            = 0.01
+p0               = 1.0e-3
+bz0              = 0.1
+perturbation     = single_mode   # axial seed on the liner interfaces
+pert_amp         = 0.02          # radial seed amplitude
+pert_mode        = 1             # one wavelength over the 0.5 axial period
+user_hist        = true          # mass / energy / <r> / max|div B| / nmb history
+
+<output1>
+file_type      = hst
+variable       = mhd
+user_hist_only = true
+dt             = 0.02
+data_format    = %.16e

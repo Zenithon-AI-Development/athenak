@@ -201,6 +201,12 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   if (pmy_mesh_->rz_d) {
     Real zc = pin->GetOrAddReal("problem", "zc", 0.0);       // loop centre z
     Real vz  = pin->GetOrAddReal("problem", "vz", 0.0);      // uniform axial velocity
+    // optional radial structure (default 0: uniform, the #246 deck unchanged): density
+    // d0*(1 + drho_dr*r) and a radial velocity vr*sin(pi r/x1max), zero at the axis and
+    // at the outer wall, so refinement/restriction see real radial slopes and r-weights
+    Real drho_dr = pin->GetOrAddReal("problem", "drho_dr", 0.0);
+    Real vr = pin->GetOrAddReal("problem", "vr", 0.0);
+    Real rmax = pmy_mesh_->mesh_size.x1max;
     DvceArray4D<Real> aphi;
     int nc1 = indcs.nx1 + 2*indcs.ng;
     int nc3 = indcs.nx3 + 2*indcs.ng;
@@ -240,14 +246,15 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
       Real x1v = CellCenterX(i-is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
       Real bcc1 = 0.5*(b0.x1f(m,k,js,i) + b0.x1f(m,k,js,i+1));
       Real bcc3 = 0.5*(b0.x3f(m,k,js,i) + b0.x3f(m,k+1,js,i));
-      u0(m,IDN,k,js,i) = d0;
-      u0(m,IM1,k,js,i) = 0.0;
-      u0(m,IM2,k,js,i) = d0*omega*x1v;   // rho * v_phi, v_phi = omega*r
-      u0(m,IM3,k,js,i) = d0*vz;
+      Real rho = d0*(1.0 + drho_dr*x1v);
+      u0(m,IDN,k,js,i) = rho;
+      u0(m,IM1,k,js,i) = rho*vr*std::sin(M_PI*x1v/rmax);
+      u0(m,IM2,k,js,i) = rho*omega*x1v;   // rho * v_phi, v_phi = omega*r
+      u0(m,IM3,k,js,i) = rho*vz;
       if (is_ideal) {
         u0(m,IEN,k,js,i) = press/gm1
                          + 0.5*(SQR(u0(m,IM1,k,js,i)) + SQR(u0(m,IM2,k,js,i))
-                                + SQR(u0(m,IM3,k,js,i)))/d0
+                                + SQR(u0(m,IM3,k,js,i)))/rho
                          + 0.5*(bcc1*bcc1 + bcc3*bcc3);
       }
     });

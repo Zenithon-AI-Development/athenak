@@ -15,6 +15,7 @@
 #include "parameter_input.hpp"
 #include "mesh/mesh.hpp"
 #include "bvals.hpp"
+#include "coordinates/cell_locations.hpp"
 
 //----------------------------------------------------------------------------------------
 //! \fn void MeshBoundaryValuesCC::PackAndSendFlux()
@@ -44,6 +45,12 @@ TaskStatus MeshBoundaryValuesCC::PackAndSendFluxCC(DvceFaceFld5D<Real> &flx) {
   auto &rbuf = recvbuf;
   auto &one_d = pmy_pack->pmesh->one_d;
   auto &two_d = pmy_pack->pmesh->two_d;
+  // 2D axisymmetric (r,z) mode (ADR-0016): the two fine x3-faces under a coarse x3-face
+  // are annuli of different area, so the restricted flux is area-weighted
+  const bool rz_d = pmy_pack->pmesh->rz_d;
+  auto &mbsize = pmy_pack->pmb->mb_size;
+  auto &is = pmy_pack->pmesh->mb_indcs.is;
+  auto &nx1 = pmy_pack->pmesh->mb_indcs.nx1;
 
   // Outer loop over (# of MeshBlocks)*(# of neighbors)*(# of variables)
   Kokkos::TeamPolicy<> policy(DevExeSpace(), (nmb*nnghbr*nvar), Kokkos::AUTO);
@@ -86,6 +93,9 @@ TaskStatus MeshBoundaryValuesCC::PackAndSendFluxCC(DvceFaceFld5D<Real> &flx) {
           Real rflx;
           if (one_d) {
             rflx = flx.x1f(m,v,0,0,fi);
+          } else if (rz_d) {
+            // (r,z): both fine x1-faces sit at the same radius (equal areas)
+            rflx = 0.5*(flx.x1f(m,v,fk,j,fi) + flx.x1f(m,v,fk+1,j,fi));
           } else if (two_d) {
             rflx = 0.5*(flx.x1f(m,v,0,fj,fi) + flx.x1f(m,v,0,fj+1,fi));
           } else {
@@ -137,8 +147,18 @@ TaskStatus MeshBoundaryValuesCC::PackAndSendFluxCC(DvceFaceFld5D<Real> &flx) {
           j += jl;
           int fi = 2*i - cis;
           int fj = 2*j - cjs;
-          Real rflx = 0.25*(flx.x3f(m,v,fk,fj  ,fi) + flx.x3f(m,v,fk,fj  ,fi+1) +
-                            flx.x3f(m,v,fk,fj+1,fi) + flx.x3f(m,v,fk,fj+1,fi+1));
+          Real rflx;
+          if (rz_d) {
+            Real x1mn = mbsize.d_view(m).x1min, x1mx = mbsize.d_view(m).x1max;
+            Real rm   = LeftEdgeX(fi  -is, nx1, x1mn, x1mx);
+            Real rmid = LeftEdgeX(fi+1-is, nx1, x1mn, x1mx);
+            Real rp   = LeftEdgeX(fi+2-is, nx1, x1mn, x1mx);
+            Real a0 = 0.5*(rmid*rmid - rm*rm), a1 = 0.5*(rp*rp - rmid*rmid);
+            rflx = (a0*flx.x3f(m,v,fk,j,fi) + a1*flx.x3f(m,v,fk,j,fi+1))/(a0 + a1);
+          } else {
+            rflx = 0.25*(flx.x3f(m,v,fk,fj  ,fi) + flx.x3f(m,v,fk,fj  ,fi+1) +
+                         flx.x3f(m,v,fk,fj+1,fi) + flx.x3f(m,v,fk,fj+1,fi+1));
+          }
           // copy directly into recv buffer if MeshBlocks on same rank
           if (nghbr.d_view(m,n).rank == my_rank) {
             rbuf[dn].flux(dm, (i-il + ni*(j-jl + nj*v)) ) = rflx;

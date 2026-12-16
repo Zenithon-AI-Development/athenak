@@ -54,10 +54,13 @@ void MeshBoundaryValuesCC::FillCoarseInBndryCC(DvceArray5D<Real> &a,
   // coarser level and the other the same level is filled properly.
   // (Only needed in multidimensions)
 
-  if (multi_d) {
+  // (also needed in the 2D axisymmetric (r,z) mode of ADR-0016, where multi_d is false)
+  const bool rz_d = pmy_pack->pmesh->rz_d;
+  if (multi_d || rz_d) {
     auto &cis = indcs.cis;
     auto &cjs = indcs.cjs;
     auto &cks = indcs.cks;
+    auto &mbsize = pmy_pack->pmb->mb_size;
     // Outer loop over (# of MeshBlocks)*(# of buffers)*(# of variables)
     Kokkos::TeamPolicy<> policy(DevExeSpace(), nmnv, Kokkos::AUTO);
     Kokkos::parallel_for("ProlCCSame", policy, KOKKOS_LAMBDA(TeamMember_t tmember) {
@@ -95,8 +98,20 @@ void MeshBoundaryValuesCC::FillCoarseInBndryCC(DvceArray5D<Real> &a,
           int finej = (j - indcs.cjs)*2 + indcs.js;
           int finek = (k - indcs.cks)*2 + indcs.ks;
 
+          // restrict in the 2D (r,z) plane: volume-weighted (see RestrictCC)
+          if (rz_d) {
+            Real x1mn = mbsize.d_view(m).x1min, x1mx = mbsize.d_view(m).x1max;
+            Real rm   = LeftEdgeX(finei  -indcs.is, nx1, x1mn, x1mx);
+            Real rmid = LeftEdgeX(finei+1-indcs.is, nx1, x1mn, x1mx);
+            Real rp   = LeftEdgeX(finei+2-indcs.is, nx1, x1mn, x1mx);
+            Real v0 = 0.5*(rmid*rmid - rm*rm), v1 = 0.5*(rp*rp - rmid*rmid);
+            ca(m,v,k,j,i) = (v0*(a(m,v,finek,finej,finei  )
+                                 + a(m,v,finek+1,finej,finei  ))
+                           + v1*(a(m,v,finek,finej,finei+1)
+                                 + a(m,v,finek+1,finej,finei+1)))
+                           /(2.0*(v0 + v1));
           // restrict in 2D
-          if (!(three_d)) {
+          } else if (!(three_d)) {
             ca(m,v,kl,j,i) = 0.25*(a(m,v,kl,finej  ,finei) + a(m,v,kl,finej  ,finei+1)
                                  + a(m,v,kl,finej+1,finei) + a(m,v,kl,finej+1,finei+1));
           // restrict in 3D
@@ -231,12 +246,16 @@ void MeshBoundaryValuesFC::FillCoarseInBndryFC(DvceFaceFld4D<Real> &b,
   // Restrict data into coarse array in any boundary filled with data from the same
   // level. (Only needed in multidimensions)
 
-  if (multi_d) {
+  // (also needed in the 2D axisymmetric (r,z) mode of ADR-0016, where multi_d is false)
+  const bool rz_d = pmy_pack->pmesh->rz_d;
+  if (multi_d || rz_d) {
     int nmnv = 3*nmb*nnghbr;
     auto &rbuf = recvbuf;
     auto &cis = indcs.cis;
     auto &cjs = indcs.cjs;
     auto &cks = indcs.cks;
+    auto &mbsize = pmy_pack->pmb->mb_size;
+    auto &nx1 = indcs.nx1;
     // Outer loop over (# of MeshBlocks)*(# of buffers)*(# of variables)
     Kokkos::TeamPolicy<> policy(DevExeSpace(), nmnv, Kokkos::AUTO);
     Kokkos::parallel_for("ProlFCSame", policy, KOKKOS_LAMBDA(TeamMember_t tmember) {
@@ -274,8 +293,26 @@ void MeshBoundaryValuesFC::FillCoarseInBndryFC(DvceFaceFld4D<Real> &b,
           int fj = (j - indcs.cjs)*2 + indcs.js;
           int fi = (i - indcs.cis)*2 + indcs.is;
 
+          // restrict in the 2D (r,z) plane: flux-weighted (see RestrictFC)
+          if (rz_d) {
+            if (v==0) {
+              cb.x1f(m,k,j,i) = 0.5*(b.x1f(m,fk,fj,fi) + b.x1f(m,fk+1,fj,fi));
+            } else if (v==1) {
+              // B_phi lives on both x2-faces (j=cjs, cjs+1) of the single phi cell
+              Real b2c = 0.25*(b.x2f(m,fk  ,fj,fi) + b.x2f(m,fk  ,fj,fi+1)
+                             + b.x2f(m,fk+1,fj,fi) + b.x2f(m,fk+1,fj,fi+1));
+              cb.x2f(m,k,cjs  ,i) = b2c;
+              cb.x2f(m,k,cjs+1,i) = b2c;
+            } else {
+              Real x1mn = mbsize.d_view(m).x1min, x1mx = mbsize.d_view(m).x1max;
+              Real rm   = LeftEdgeX(fi  -indcs.is, nx1, x1mn, x1mx);
+              Real rmid = LeftEdgeX(fi+1-indcs.is, nx1, x1mn, x1mx);
+              Real rp   = LeftEdgeX(fi+2-indcs.is, nx1, x1mn, x1mx);
+              Real a0 = 0.5*(rmid*rmid - rm*rm), a1 = 0.5*(rp*rp - rmid*rmid);
+              cb.x3f(m,k,j,i) = (a0*b.x3f(m,fk,fj,fi) + a1*b.x3f(m,fk,fj,fi+1))/(a0 + a1);
+            }
           // restrict in 2D
-          if (!(three_d)) {
+          } else if (!(three_d)) {
             if (v==0) {
               cb.x1f(m,kl,j,i) = 0.5*(b.x1f(m,kl,fj,fi) + b.x1f(m,kl,fj+1,fi));
             } else if (v==1) {
@@ -322,6 +359,11 @@ void MeshBoundaryValuesFC::ProlongateFC(DvceFaceFld4D<Real> &b, DvceFaceFld4D<Re
   auto &mblev = pmy_pack->pmb->mb_lev;
   bool &multi_d = pmy_pack->pmesh->multi_d;
   bool &three_d = pmy_pack->pmesh->three_d;
+  // 2D axisymmetric (r,z) mode (ADR-0016, #247): flux-conservative shared B_z faces and
+  // the (x1,x3) Balsara internal faces need the fine-block radii and dz
+  const bool rz_d = pmy_pack->pmesh->rz_d;
+  auto &mbsize = pmy_pack->pmb->mb_size;
+  auto &nx1 = indcs.nx1;
 
   // Prolongate b.x1f/b.x2f/b.x3f at all shared coarse/fine cell edges
   // Code here is based on MeshRefinement::ProlongateSharedFieldX1/2/3() and
@@ -368,6 +410,14 @@ void MeshBoundaryValuesFC::ProlongateFC(DvceFaceFld4D<Real> &b, DvceFaceFld4D<Re
           ProlongFCSharedX1Face(m,k,j,i,fk,fj,fi,multi_d,three_d,cb.x1f,b.x1f);
         } else if (v==1) {
           ProlongFCSharedX2Face(m,k,j,i,fk,fj,fi,three_d,cb.x2f,b.x2f);
+        } else if (rz_d) {
+          Real x1mn = mbsize.d_view(m).x1min, x1mx = mbsize.d_view(m).x1max;
+          Real rm   = LeftEdgeX(fi  -indcs.is, nx1, x1mn, x1mx);
+          Real rmid = LeftEdgeX(fi+1-indcs.is, nx1, x1mn, x1mx);
+          Real rp   = LeftEdgeX(fi+2-indcs.is, nx1, x1mn, x1mx);
+          Real ain  = 0.5*(rmid*rmid - rm*rm);
+          Real aout = 0.5*(rp*rp - rmid*rmid);
+          ProlongFCSharedX3FaceRZ(m,k,j,i,fk,fj,fi,ain/(ain + aout),cb.x3f,b.x3f);
         } else {
           ProlongFCSharedX3Face(m,k,j,i,fk,fj,fi,multi_d,cb.x3f,b.x3f);
         }
@@ -420,6 +470,13 @@ void MeshBoundaryValuesFC::ProlongateFC(DvceFaceFld4D<Real> &b, DvceFaceFld4D<Re
         if (one_d) {
           // In 1D, interior face field is trivial
           b.x1f(m,fk,fj,fi+1) = 0.5*(b.x1f(m,fk,fj,fi) + b.x1f(m,fk,fj,fi+2));
+        } else if (rz_d) {
+          // 2D (r,z): flux-form Balsara prolongation in the (x1,x3) plane
+          Real x1mn = mbsize.d_view(m).x1min, x1mx = mbsize.d_view(m).x1max;
+          Real rm   = LeftEdgeX(fi  -indcs.is, nx1, x1mn, x1mx);
+          Real rmid = LeftEdgeX(fi+1-indcs.is, nx1, x1mn, x1mx);
+          Real rp   = LeftEdgeX(fi+2-indcs.is, nx1, x1mn, x1mx);
+          ProlongFCInternalRZ(m,fk,fj,fi,b, rm, rmid, rp, mbsize.d_view(m).dx3);
         } else {
           // in multi-D call inlined prolongation operator for FC fields at internal faces
           ProlongFCInternal(m,fk,fj,fi,three_d,b);
