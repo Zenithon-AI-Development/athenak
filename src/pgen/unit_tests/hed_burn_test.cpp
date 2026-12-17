@@ -59,6 +59,7 @@
 namespace {
 Real g_e0 = 0.0;          //!< initial volume-integrated total energy
 Real g_ffuel = 1.0;       //!< fuel-tracer mass fraction (1 without a tracer, #285)
+Real g_v0 = 0.0;          //!< #347 flow leg: uniform x1 velocity (0: static legs)
 
 Real GlobalSum(Real local) {
   Real global = local;
@@ -177,6 +178,52 @@ void BurnFinalize(ParameterInput *pin, Mesh *pm) {
     std::cout << std::setprecision(15) << "### hed_burn_test: edep=" << tally
               << " dE_tot=" << (e_fin - g_e0) << " yield(mesh)=" << yield << std::endl;
   }
+  if (g_v0 != 0.0) {
+    // #347 flow leg: cold (below t_min, nothing burns) depleting fuel with a density
+    // sinusoid advected through periodic MeshBlocks.  The species were seeded as
+    // rho x_s m_u/m_ion and are advected with the same mass flux as rho, so
+    // species_s/rho must keep its seeded value x_s m_u/m_ion in every cell to round-off
+    // (a species that misses its stage-1 flux, e.g. w0 not seeded, departs at O(v dt
+    // grad rho/rho)).
+    const auto &bq = pmhd->phed->burn;
+    test.CheckTrue(bq.deplete, "flow leg runs with depletion on");
+    test.CheckTrue(tally == 0.0 && yield == 0.0, "flow leg: the cold fuel does not burn");
+    const Real per_ion = 1.66053907e-24/bq.mass_per_ion;
+    const Real xs0 = bq.x_d*per_ion;
+    const Real xs1 = std::fmax(1.0 - bq.x_d - bq.x_he3, 0.0)*per_ion;
+    auto &ind = pm->mb_indcs;
+    const int isp = pmhd->nmhd + bq.species_scalar;
+    auto u0 = pmhd->u0;
+    Real dev = 0.0, rmin = 1.0e300, rmax = 0.0;
+    Kokkos::parallel_reduce("burn_flow_ratio",
+      Kokkos::MDRangePolicy<Kokkos::Rank<4>>({0, ind.ks, ind.js, ind.is},
+          {pmbp->nmb_thispack, ind.ke+1, ind.je+1, ind.ie+1}),
+      KOKKOS_LAMBDA(const int m, const int k, const int j, const int i,
+                    Real &ld, Real &lmn, Real &lmx) {
+        const Real rho = u0(m,IDN,k,j,i);
+        ld = fmax(ld, fabs(u0(m,isp,k,j,i)/rho/xs0 - 1.0));
+        ld = fmax(ld, fabs(u0(m,isp+1,k,j,i)/rho/xs1 - 1.0));
+        lmn = fmin(lmn, rho);
+        lmx = fmax(lmx, rho);
+      }, Kokkos::Max<Real>(dev), Kokkos::Min<Real>(rmin), Kokkos::Max<Real>(rmax));
+#if MPI_PARALLEL_ENABLED
+    MPI_Allreduce(MPI_IN_PLACE, &dev, 1, MPI_ATHENA_REAL, MPI_MAX, MPI_COMM_WORLD);
+    MPI_Allreduce(MPI_IN_PLACE, &rmin, 1, MPI_ATHENA_REAL, MPI_MIN, MPI_COMM_WORLD);
+    MPI_Allreduce(MPI_IN_PLACE, &rmax, 1, MPI_ATHENA_REAL, MPI_MAX, MPI_COMM_WORLD);
+#endif
+    if (global_variable::my_rank == 0) {
+      std::cout << std::setprecision(6) << "### hed_burn_test #347 flow: max |species/"
+                << "rho / seeded - 1| = " << dev << ", rho in [" << rmin << ", " << rmax
+                << "]" << std::endl;
+    }
+    test.CheckTrue(rmax > 1.05*rmin, "flow leg: the density profile is non-uniform");
+    test.CheckTrue(dev < 1.0e-12, "flow leg: species/rho stays at its seeded value "
+                   "while the fuel is advected across MeshBlocks");
+    test.CheckNear(e_fin - g_e0, 0.0, 0.0, 1.0e-12*std::fabs(g_e0),
+                   "flow leg: total energy conserved in the periodic box");
+    test.Finish();
+    return;
+  }
   test.CheckTrue(tally > 0.0 && yield > 0.0, "the hot fuel burns");
 
   // #285 depletion bookkeeping: the species lost/gained must be exactly what the tallied
@@ -265,6 +312,13 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   // isobaric radial profile rho = rho0 (1 + rho_slope r^2), p = p0 (static, ideal EOS):
   // T_i varies with r, so the burn weighting of Eq. 24 is exercised
   const Real slope = pin->GetOrAddReal("problem", "rho_slope", 0.0);
+  // #347 flow leg (Cartesian, periodic x1): uniform velocity v0 and an isobaric density
+  // sinusoid rho0 (1 + rho_amp sin(2 pi (x1 - x1min)/L1))
+  const Real v0 = pin->GetOrAddReal("problem", "v0", 0.0);
+  const Real ramp = pin->GetOrAddReal("problem", "rho_amp", 0.0);
+  const Real x1lo = pmy_mesh_->mesh_size.x1min;
+  const Real len1 = pmy_mesh_->mesh_size.x1max - x1lo;
+  const Real twopi = 2.0*M_PI;
   const int nx1 = indcs.nx1;
   auto size = pmbp->pmb->mb_size;
   const int fs = pmhd->phed->burn.fuel_scalar;
@@ -294,17 +348,18 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   par_for("burn_seed", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
   KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
     Real r = CellCenterX(i-is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
-    u0(m,IDN,k,j,i) = rho0*(1.0 + slope*r*r);
-    u0(m,IM1,k,j,i) = 0.0;
+    u0(m,IDN,k,j,i) = rho0*(1.0 + slope*r*r)*(1.0 + ramp*sin(twopi*(r - x1lo)/len1));
+    u0(m,IM1,k,j,i) = u0(m,IDN,k,j,i)*v0;
     u0(m,IM2,k,j,i) = 0.0;
     u0(m,IM3,k,j,i) = 0.0;
-    u0(m,IEN,k,j,i) = eint0;
+    u0(m,IEN,k,j,i) = eint0 + 0.5*u0(m,IDN,k,j,i)*v0*v0;
     for (int n = 0; n < nscal; ++n) { u0(m,nmhd+n,k,j,i) = 0.0; }
     if (ele) { u0(m,nmhd,k,j,i) = eele0; }
     if (fs >= 0) { u0(m,nmhd+fs,k,j,i) = ffuel*u0(m,IDN,k,j,i); }
   });
   g_e0 = VolumeIntegral(pmbp, IEN);
   g_ffuel = (fs >= 0) ? ffuel : 1.0;
+  g_v0 = v0;
   user_hist_func = BurnHistory;
   pgen_final_func = BurnFinalize;
 }

@@ -21,6 +21,7 @@
 #include "refinement_criteria.hpp"
 #include "hydro/hydro.hpp"
 #include "mhd/mhd.hpp"
+#include "srcterms/hed_sources.hpp"
 #include "z4c/z4c.hpp"
 #include "diffusion/viscosity.hpp"
 #include "diffusion/resistivity.hpp"
@@ -663,6 +664,10 @@ void Mesh::NewTimeStep(const Real tlim) {
     // source terms timestep
     if (pmb_pack->pmhd->psrc != nullptr) {
       dt = std::min(dt, (cfl_no)*(pmb_pack->pmhd->psrc->dtnew) );
+    }
+    // #347 opt-in burn time-step limit: dt_frac is the control, no CFL factor
+    if (pmb_pack->pmhd->phed != nullptr && pmb_pack->pmhd->phed->burn.dt_frac > 0.0) {
+      dt = std::min(dt, pmb_pack->pmhd->phed->dtnew);
     }
   }
   // z4c timestep

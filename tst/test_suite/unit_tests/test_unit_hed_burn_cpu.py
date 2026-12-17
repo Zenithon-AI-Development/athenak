@@ -420,3 +420,54 @@ def test_oracle_dhe3_table():
         assert abs(sigv("dhe", t) / v - 1.0) < 5e-3, f"oracle sigv dhe at {t} keV"
     for t, v in DHE_NRL.items():
         assert abs(sigv("dhe", t) / v - 1.0) < 0.15, f"dhe vs NRL at {t} keV"
+
+
+# ---- #347: flow with depletion, burn time-step limit ---------------------------------
+FLOW_ARGS = ["coord/system=cartesian", "mesh/ix1_bc=periodic", "mesh/ox1_bc=periodic",
+             "meshblock/nx1=4", "burn/fuel=dt", "burn/d_fraction=0.5",
+             "burn/ideal_t_kev=0.001", "burn/f_ele=0.0", "burn/depletion=true",
+             "burn/species_scalar=0", "mhd/nscalars=3", "problem/v0=1.0",
+             "problem/rho_amp=0.3", "time/tlim=0.5", "output1/dt=0.1"]
+
+
+def test_flow_depletion():
+    """#347: depleting fuel advected through 4 periodic MeshBlocks (cold, nothing
+    burns).  The pgen checks that species/rho keeps its seeded value x_s m_u/m_ion in
+    every cell to 1e-12 after the density sinusoid has moved half a box (so a species
+    that misses its first flux evaluation, e.g. unseeded w0, would show at O(1e-4)),
+    and that the periodic box conserves energy.
+
+    Oracle: Layer 1 -- analytic.  Passive scalars advected with the mass flux keep
+    their mass fraction exactly (same flux, same upwinding: the ratio is preserved by
+    the conservative update to round-off)."""
+    assert testutils.run_unit_test("hed_burn_test", args=FLOW_ARGS), (
+        "hed_burn_test flow leg failed (see test log)"
+    )
+
+
+def test_burn_dt_limit():
+    """#347: <burn> dt_frac.  The DT ignition leg of test_dt_depletion at a production
+    CFL number (0.3) with the burn time-step limit: the history follows the 0-D ODE
+    within the same 1.5e-2 gate as the cfl 0.025 run, and the residual is the
+    first-order split error controlled by dt_frac (it roughly doubles when dt_frac
+    doubles: same 1.5-2.6 window as the cfl convergence check).  dt_frac = 0.0025 (at
+    most 0.25% ion-energy change per step) is the user setting for this accuracy; the
+    measured error is linear in dt_frac (0.9% / 1.9% ndot at 0.0025 / 0.005).  Without
+    the limit the cfl 0.3 run is 15% off (reported, not gated): the #347 problem.
+
+    Oracle: Layer 1 -- the independent 0-D RK4 burn ODE with depletion
+    (deplete_oracle)."""
+    base = ["time/cfl_number=0.3"]
+    free, _ = _deplete_leg(0.5, 0.0, 10.0, 8.0, 0.4, False, extra=base)
+    fine, _ = _deplete_leg(0.5, 0.0, 10.0, 8.0, 0.4, False,
+                           extra=base + ["burn/dt_frac=0.0025"])
+    coarse, _ = _deplete_leg(0.5, 0.0, 10.0, 8.0, 0.4, False,
+                             extra=base + ["burn/dt_frac=0.005"])
+    print(f"### #347 burn dt limit: no limit {free}")
+    print(f"### #347 burn dt limit: dt_frac 0.0025 {fine}")
+    print(f"### #347 burn dt limit: dt_frac 0.005 {coarse}")
+    for c, d in fine.items():
+        assert d < 1.5e-2, f"dt_frac 0.0025 {c}: max rel dev {d:.3e} from the 0-D ODE"
+    for c in ("yield_n", "edep_tn", "bw_Ti"):
+        ratio = coarse[c] / fine[c]
+        assert 1.5 < ratio < 2.6, f"dt_frac {c}: error ratio {ratio:.3f}"
