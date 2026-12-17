@@ -69,7 +69,7 @@ TaskStatus DynGRMHDPS<EOSPolicy, ErrorPolicy>::CalcFluxes(Driver *pdriver, int s
 
   size_t scr_size = ScrArray2D<Real>::shmem_size(nvars, ncells1) * 2 +
                     ScrArray2D<Real>::shmem_size(3, ncells1) * 2;
-  int scr_level = scratch_level;
+  int scr_level = TeamScratchLevel(scr_size, scratch_level);
   auto flx1_ = pmy_pack->pmhd->uflx.x1f;
   auto &e31_ = pmy_pack->pmhd->e3x1;
   auto &e21_ = pmy_pack->pmhd->e2x1;
@@ -167,6 +167,7 @@ TaskStatus DynGRMHDPS<EOSPolicy, ErrorPolicy>::CalcFluxes(Driver *pdriver, int s
   if (pmy_pack->pmesh->multi_d) {
     scr_size = ScrArray2D<Real>::shmem_size(nvars, ncells1) * 3
              + ScrArray2D<Real>::shmem_size(3, ncells1) * 3;
+    scr_level = TeamScratchLevel(scr_size, scratch_level);
     auto flx2_ = pmy_pack->pmhd->uflx.x2f;
     auto &by_ = pmy_pack->pmhd->b0.x2f;
     auto &e12_ = pmy_pack->pmhd->e1x2;
@@ -281,6 +282,7 @@ TaskStatus DynGRMHDPS<EOSPolicy, ErrorPolicy>::CalcFluxes(Driver *pdriver, int s
   if (pmy_pack->pmesh->three_d) {
     scr_size = ScrArray2D<Real>::shmem_size(nvars, ncells1) * 3
              + ScrArray2D<Real>::shmem_size(3, ncells1) * 3;
+    scr_level = TeamScratchLevel(scr_size, scratch_level);
     auto &flx3_ = pmy_pack->pmhd->uflx.x3f;
     auto &bz_   = pmy_pack->pmhd->b0.x3f;
     auto &e23_  = pmy_pack->pmhd->e2x3;

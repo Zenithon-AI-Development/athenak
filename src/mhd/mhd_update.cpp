@@ -50,8 +50,8 @@ TaskStatus MHD::RKUpdate(Driver *pdriver, int stage) {
   // hierarchical parallel loop that updates conserved variables to intermediate step
   // using weights and fractional time step appropriate to stages of time-integrator used
   // Vector inner loop used for good performance on cpus
-  int scr_level = 0;
   size_t scr_size = ScrArray1D<Real>::shmem_size(ncells1);
+  int scr_level = TeamScratchLevel(scr_size);  // #297
 
   par_for_outer("mhd_update",DevExeSpace(),scr_size,scr_level,0,nmb1,0,nv1,ks,ke,js,je,
   KOKKOS_LAMBDA(TeamMember_t member, const int m, const int n, const int k, const int j) {

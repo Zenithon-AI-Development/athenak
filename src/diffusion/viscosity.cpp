@@ -75,8 +75,8 @@ void Viscosity::IsotropicViscousFlux(const DvceArray5D<Real> &w0, const Real nu_
   //--------------------------------------------------------------------------------------
   // fluxes in x1-direction
 
-  int scr_level = 0;
   size_t scr_size = (ScrArray1D<Real>::shmem_size(ncells1)) * 3;
+  int scr_level = TeamScratchLevel(scr_size);  // #297
   auto flx1 = flx.x1f;
 
   par_for_outer("visc1",DevExeSpace(), scr_size, scr_level, 0, nmb1, ks, ke, js, je,

@@ -212,8 +212,8 @@ void Resistivity::OhmicEField(const DvceFaceFld4D<Real> &b0, DvceEdgeFld4D<Real>
     auto &mbsize = pmy_pack->pmb->mb_size;
     auto eta_o = eta_ohm;
 
-    int scr_level = 0;
     size_t scr_size = ScrArray1D<Real>::shmem_size(ncells1) * 3;
+    int scr_level = TeamScratchLevel(scr_size);  // #297
 
     par_for_outer("ohm1", DevExeSpace(), scr_size, scr_level, 0, nmb1,
     KOKKOS_LAMBDA(TeamMember_t member, const int m) {
@@ -244,8 +244,8 @@ void Resistivity::OhmicEField(const DvceFaceFld4D<Real> &b0, DvceEdgeFld4D<Real>
     auto &mbsize = pmy_pack->pmb->mb_size;
     auto eta_o = eta_ohm;
 
-    int scr_level = 0;
     size_t scr_size = ScrArray1D<Real>::shmem_size(ncells1) * 3;
+    int scr_level = TeamScratchLevel(scr_size);  // #297
 
     par_for_outer("ohm2", DevExeSpace(), scr_size, scr_level, 0, nmb1, js, je+1,
     KOKKOS_LAMBDA(TeamMember_t member, const int m, const int j) {
@@ -280,8 +280,8 @@ void Resistivity::OhmicEField(const DvceFaceFld4D<Real> &b0, DvceEdgeFld4D<Real>
   auto &mbsize = pmy_pack->pmb->mb_size;
   auto eta_o = eta_ohm;
 
-  int scr_level = 0;
   size_t scr_size = ScrArray1D<Real>::shmem_size(ncells1) * 3;
+  int scr_level = TeamScratchLevel(scr_size);  // #297
 
   par_for_outer("ohm3", DevExeSpace(), scr_size, scr_level, 0, nmb1, ks, ke+1, js, je+1,
   KOKKOS_LAMBDA(TeamMember_t member, const int m, const int k, const int j) {
