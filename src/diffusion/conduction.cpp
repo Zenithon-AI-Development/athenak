@@ -18,6 +18,9 @@
 #include "athena.hpp"
 #include "parameter_input.hpp"
 #include "mesh/mesh.hpp"
+#include "coordinates/coordinates.hpp"
+#include "coordinates/coord_geometry.hpp"
+#include "coordinates/cell_locations.hpp"
 #include "hydro/hydro.hpp"
 #include "mhd/mhd.hpp"
 #include "eos/eos.hpp"
@@ -81,6 +84,12 @@ Conduction::Conduction(std::string block, MeshBlockPack *pp, ParameterInput *pin
   kappa_ceiling = pin->GetOrAddReal(block,"cond_ceiling",
                   static_cast<Real>(std::numeric_limits<float>::max()));
   sat_hflux = pin->GetOrAddBoolean(block,"sat_hflux",false);
+  // the temperature-dependent conductivity converts through the <units> block
+  if (tdep_kappa && pmy_pack->punit == nullptr) {
+    std::cout << "### FATAL ERROR in "<< __FILE__ <<" at line " << __LINE__ << std::endl
+              << "tdep_conductivity requires a <units> block" << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
 }
 
 //----------------------------------------------------------------------------------------
@@ -119,6 +128,15 @@ void Conduction::IsotropicHeatFlux(const DvceArray5D<Real> &w0, const EOS_Data &
   const bool &use_e = eos.use_e;
   Real gm1 = eos.gamma-1.0;
   Real kappa_ = kappa;
+  // #294: the phi gradient uses the arc width CenterWidth2 = x1v*dx2 in cylindrical
+  // (= dx2 in Cartesian, byte-identical).  x2/x3 fluxes are gated per direction (x2 on
+  // multi_d, x3 on three_d), the same as the old early returns for 1D/2D/3D.  The 2D
+  // (r,z) mode still refuses explicit conduction (mesh.cpp); the gates would only make
+  // it skip the inactive x2 there.
+  auto csys = pmy_pack->pcoord->coord_system;
+  int nx1 = indcs.nx1;
+  bool multi_d = pmy_pack->pmesh->multi_d;
+  bool three_d = pmy_pack->pmesh->three_d;
 
   //--------------------------------------------------------------------------------------
   // fluxes in x1-direction
@@ -137,44 +155,52 @@ void Conduction::IsotropicHeatFlux(const DvceArray5D<Real> &w0, const EOS_Data &
     }
     flx1(m,IEN,k,j,i) -= kappa_ * dtempdx;
   });
-  if (pmy_pack->pmesh->one_d) {return;}
 
   //--------------------------------------------------------------------------------------
-  // fluxes in x2-direction
+  // fluxes in x2-direction (x2 active only: skipped in the 2D (r,z) mode, ADR-0016)
 
-  auto &flx2 = flx.x2f;
+  if (multi_d) {
+    auto &flx2 = flx.x2f;
 
-  par_for("conduct2",DevExeSpace(), 0, nmb1, ks, ke, js, je+1, is, ie,
-  KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
-    // Add heat fluxes into fluxes of conserved variables: energy
-    Real dtempdx = 0.0;
-    if (use_e) {
-      dtempdx = (w0(m,IEN,k,j,i)/w0(m,IDN,k,j,i) - w0(m,IEN,k,j-1,i)/w0(m,IDN,k,j-1,i))
-                * gm1 / size.d_view(m).dx2;
-    } else {
-      dtempdx = (w0(m,ITM,k,j,i) - w0(m,ITM,k,j-1,i)) / size.d_view(m).dx2;
-    }
-    flx2(m,IEN,k,j,i) -= kappa_ * dtempdx;
-  });
-  if (pmy_pack->pmesh->two_d) {return;}
+    par_for("conduct2",DevExeSpace(), 0, nmb1, ks, ke, js, je+1, is, ie,
+    KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+      // physical phi width at the x2 face: arc length at the cell-center radius x1v
+      Real x1v = 0.0;
+      if (csys != CoordSystem::cartesian) {
+        x1v = CellCenterX(i-is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
+      }
+      Real w2 = CenterWidth2(csys, size.d_view(m).dx2, x1v);
+      // Add heat fluxes into fluxes of conserved variables: energy
+      Real dtempdx = 0.0;
+      if (use_e) {
+        dtempdx = (w0(m,IEN,k,j,i)/w0(m,IDN,k,j,i) - w0(m,IEN,k,j-1,i)/w0(m,IDN,k,j-1,i))
+                  * gm1 / w2;
+      } else {
+        dtempdx = (w0(m,ITM,k,j,i) - w0(m,ITM,k,j-1,i)) / w2;
+      }
+      flx2(m,IEN,k,j,i) -= kappa_ * dtempdx;
+    });
+  }
 
   //--------------------------------------------------------------------------------------
   // fluxes in x3-direction
 
-  auto &flx3 = flx.x3f;
+  if (three_d) {
+    auto &flx3 = flx.x3f;
 
-  par_for("conduct3",DevExeSpace(), 0, nmb1, ks, ke+1, js, je, is, ie,
-  KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
-    // Add heat fluxes into fluxes of conserved variables: energy
-    Real dtempdx = 0.0;
-    if (use_e) {
-      dtempdx = (w0(m,IEN,k,j,i)/w0(m,IDN,k,j,i) - w0(m,IEN,k-1,j,i)/w0(m,IDN,k-1,j,i))
-                * gm1 / size.d_view(m).dx3;
-    } else {
-      dtempdx = (w0(m,ITM,k,j,i) - w0(m,ITM,k-1,j,i)) / size.d_view(m).dx3;
-    }
-    flx3(m,IEN,k,j,i) -= kappa_ * dtempdx;
-  });
+    par_for("conduct3",DevExeSpace(), 0, nmb1, ks, ke+1, js, je, is, ie,
+    KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+      // Add heat fluxes into fluxes of conserved variables: energy
+      Real dtempdx = 0.0;
+      if (use_e) {
+        dtempdx = (w0(m,IEN,k,j,i)/w0(m,IDN,k,j,i) - w0(m,IEN,k-1,j,i)/w0(m,IDN,k-1,j,i))
+                  * gm1 / size.d_view(m).dx3;
+      } else {
+        dtempdx = (w0(m,ITM,k,j,i) - w0(m,ITM,k-1,j,i)) / size.d_view(m).dx3;
+      }
+      flx3(m,IEN,k,j,i) -= kappa_ * dtempdx;
+    });
+  }
 
   return;
 }
@@ -198,6 +224,10 @@ void Conduction::TempDependentHeatFlux(const DvceArray5D<Real> &w0, const EOS_Da
   bool &three_d = pmy_pack->pmesh->three_d;
   Real gm1 = eos.gamma-1.0;
   Real kappaceil = kappa_ceiling;
+  // #294: phi gradients use the physical arc width r*dx2 in cylindrical (dx2 in
+  // Cartesian, byte-identical); see IsotropicHeatFlux.
+  auto csys = pmy_pack->pcoord->coord_system;
+  int nx1 = indcs.nx1;
   Real temp_unit = pmy_pack->punit->temperature_cgs();
   Real kappa_unit = pmy_pack->punit->pressure_cgs()*pmy_pack->punit->velocity_cgs()*
                     pmy_pack->punit->length_cgs()/pmy_pack->punit->temperature_cgs();
@@ -242,8 +272,17 @@ void Conduction::TempDependentHeatFlux(const DvceArray5D<Real> &w0, const EOS_Da
           temp_rl = w0(m,ITM,k,j-1,i);
           temp_rr = w0(m,ITM,k,j+1,i);
         }
-        dtempdx2 = VL4Limiter(temp_rr-temp_r,temp_r-temp_rl,
-                              temp_lr-temp_l,temp_l-temp_ll)/size.d_view(m).dx2;
+        // arc width at the x1-face radius x1f; a face on the axis (x1f = 0) has zero
+        // area, so its transverse phi gradient is undefined there: leave it 0.
+        Real w2 = size.d_view(m).dx2;
+        if (csys != CoordSystem::cartesian) {
+          w2 = LeftEdgeX(i-is, nx1, size.d_view(m).x1min, size.d_view(m).x1max)
+               * size.d_view(m).dx2;
+        }
+        if (w2 > 0.0) {
+          dtempdx2 = VL4Limiter(temp_rr-temp_r,temp_r-temp_rl,
+                                temp_lr-temp_l,temp_l-temp_ll)/w2;
+        }
       }
       if (three_d) {
         if (use_e) {
@@ -267,75 +306,81 @@ void Conduction::TempDependentHeatFlux(const DvceArray5D<Real> &w0, const EOS_Da
     }
     flx1(m,IEN,k,j,i) -= hflx;
   });
-  if (pmy_pack->pmesh->one_d) {return;}
 
   //--------------------------------------------------------------------------------------
-  // fluxes in x2-direction
+  // fluxes in x2-direction (x2 active only: skipped in the 2D (r,z) mode, ADR-0016)
 
-  auto &flx2 = flx.x2f;
+  if (multi_d) {
+    auto &flx2 = flx.x2f;
 
-  par_for("conduct2",DevExeSpace(), 0, nmb1, ks, ke, js, je+1, is, ie,
-  KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
-    // Add heat fluxes into fluxes of conserved variables: energy
-    Real temp_l = 0.0, temp_r = 0.0, pres_l = 0.0, pres_r = 0.0;
-    Real temp_ll = 0.0, temp_lr = 0.0, temp_rl = 0.0, temp_rr = 0.0;
-    if (use_e) {
-      temp_l = w0(m,IEN,k,j-1,i)/w0(m,IDN,k,j-1,i)*gm1;
-      temp_r = w0(m,IEN,k,j,i)/w0(m,IDN,k,j,i)*gm1;
-      pres_l = w0(m,IEN,k,j-1,i)*gm1;
-      pres_r = w0(m,IEN,k,j,i)*gm1;
-    } else {
-      temp_l = w0(m,ITM,k,j-1,i);
-      temp_r = w0(m,ITM,k,j,i);
-      pres_l = w0(m,ITM,k,j-1,i)*w0(m,IDN,k,j-1,i);
-      pres_r = w0(m,ITM,k,j,i)*w0(m,IDN,k,j,i);
-    }
-    Real kappaf = 0.5*(KappaTemp(temp_unit*temp_l,kappaceil)+
-                  KappaTemp(temp_unit*temp_r,kappaceil))/kappa_unit;
-    Real dtempdx2 = (temp_r-temp_l)/size.d_view(m).dx2;
-    Real hflx = kappaf*dtempdx2;
-    // Saturation of thermal conduction
-    if (sat_hflux_) {
-      Real dtempdx1 = 0.0, dtempdx3 = 0.0;
+    par_for("conduct2",DevExeSpace(), 0, nmb1, ks, ke, js, je+1, is, ie,
+    KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+      // Add heat fluxes into fluxes of conserved variables: energy
+      Real temp_l = 0.0, temp_r = 0.0, pres_l = 0.0, pres_r = 0.0;
+      Real temp_ll = 0.0, temp_lr = 0.0, temp_rl = 0.0, temp_rr = 0.0;
       if (use_e) {
-        temp_ll = w0(m,IEN,k,j-1,i-1)/w0(m,IDN,k,j-1,i-1)*gm1;
-        temp_lr = w0(m,IEN,k,j-1,i+1)/w0(m,IDN,k,j-1,i+1)*gm1;
-        temp_rl = w0(m,IEN,k,j,i-1)/w0(m,IDN,k,j,i-1)*gm1;
-        temp_rr = w0(m,IEN,k,j,i+1)/w0(m,IDN,k,j,i+1)*gm1;
+        temp_l = w0(m,IEN,k,j-1,i)/w0(m,IDN,k,j-1,i)*gm1;
+        temp_r = w0(m,IEN,k,j,i)/w0(m,IDN,k,j,i)*gm1;
+        pres_l = w0(m,IEN,k,j-1,i)*gm1;
+        pres_r = w0(m,IEN,k,j,i)*gm1;
       } else {
-        temp_ll = w0(m,ITM,k,j-1,i-1);
-        temp_lr = w0(m,ITM,k,j-1,i+1);
-        temp_rl = w0(m,ITM,k,j,i-1);
-        temp_rr = w0(m,ITM,k,j,i+1);
+        temp_l = w0(m,ITM,k,j-1,i);
+        temp_r = w0(m,ITM,k,j,i);
+        pres_l = w0(m,ITM,k,j-1,i)*w0(m,IDN,k,j-1,i);
+        pres_r = w0(m,ITM,k,j,i)*w0(m,IDN,k,j,i);
       }
-      dtempdx1 = VL4Limiter(temp_rr-temp_r,temp_r-temp_rl,
-                            temp_lr-temp_l,temp_l-temp_ll)/size.d_view(m).dx1;
-      if (three_d) {
+      Real kappaf = 0.5*(KappaTemp(temp_unit*temp_l,kappaceil)+
+                    KappaTemp(temp_unit*temp_r,kappaceil))/kappa_unit;
+      Real x1v = 0.0;
+      if (csys != CoordSystem::cartesian) {
+        x1v = CellCenterX(i-is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
+      }
+      Real dtempdx2 = (temp_r-temp_l)/CenterWidth2(csys, size.d_view(m).dx2, x1v);
+      Real hflx = kappaf*dtempdx2;
+      // Saturation of thermal conduction
+      if (sat_hflux_) {
+        Real dtempdx1 = 0.0, dtempdx3 = 0.0;
         if (use_e) {
-          temp_ll = w0(m,IEN,k-1,j-1,i)/w0(m,IDN,k-1,j-1,i)*gm1;
-          temp_lr = w0(m,IEN,k+1,j-1,i)/w0(m,IDN,k+1,j-1,i)*gm1;
-          temp_rl = w0(m,IEN,k-1,j,i)/w0(m,IDN,k-1,j,i)*gm1;
-          temp_rr = w0(m,IEN,k+1,j,i)/w0(m,IDN,k+1,j,i)*gm1;
+          temp_ll = w0(m,IEN,k,j-1,i-1)/w0(m,IDN,k,j-1,i-1)*gm1;
+          temp_lr = w0(m,IEN,k,j-1,i+1)/w0(m,IDN,k,j-1,i+1)*gm1;
+          temp_rl = w0(m,IEN,k,j,i-1)/w0(m,IDN,k,j,i-1)*gm1;
+          temp_rr = w0(m,IEN,k,j,i+1)/w0(m,IDN,k,j,i+1)*gm1;
         } else {
-          temp_ll = w0(m,ITM,k-1,j-1,i);
-          temp_lr = w0(m,ITM,k+1,j-1,i);
-          temp_rl = w0(m,ITM,k-1,j,i);
-          temp_rr = w0(m,ITM,k+1,j,i);
+          temp_ll = w0(m,ITM,k,j-1,i-1);
+          temp_lr = w0(m,ITM,k,j-1,i+1);
+          temp_rl = w0(m,ITM,k,j,i-1);
+          temp_rr = w0(m,ITM,k,j,i+1);
         }
-        dtempdx3 = VL4Limiter(temp_rr-temp_r,temp_r-temp_rl,
-                              temp_lr-temp_l,temp_l-temp_ll)/size.d_view(m).dx3;
+        dtempdx1 = VL4Limiter(temp_rr-temp_r,temp_r-temp_rl,
+                              temp_lr-temp_l,temp_l-temp_ll)/size.d_view(m).dx1;
+        if (three_d) {
+          if (use_e) {
+            temp_ll = w0(m,IEN,k-1,j-1,i)/w0(m,IDN,k-1,j-1,i)*gm1;
+            temp_lr = w0(m,IEN,k+1,j-1,i)/w0(m,IDN,k+1,j-1,i)*gm1;
+            temp_rl = w0(m,IEN,k-1,j,i)/w0(m,IDN,k-1,j,i)*gm1;
+            temp_rr = w0(m,IEN,k+1,j,i)/w0(m,IDN,k+1,j,i)*gm1;
+          } else {
+            temp_ll = w0(m,ITM,k-1,j-1,i);
+            temp_lr = w0(m,ITM,k+1,j-1,i);
+            temp_rl = w0(m,ITM,k-1,j,i);
+            temp_rr = w0(m,ITM,k+1,j,i);
+          }
+          dtempdx3 = VL4Limiter(temp_rr-temp_r,temp_r-temp_rl,
+                                temp_lr-temp_l,temp_l-temp_ll)/size.d_view(m).dx3;
+        }
+        Real tempgrad = sqrt(SQR(dtempdx1)+SQR(dtempdx2)+SQR(dtempdx3));
+        Real pres_cs = 0.5*(pres_l*sqrt(temp_l)+pres_r*sqrt(temp_r));
+        Real sat_fac = 1.0/(1.0+kappaf*tempgrad/(1.5*pres_cs));
+        hflx *= sat_fac;
       }
-      Real tempgrad = sqrt(SQR(dtempdx1)+SQR(dtempdx2)+SQR(dtempdx3));
-      Real pres_cs = 0.5*(pres_l*sqrt(temp_l)+pres_r*sqrt(temp_r));
-      Real sat_fac = 1.0/(1.0+kappaf*tempgrad/(1.5*pres_cs));
-      hflx *= sat_fac;
-    }
-    flx2(m,IEN,k,j,i) -= hflx;
-  });
-  if (pmy_pack->pmesh->two_d) {return;}
+      flx2(m,IEN,k,j,i) -= hflx;
+    });
+  }  // multi_d
 
   //--------------------------------------------------------------------------------------
   // fluxes in x3-direction
+
+  if (!three_d) {return;}
 
   auto &flx3 = flx.x3f;
 
@@ -375,19 +420,26 @@ void Conduction::TempDependentHeatFlux(const DvceArray5D<Real> &w0, const EOS_Da
       }
       dtempdx1 = VL4Limiter(temp_rr-temp_r,temp_r-temp_rl,
                             temp_lr-temp_l,temp_l-temp_ll)/size.d_view(m).dx1;
-      if (use_e) {
-        temp_ll = w0(m,IEN,k-1,j-1,i)/w0(m,IDN,k-1,j-1,i)*gm1;
-        temp_lr = w0(m,IEN,k-1,j+1,i)/w0(m,IDN,k-1,j+1,i)*gm1;
-        temp_rl = w0(m,IEN,k,j-1,i)/w0(m,IDN,k,j-1,i)*gm1;
-        temp_rr = w0(m,IEN,k,j+1,i)/w0(m,IDN,k,j+1,i)*gm1;
-      } else {
-        temp_ll = w0(m,ITM,k-1,j-1,i);
-        temp_lr = w0(m,ITM,k-1,j+1,i);
-        temp_rl = w0(m,ITM,k,j-1,i);
-        temp_rr = w0(m,ITM,k,j+1,i);
-      }
-      dtempdx2 = VL4Limiter(temp_rr-temp_r,temp_r-temp_rl,
-                            temp_lr-temp_l,temp_l-temp_ll)/size.d_view(m).dx2;
+      if (multi_d) {  // transverse phi gradient only when x2 is active
+        if (use_e) {
+          temp_ll = w0(m,IEN,k-1,j-1,i)/w0(m,IDN,k-1,j-1,i)*gm1;
+          temp_lr = w0(m,IEN,k-1,j+1,i)/w0(m,IDN,k-1,j+1,i)*gm1;
+          temp_rl = w0(m,IEN,k,j-1,i)/w0(m,IDN,k,j-1,i)*gm1;
+          temp_rr = w0(m,IEN,k,j+1,i)/w0(m,IDN,k,j+1,i)*gm1;
+        } else {
+          temp_ll = w0(m,ITM,k-1,j-1,i);
+          temp_lr = w0(m,ITM,k-1,j+1,i);
+          temp_rl = w0(m,ITM,k,j-1,i);
+          temp_rr = w0(m,ITM,k,j+1,i);
+        }
+        Real x1v = 0.0;
+        if (csys != CoordSystem::cartesian) {
+          x1v = CellCenterX(i-is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
+        }
+        dtempdx2 = VL4Limiter(temp_rr-temp_r,temp_r-temp_rl,
+                              temp_lr-temp_l,temp_l-temp_ll)
+                   / CenterWidth2(csys, size.d_view(m).dx2, x1v);
+      }  // multi_d (no x2 transverse gradient in the 2D (r,z) mode)
       Real tempgrad = sqrt(SQR(dtempdx1)+SQR(dtempdx2)+SQR(dtempdx3));
       Real pres_cs = 0.5*(pres_l*sqrt(temp_l)+pres_r*sqrt(temp_r));
       Real sat_fac = 1.0/(1.0+kappaf*tempgrad/(1.5*pres_cs));
@@ -424,6 +476,7 @@ void Conduction::NewTimeStep(const DvceArray5D<Real> &w0, const EOS_Data &eos_da
   Real kappa0 = kappa;
   bool tdepkappa = tdep_kappa;
   Real kappaceil = kappa_ceiling;
+  auto csys = pmy_pack->pcoord->coord_system;
   Real fac;
   if (pmy_pack->pmesh->three_d) {
     fac = 1.0/6.0;
@@ -433,9 +486,15 @@ void Conduction::NewTimeStep(const DvceArray5D<Real> &w0, const EOS_Data &eos_da
     fac = 0.5;
   }
 
-  Real temp_unit = pmy_pack->punit->temperature_cgs();
-  Real kappa_unit = pmy_pack->punit->pressure_cgs()*pmy_pack->punit->velocity_cgs()*
-                    pmy_pack->punit->length_cgs()/pmy_pack->punit->temperature_cgs();
+  // the unit factors are needed (and the <units> block required, see the ctor) only for
+  // the temperature-dependent conductivity; constant kappa runs without <units> (#294:
+  // this used to dereference a null punit and crash).
+  Real temp_unit = 1.0, kappa_unit = 1.0;
+  if (tdepkappa) {
+    temp_unit = pmy_pack->punit->temperature_cgs();
+    kappa_unit = pmy_pack->punit->pressure_cgs()*pmy_pack->punit->velocity_cgs()*
+                 pmy_pack->punit->length_cgs()/pmy_pack->punit->temperature_cgs();
+  }
 
   dtnew = static_cast<Real>(std::numeric_limits<float>::max());
 
@@ -463,7 +522,13 @@ void Conduction::NewTimeStep(const DvceArray5D<Real> &w0, const EOS_Data &eos_da
 
     min_dt = fmin(min_dt, SQR(size.d_view(m).dx1)/kappa_*w0_(m,IDN,k,j,i)/gm1);
     if (multi_d) {
-      min_dt = fmin(min_dt, SQR(size.d_view(m).dx2)/kappa_*w0_(m,IDN,k,j,i)/gm1);
+      // #294: arc width x1v*dx2 in cylindrical (binding near the axis); dx2 in Cartesian
+      Real x1v = 0.0;
+      if (csys != CoordSystem::cartesian) {
+        x1v = CellCenterX(i-is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
+      }
+      Real w2 = CenterWidth2(csys, size.d_view(m).dx2, x1v);
+      min_dt = fmin(min_dt, SQR(w2)/kappa_*w0_(m,IDN,k,j,i)/gm1);
     }
     if (three_d) {
       min_dt = fmin(min_dt, SQR(size.d_view(m).dx3)/kappa_*w0_(m,IDN,k,j,i)/gm1);
