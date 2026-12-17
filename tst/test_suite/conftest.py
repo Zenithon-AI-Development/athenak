@@ -152,6 +152,8 @@ HEAVY_TEST_MODULES = {
     "test_verify_maglif_b1_tabulated_cpu.py": "~80 min: full faithful B1 implosion",
     "test_verify_maglif_b2_ellison_cpu.py": "~5 min: B2 multimode MRT implosion",
     "test_verify_multigroup_rad_hydro_cpu.py": "~4 min: multigroup rad-hydro battery",
+    "test_verify_multigroup_front_mol_cpu.py":
+        "~15 min: multigroup front dt ladder vs the MOL oracle (#256)",
     "test_verify_maglif_b1_rz_wedge_cpu.py": "~30 min: B1 phi-wedge vs (r,z) (#246)",
 }
 
