@@ -332,8 +332,15 @@ int main(int argc, char *argv[]) {
   // Construct Driver and Outputs. Actual outputs (including initial conditions) are made
   // in Driver.Initialize(). Add wall clock timer to Driver if necessary.
 
-  ChangeRunDir(run_dir);
   Driver* pdriver = new Driver(pinput, pmesh, wtlim, &timer);
+  // AMR: adapt the mesh to the IC and re-sample the IC there (#343; opt-in, new runs
+  // only).  Done BEFORE ChangeRunDir so a problem generator that reads files through
+  // paths relative to the launch directory (e.g. a tabulated drive) still finds them.
+  if (!res_flag && pmesh->adaptive && pmesh->pmr->refine_initial) {
+    pdriver->InitBoundaryValuesAndPrimitives(pmesh);
+    pmesh->pmr->InitialRefinement(pdriver, pinput);
+  }
+  ChangeRunDir(run_dir);
   Outputs* pout = new Outputs(pinput, pmesh);
 
 

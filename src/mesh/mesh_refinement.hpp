@@ -53,6 +53,7 @@ class MeshRefinement {
   int ncyc_check_amr;        // # of cycles between checking mesh for ref/derefinement
   int refinement_interval;   // # of cycles between allowing successive ref/derefinement
   bool prolong_prims;        // flag to enable prolongation of primitive vars
+  bool refine_initial;       // adapt the mesh to the IC before the first step (#343)
   RefinementCriteria* pmrc=nullptr;   // object to control various refinement criteria
 
   // following 2x Views are dimensioned [nmb_total]
@@ -101,6 +102,7 @@ class MeshRefinement {
   void AdaptiveMeshRefinement(Driver *pdrive, ParameterInput *pin);
   void UpdateMeshBlockTree(int &nnew, int &ndel);
   void RedistAndRefineMeshBlocks(ParameterInput *pin, int nnew, int ndel);
+  void InitialRefinement(Driver *pdrive, ParameterInput *pin);
 
   void DerefineCCSameRank(DvceArray5D<Real> &a, DvceArray5D<Real> &ca);
   void DerefineFCSameRank(DvceFaceFld4D<Real> &b, DvceFaceFld4D<Real> &cb);
@@ -135,5 +137,6 @@ class MeshRefinement {
  private:
   // data
   Mesh *pmy_mesh;
+  bool initial_pass_ = false;  // true only inside InitialRefinement()
 };
 #endif // MESH_MESH_REFINEMENT_HPP_
