@@ -62,6 +62,13 @@ Resistivity::Resistivity(MeshBlockPack *pp, ParameterInput *pin) :
     rparams.m_i         = pin->GetOrAddReal("mhd","resist_m_i",braginskii::kProtonMass);
     rparams.ln_lambda   = pin->GetOrAddReal("mhd","resist_lnlambda",0.0);
     rparams.anisotropic = pin->GetOrAddBoolean("mhd","resist_anisotropic",false);
+    // #311: Z-dependent Braginskii coefficients for resist_zbar (default false => the
+    // Z=1 0.5129 parallel coefficient and Z=1 perpendicular fit, byte-identical):
+    // alpha0(Z) for eta_par (#277) and the Z perpendicular fit for eta_perp.
+    // Read only when set, so the parameter echo stays unchanged by default.
+    rparams.alpha0_z    = pin->DoesParameterExist("mhd","resist_braginskii_z")
+                          ? pin->GetBoolean("mhd","resist_braginskii_z") : false;
+    rparams.perp_z      = rparams.alpha0_z;
     rparams.rho_floor   = pin->GetOrAddReal("mhd","vacuum_density",-1.0);
     rparams.eta_vac     = pin->GetOrAddReal("mhd","vacuum_resistivity",0.0);
 

@@ -533,6 +533,11 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
                  ? pin->GetReal("mhd","acond_vfs_ion") : apar.vfs;
     apar.incl_e     = pin->GetOrAddBoolean("mhd","acond_incl_e", true);
     apar.incl_i     = pin->GetOrAddBoolean("mhd","acond_incl_i", true);
+    // #311: Z-dependent Braginskii electron conduction coefficients gamma0(Z) and the Z
+    // perpendicular fit, at apar.zbar (default false => the Z=1 values, byte-identical).
+    // Read only when set, so the parameter echo stays unchanged by default.
+    apar.coeff_z = pin->DoesParameterExist("mhd","acond_braginskii_z")
+                   ? pin->GetBoolean("mhd","acond_braginskii_z") : false;
     Real agamma = peos->eos_data.gamma;
     // EOS-aware temperature recovery (#183/[P7c], ADR-0012 gap c).  Default off => the
     // operator recovers the ideal-gamma bookkeeping temperature T=(gamma-1)eint/rho, so

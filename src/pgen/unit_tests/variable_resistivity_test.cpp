@@ -164,6 +164,57 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   test.CheckNear(h_vals(IFLOOR_HI_PAR), eta_par_ref, 1.0e-12, 0.0,
                  "vacuum floor inert above rho_floor (classical eta_par)");
 
+  // (8) #311: Z = 3 with the opt-in Z coefficients (alpha0_z + perp_z, what
+  //     <mhd> resist_braginskii_z sets).  Oracle: Braginskii (1965) Table II rows at Z=3
+  //     typed here (alpha0 = 0.3965 as printed, the #277 value; alpha1' = 5.226,
+  //     delta0 = 0.5814, delta1 = 9.618, alpha0' = 0.3515; the code uses
+  //     alpha0' = (1 - alpha0) delta0 = 0.3509 so that eta_perp -> eta_par as x -> 0,
+  //     a 1e-5 difference at x ~ 2).  perp_z without alpha0_z keeps the Z=1 fit.
+  {
+    resistivity::VarResistivityParams p3 = p;
+    p3.zbar = 3.0;
+    p3.alpha0_z = true;
+    p3.perp_z = true;
+    resistivity::VarResistivityParams p3_nz = p3;   // perp_z alone: no effect
+    p3_nz.alpha0_z = false;
+    resistivity::VarResistivityParams p3_def = p3;  // the default (Z=1 coefficients)
+    p3_def.alpha0_z = false;
+    p3_def.perp_z = false;
+    // 10x the base field: at Z=3 (tau_e 3x shorter) this puts x_e = omega_ce tau_e ~ 2,
+    // where the perpendicular fit's x dependence matters
+    const Real bmag3 = 10.0*bmag0;
+    DvceArray1D<Real> d_z3("resist_z3", 4);
+    auto h_z3 = Kokkos::create_mirror_view(d_z3);
+    par_for("resist_z3_fill", DevExeSpace(), 0, 0, KOKKOS_LAMBDA(const int) {
+      Real a, b;
+      resistivity::SpitzerMagneticDiffusivity(p3, rho0, temp0, bmag3, a, b);
+      d_z3(0) = a;
+      d_z3(1) = b;
+      resistivity::SpitzerMagneticDiffusivity(p3_nz, rho0, temp0, bmag3, a, b);
+      d_z3(2) = b;
+      resistivity::SpitzerMagneticDiffusivity(p3_def, rho0, temp0, bmag3, a, b);
+      d_z3(3) = b;
+    });
+    Kokkos::deep_copy(h_z3, d_z3);
+    Real ni3 = (rho0*p.dens_si)/p.m_i, ne3 = 3.0*ni3;
+    Real tau3 = bt::ElectronCollisionTime(ne3, T_e, 3.0, p.ln_lambda);
+    Real eta0_code = bt::MagneticDiffusivity(bt::kElectronMass
+                     /(ne3*SQR(bt::kElementaryCharge)*tau3))*p.eta_si;
+    Real x3 = bt::ElectronGyroFrequency(bmag3*p.bmag_si)*tau3, xx = x3*x3;
+    const Real a0 = 0.3965, a1p = 5.226, d0 = 0.5814, d1 = 9.618, a0p = 0.3515;
+    Real perp_coef = 1.0 - (a1p*xx + a0p)/(xx*xx + d1*xx + d0);
+    std::cout << "### #311 Z=3: x_e=" << x3 << " eta_perp/eta0=" << h_z3(1)/eta0_code
+              << " (Table II " << perp_coef << ")" << std::endl;
+    test.CheckNear(h_z3(0), a0*eta0_code, 1.0e-4, 0.0,
+                   "Z=3 opt-in eta_par == 0.3965 eta0 (Table II)");
+    test.CheckNear(h_z3(1), perp_coef*eta0_code, 3.0e-4, 0.0,
+                   "Z=3 opt-in eta_perp == Table II perpendicular fit");
+    test.CheckTrue(x3 > 1.0 && x3 < 10.0,
+                   "Z=3 state is moderately magnetized (the fit's x-dependence matters)");
+    test.CheckNear(h_z3(2), h_z3(3), 1.0e-12, 0.0,
+                   "perp_z without alpha0_z keeps the default Z=1 perpendicular fit");
+  }
+
   test.Finish();
   return;
 }
