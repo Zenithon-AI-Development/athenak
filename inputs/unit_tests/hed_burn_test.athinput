@@ -71,6 +71,10 @@ d_fraction  = 0.5      # deuterium atom fraction (wrapper sets it per leg)
 ideal_t_kev = 0.26     # T_i[keV] = ideal_t_kev*(gamma-1)*e_ion/rho (wrapper sets it)
 f_ele       = 0.0
 fuel_scalar = -1
+depletion   = false    # #285 legs: true (D/T/3He in scalars species_scalar..+2)
+secondary   = false    # #285: D(3He,p)4He on (needs depletion)
+species_scalar = 0     # #285: first of the three species scalars
+he3_fraction = 0.0     # #285: initial 3He atom fraction (depletion only)
 
 <problem>
 user_hist = true       # burn history columns (HEDSources::AppendBurnHistory)

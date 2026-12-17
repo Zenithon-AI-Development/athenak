@@ -17,7 +17,9 @@ history columns (yield_n, ndot, edep_tn, bw_Ti, bw_p, bw_rho):
 Equimolar DT also carries the D-D reactions (x_d^2/2 weight); T-T is neglected.
 
 Oracle: Layer 1 -- analytic.  Published reactivity tables plus an independent 0-D
-ODE integration of de/dt = n^2 <sigma v>(T_i) Q_charged.
+ODE integration of de/dt = n^2 <sigma v>(T_i) Q_charged; #285: the same 0-D ODE with
+the D, T, 3He densities as unknowns (depletion, D(3He,p)4He), integrated by scipy-free
+RK4 at a much finer step than the code's.
 """
 
 import math
@@ -271,3 +273,150 @@ def test_profile_weighting():
     assert testutils.run_unit_test("hed_burn_test", args=PROFILE_ARGS + [
         f"burn/ideal_t_kev={kfac!r}"]), "profile leg failed"
     _profile_check(_read_hst(), 16, 0.002)
+
+
+# ---- #285: fuel depletion and the D(3He,p)4He secondary reaction ---------------------
+# Bosch & Hale (1992) Table VII, 3He(d,p)4He (coefficients as listed in UWFDM-1268,
+# reactivities in its Table 6); fit valid 0.5-190 keV
+BH["dhe"] = (68.7508, 1124572.0, 5.51036e-10, 6.41918e-3, -2.02896e-3, -1.91080e-5,
+             1.35776e-4, 0.0, 0.0)
+# UWFDM-1268 Table 6 (Bosch-Hale) and Table 1 (NRL formulary, Duane fit) D-3He values
+DHE_BH = {1.0: 3.05e-26, 2.0: 1.40e-23, 5.0: 6.36e-21, 10.0: 2.12e-19, 20.0: 3.48e-18,
+          50.0: 5.55e-17, 100.0: 1.72e-16}
+DHE_NRL = {2.0: 1.40e-23, 5.0: 6.70e-21, 10.0: 2.30e-19, 20.0: 3.80e-18, 50.0: 5.40e-17,
+           100.0: 1.60e-16}
+# D + 3He -> 4He (3.6 MeV) + p (14.7 MeV), all charged (NRL formulary)
+Q_DHE = 3.6 + 14.7
+M_D, M_T, M_HE3 = 2.01410, 3.01605, 3.01603
+
+
+def sigv_clamped(r, t):
+    # fit ranges (Bosch-Hale Table VII): 0.2-100 keV, D-3He 0.5-190 keV; held above
+    tmin, tmax = (0.5, 190.0) if r == "dhe" else (0.2, 100.0)
+    if t < tmin:
+        return 0.0
+    return sigv(r, min(t, tmax))
+
+
+def deplete_oracle(xd, xh, rho, p0, tlim, times, secondary, ffuel=1.0):
+    """0-D burn WITH depletion: d(n_D, n_T, n_3He)/dt from the four reactions, the
+    charged energy heating the gas.  Returns the history columns at `times` and the
+    final burn-up fraction of the initial D."""
+    m = (xd * M_D + (1.0 - xd - xh) * M_T + xh * M_HE3) * AMU
+    kfac = P_U * m / (RHO_U * KEV)
+    n = ffuel * rho * RHO_U / m
+    vol = math.pi * X1MAX**2 * LZ * LEN**3
+
+    def rates(y):
+        ti = kfac * (GAMMA - 1.0) * y[0] / rho
+        nd, nt, nh = max(y[1], 0.0), max(y[2], 0.0), max(y[3], 0.0)
+        r = np.array([nd * nt * sigv_clamped("dt", ti),
+                      0.5 * nd * nd * sigv_clamped("ddn", ti),
+                      0.5 * nd * nd * sigv_clamped("ddp", ti),
+                      nd * nh * sigv_clamped("dhe", ti) if secondary else 0.0])
+        return ti, r
+
+    def f(y):
+        # y = [eint, n_D, n_T, n_3He, Y, W_ti, W_p, W_rho, edep]
+        ti, r = rates(y)
+        q = (r[0] * Q_DT + r[1] * Q_DDN + r[2] * Q_DDP + r[3] * Q_DHE) * MEV
+        q = q * T_U / P_U
+        dn = (r[0] + r[1]) * vol * T_U
+        return np.array([q,
+                         -(r[0] + 2 * r[1] + 2 * r[2] + r[3]) * T_U,
+                         (r[2] - r[0]) * T_U,
+                         (r[1] - r[3]) * T_U,
+                         dn, dn * ti, dn * (GAMMA - 1) * y[0], dn * rho,
+                         q * math.pi * X1MAX**2 * LZ])
+
+    y = np.array([p0 / (GAMMA - 1.0), xd * n, (1 - xd - xh) * n, xh * n,
+                  0, 0, 0, 0, 0], dtype=float)
+    out, t, h = [], 0.0, tlim / 40000.0
+    for tt in times:
+        while t < tt - 1e-15:
+            hh = min(h, tt - t)
+            k1 = f(y)
+            k2 = f(y + 0.5 * hh * k1)
+            k3 = f(y + 0.5 * hh * k2)
+            k4 = f(y + hh * k3)
+            y = y + hh / 6.0 * (k1 + 2 * k2 + 2 * k3 + k4)
+            t += hh
+        ti, r = rates(y)
+        w = y[4] if y[4] > 0 else 1.0
+        out.append((y[4], (r[0] + r[1]) * vol, y[8], y[5] / w, y[6] / w, y[7] / w))
+    return np.array(out), kfac, 1.0 - y[1] / (xd * n)
+
+
+def _deplete_leg(xd, xh, rho, t_kev, tlim, secondary, extra=None, ffuel=1.0):
+    m = (xd * M_D + (1.0 - xd - xh) * M_T + xh * M_HE3) * AMU
+    kfac = P_U * m / (RHO_U * KEV)
+    p0 = t_kev * rho / kfac
+    args = [f"burn/fuel={'dd' if xd == 1.0 else 'dt'}", f"burn/ideal_t_kev={kfac!r}",
+            "burn/f_ele=0.0", f"burn/d_fraction={xd!r}", f"burn/he3_fraction={xh!r}",
+            "burn/depletion=true", f"burn/secondary={'true' if secondary else 'false'}",
+            "burn/species_scalar=0", "mhd/nscalars=3" if ffuel == 1.0 else
+            "mhd/nscalars=4", f"problem/fuel_frac={ffuel}",
+            f"problem/rho0={rho}", f"problem/p0={p0!r}",
+            f"time/tlim={tlim}", f"output1/dt={tlim / 10.0}"] + (extra or [])
+    if os.path.exists(_hst_path()):
+        os.remove(_hst_path())
+    assert testutils.run_unit_test("hed_burn_test", args=args), (
+        "hed_burn_test depletion leg failed (see test log)"
+    )
+    h = _read_hst()
+    ref, _, burnup = deplete_oracle(xd, xh, rho, p0, tlim, h["time"], secondary,
+                                    ffuel)
+    devs = {c: float(np.max(np.abs(h[c][1:] / ref[1:, k] - 1.0)))
+            for k, c in enumerate(COLS)}
+    return devs, burnup
+
+
+def test_dt_depletion():
+    """#285: DT at 10 g/cc from 8 keV ignites (T_i passes 100 keV about a third of the
+    way in and ends near 300 keV) and burns ~30% of its fuel: the yield, energy and
+    burn-weighted means follow the 0-D ODE WITH depletion."""
+    fine, burnup = _deplete_leg(0.5, 0.0, 10.0, 8.0, 0.4, False,
+                                extra=["time/cfl_number=0.025"])
+    print(f"### #285 DT depletion: burn-up {burnup:.3f}, devs {fine}")
+    assert 0.2 < burnup < 0.8, f"burn-up {burnup:.3f} not significant"
+    # T_i is frozen over each step (Lie split) while the fuel ignites, so the
+    # first-order splitting error is ~0.8% at cfl 0.025; the convergence check below
+    # shows that the residual is that error and not a bias
+    for c, d in fine.items():
+        assert d < 1.5e-2, f"dt_depletion {c}: max rel dev {d:.3e} from the 0-D ODE"
+    # the residual is the first-order operator-split error: it doubles with the step
+    coarse, _ = _deplete_leg(0.5, 0.0, 10.0, 8.0, 0.4, False,
+                             extra=["time/cfl_number=0.05"])
+    for c in ("yield_n", "edep_tn", "bw_Ti"):
+        ratio = coarse[c] / fine[c]
+        assert 1.5 < ratio < 2.6, f"dt_depletion {c}: error ratio {ratio:.3f}"
+
+
+def test_dt_secondary_tracer():
+    """#285: DT with secondary=true (the 3He made by D(d,n) burns with D) and a fuel
+    tracer of mass fraction 0.5 in scalar 3 (species seeded from f): 0-D ODE."""
+    devs, burnup = _deplete_leg(0.5, 0.0, 10.0, 8.0, 0.4, True, ffuel=0.5,
+                                extra=["burn/fuel_scalar=3",
+                                       "time/cfl_number=0.025"])
+    print(f"### #285 DT secondary + tracer: burn-up {burnup:.3f}, devs {devs}")
+    assert burnup > 0.02, f"burn-up {burnup:.4f} too small to test"
+    for c, d in devs.items():
+        assert d < 1.5e-2, f"dt_secondary {c}: max rel dev {d:.3e} from the 0-D ODE"
+
+
+def test_dhe3_secondary():
+    """#285: equimolar D-3He at 50 keV with secondary=true: D(3He,p)4He dominates the
+    heating (18.3 MeV, no neutron); the yield is D(d,n)3He only."""
+    devs, burnup = _deplete_leg(0.5, 0.5, 10.0, 50.0, 0.5, True)
+    print(f"### #285 D-3He: D burn-up {burnup:.3f}, devs {devs}")
+    assert burnup > 0.02, f"D-3He burn-up {burnup:.4f} too small to test"
+    for c, d in devs.items():
+        assert d < 1.0e-2, f"dhe3 {c}: max rel dev {d:.3e} from the 0-D ODE"
+
+
+def test_oracle_dhe3_table():
+    """The wrapper's D-3He transcription matches Bosch-Hale's table and the NRL value."""
+    for t, v in DHE_BH.items():
+        assert abs(sigv("dhe", t) / v - 1.0) < 5e-3, f"oracle sigv dhe at {t} keV"
+    for t, v in DHE_NRL.items():
+        assert abs(sigv("dhe", t) / v - 1.0) < 0.15, f"dhe vs NRL at {t} keV"

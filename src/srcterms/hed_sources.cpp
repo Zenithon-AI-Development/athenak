@@ -181,9 +181,32 @@ HEDSources::HEDSources(MeshBlockPack *pp, mhd::MHD *pmhd, ParameterInput *pin) :
       HedFatal(__LINE__, "<burn> d_fraction (deuterium atom fraction) must lie in "
                          "(0, 1]");
     }
-    // mean fuel ion mass [g]: D 2.01410 u, T 3.01605 u
+    // #285 opt-in fuel depletion and secondary reactions (read only when present, so a
+    // deck without them is unchanged)
+    burn.deplete = pin->DoesParameterExist("burn", "depletion")
+                   ? pin->GetBoolean("burn", "depletion") : false;
+    burn.secondary = pin->DoesParameterExist("burn", "secondary")
+                     ? pin->GetBoolean("burn", "secondary") : false;
+    if (burn.deplete) {
+      burn.species_scalar = pin->GetInteger("burn", "species_scalar");
+      burn.x_he3 = pin->DoesParameterExist("burn", "he3_fraction")
+                   ? pin->GetReal("burn", "he3_fraction") : 0.0;
+      if (!(burn.x_he3 >= 0.0 && burn.x_d + burn.x_he3 <= 1.0)) {
+        HedFatal(__LINE__, "<burn> he3_fraction must be >= 0 with d_fraction + "
+                           "he3_fraction <= 1 (the rest is T)");
+      }
+    } else if (burn.secondary || (pin->DoesParameterExist("burn", "he3_fraction") &&
+                                  pin->GetReal("burn", "he3_fraction") != 0.0)) {
+      HedFatal(__LINE__, "<burn> secondary / he3_fraction need depletion = true (the "
+                         "3He density is one of the depleted species)");
+    }
+    // mean fuel ion mass [g]: D 2.01410 u, T 3.01605 u (3He 3.01603 u, #285)
     const Real amu = 1.66053907e-24;
-    const Real m_fuel = (burn.x_d*2.01410 + (1.0 - burn.x_d)*3.01605)*amu;
+    Real m_fuel = (burn.x_d*2.01410 + (1.0 - burn.x_d)*3.01605)*amu;
+    if (burn.x_he3 > 0.0) {
+      m_fuel = (burn.x_d*2.01410 + (1.0 - burn.x_d - burn.x_he3)*3.01605
+                + burn.x_he3*3.01603)*amu;
+    }
     if (tab) {
       // the table's density axis is mass density only through <mhd> eos_mass_per_ion
       // [g]; the burn needs the same ion mass to turn rho back into n
@@ -207,6 +230,18 @@ HEDSources::HEDSources(MeshBlockPack *pp, mhd::MHD *pmhd, ParameterInput *pin) :
         (burn.fuel_scalar == 0 && has_ele)) {
       HedFatal(__LINE__, "<burn> fuel_scalar must be -1 (all cells are fuel) or a free "
                          "passive scalar index (scalar 0 is e_ele on the 3T track)");
+    }
+    if (burn.deplete) {
+      const int k0 = burn.species_scalar;
+      bool bad = (k0 < 0 || k0 + 2 >= pmhd->nscalars);
+      for (int k = k0; k <= k0 + 2; ++k) {
+        bad = bad || (k == 0 && has_ele) || (k == burn.fuel_scalar);
+      }
+      if (bad) {
+        HedFatal(__LINE__, "<burn> depletion needs three free passive scalars "
+                           "species_scalar, +1, +2 (D, T, 3He): not e_ele or the fuel "
+                           "tracer, and below nscalars");
+      }
     }
     burn.f_ele = pin->GetOrAddReal("burn", "f_ele", has_ele ? 1.0 : 0.0);
     if (burn.f_ele < 0.0 || burn.f_ele > 1.0) {
@@ -251,10 +286,13 @@ HEDSources::HEDSources(MeshBlockPack *pp, mhd::MHD *pmhd, ParameterInput *pin) :
     }
     alpha_on = true;
     alpha.scalar = pin->GetInteger("alpha", "alpha_scalar");
+    const bool hits_species = burn.deplete && alpha.scalar >= burn.species_scalar &&
+                              alpha.scalar <= burn.species_scalar + 2;
     if (alpha.scalar < 0 || alpha.scalar >= pmhd->nscalars ||
-        (alpha.scalar == 0 && has_ele) || alpha.scalar == burn.fuel_scalar) {
-      HedFatal(__LINE__, "<alpha> alpha_scalar must be a free passive scalar (not e_ele "
-                         "or the fuel tracer)");
+        (alpha.scalar == 0 && has_ele) || alpha.scalar == burn.fuel_scalar ||
+        hits_species) {
+      HedFatal(__LINE__, "<alpha> alpha_scalar must be a free passive scalar (not e_ele, "
+                         "the fuel tracer or the burn species)");
     }
     alpha.f_ele = pin->GetOrAddReal("alpha", "f_ele", has_ele ? 1.0 : 0.0);
     if (alpha.f_ele < 0.0 || alpha.f_ele > 1.0) {
@@ -346,7 +384,13 @@ void HEDSources::Apply(Real t, Real dt, const parabolic::ParabolicIntegrator &in
   // step: a first-order (Lie) error, the same order as the splitting itself.  The alpha
   // coefficients are evaluated from the same pre-burn state.
   if (alpha_on) { AlphaCoefficients(); }
-  if (burn_on) { ApplyBurn(dt); }
+  if (burn_on) {
+    if (burn.deplete && !species_seeded_) {
+      InitBurnSpecies();
+      species_seeded_ = true;
+    }
+    ApplyBurn(dt);
+  }
   if (alpha_on) { ApplyAlpha(dt, integ); }
   if (preheat_on) { ApplyPreheat(t, dt); }
 }
@@ -414,6 +458,26 @@ void HEDSources::ApplyPreheat(Real t, Real dt) {
   edep_preheat += edep;
 }
 
+namespace {
+//! #285: volumetric rates [1/cc/s] of D-T, D(d,n)3He, D(d,p)T, D(3He,p)4He at the
+//! species densities n = (n_D, n_T, n_3He) [1/cc]
+KOKKOS_INLINE_FUNCTION
+void BurnRates(const Real *n, Real sv_dt, Real sv_ddn, Real sv_ddp, Real sv_dhe,
+               Real *r) {
+  r[0] = n[0]*n[1]*sv_dt;
+  r[1] = 0.5*n[0]*n[0]*sv_ddn;
+  r[2] = 0.5*n[0]*n[0]*sv_ddp;
+  r[3] = n[0]*n[2]*sv_dhe;
+}
+//! #285: d(n_D, n_T, n_3He)/dt for the reaction rates r
+KOKKOS_INLINE_FUNCTION
+void BurnChange(const Real *r, Real *dn) {
+  dn[0] = -(r[0] + 2.0*r[1] + 2.0*r[2] + r[3]);
+  dn[1] = -r[0] + r[2];
+  dn[2] = r[1] - r[3];
+}
+}  // namespace
+
 //----------------------------------------------------------------------------------------
 //! \fn HEDSources::ApplyBurn
 //! \brief Thermonuclear burn over one step dt (Lie split, T_i frozen over the step):
@@ -445,6 +509,9 @@ void HEDSources::ApplyBurn(Real dt) {
   const Real q_dt  = 3.52*mev;                     // DT alpha
   const Real q_ddn = 0.82*mev;                     // D(d,n)3He: 3He
   const Real q_ddp = 4.03*mev;                     // D(d,p)T: T + p
+  const Real q_dhe = 18.3*mev;                     // D(3He,p)4He: 4He 3.6 + p 14.7
+  const Real amu = 1.66053907e-24;
+  const int isp = burn.deplete ? (nmhd + burn.species_scalar) : -1;
   const Real len3 = p.len_cgs*p.len_cgs*p.len_cgs;
   const Real dt_s = dt*p.time_s;
   const Real e_fac = p.time_s/p.prs_cgs;           // (erg/cc/s) -> code energy/time
@@ -495,21 +562,68 @@ void HEDSources::ApplyBurn(Real dt) {
     // D-T (x_d(1-x_d) n^2) and both D-D branches (x_d^2 n^2 / 2); T-T is neglected
     Real nd = p.x_d*n, nt = (1.0 - p.x_d)*n;
     Real r_dt = 0.0;
-    if (nt > 0.0) {
-      r_dt = nd*nt*bosch_hale::ClampedReactivity(bosch_hale::Reaction::dt_n, ti_kev,
-                                                 p.t_min_kev);
+    Real r_ddn = 0.0, r_ddp = 0.0;
+    // number of each reaction per cc over the step (depletion: the limited midpoint
+    // counts; otherwise rate*dt at the frozen densities)
+    Real c_dt = 0.0, c_ddn = 0.0, c_ddp = 0.0, c_dhe = 0.0;
+    if (isp < 0) {
+      if (nt > 0.0) {
+        r_dt = nd*nt*bosch_hale::ClampedReactivity(bosch_hale::Reaction::dt_n, ti_kev,
+                                                   p.t_min_kev);
+      }
+      r_ddn = 0.5*nd*nd*bosch_hale::ClampedReactivity(bosch_hale::Reaction::dd_n,
+                                                      ti_kev, p.t_min_kev);
+      r_ddp = 0.5*nd*nd*bosch_hale::ClampedReactivity(bosch_hale::Reaction::dd_p,
+                                                      ti_kev, p.t_min_kev);
+    } else {
+      // #285: the densities are the evolved species (n_s = u_s rho_cgs / m_u)
+      const Real sv_dt = bosch_hale::ClampedReactivity(bosch_hale::Reaction::dt_n,
+                                                       ti_kev, p.t_min_kev);
+      const Real sv_ddn = bosch_hale::ClampedReactivity(bosch_hale::Reaction::dd_n,
+                                                        ti_kev, p.t_min_kev);
+      const Real sv_ddp = bosch_hale::ClampedReactivity(bosch_hale::Reaction::dd_p,
+                                                        ti_kev, p.t_min_kev);
+      const Real sv_dhe = p.secondary
+          ? bosch_hale::ClampedReactivityRange(bosch_hale::Reaction::dhe3_p, ti_kev,
+                fmax(p.t_min_kev, bosch_hale::kTminDHe3KeV), bosch_hale::kTmaxDHe3KeV)
+          : 0.0;
+      const Real ncv = p.rho_cgs/amu;
+      Real n0[3];
+      for (int s = 0; s < 3; ++s) { n0[s] = fmax(u0(m,isp+s,k,j,i), 0.0)*ncv; }
+      // reaction rates [dt, ddn, ddp, dhe] and species changes [D, T, 3He]
+      Real r0[4], d0[3];
+      BurnRates(n0, sv_dt, sv_ddn, sv_ddp, sv_dhe, r0);
+      r_dt = r0[0]; r_ddn = r0[1]; r_ddp = r0[2];   // start-of-step rates (ndot)
+      BurnChange(r0, d0);
+      Real nh[3], rh[4], dh[3];
+      for (int s = 0; s < 3; ++s) { nh[s] = fmax(n0[s] + 0.5*dt_s*d0[s], 0.0); }
+      BurnRates(nh, sv_dt, sv_ddn, sv_ddp, sv_dhe, rh);
+      BurnChange(rh, dh);
+      // positivity: scale every reaction so that no species goes below zero
+      Real lim = 1.0;
+      for (int s = 0; s < 3; ++s) {
+        if (dh[s]*dt_s < -n0[s]) { lim = fmin(lim, n0[s]/(-dh[s]*dt_s)); }
+      }
+      c_dt = lim*rh[0]*dt_s; c_ddn = lim*rh[1]*dt_s;
+      c_ddp = lim*rh[2]*dt_s; c_dhe = lim*rh[3]*dt_s;
+      const Real ucv = amu/p.rho_cgs;   // 1/cc -> code species density
+      u0(m,isp+0,k,j,i) -= (c_dt + 2.0*c_ddn + 2.0*c_ddp + c_dhe)*ucv;
+      u0(m,isp+1,k,j,i) += (c_ddp - c_dt)*ucv;
+      u0(m,isp+2,k,j,i) += (c_ddn - c_dhe)*ucv;
+      if (!(c_dt + c_ddn + c_ddp + c_dhe > 0.0)) { return; }
     }
-    Real r_ddn = 0.5*nd*nd*bosch_hale::ClampedReactivity(bosch_hale::Reaction::dd_n,
-                                                         ti_kev, p.t_min_kev);
-    Real r_ddp = 0.5*nd*nd*bosch_hale::ClampedReactivity(bosch_hale::Reaction::dd_p,
-                                                         ti_kev, p.t_min_kev);
     Real rate_n = r_dt + r_ddn;                       // neutrons / cc / s
     Real pow_c = r_dt*q_dt + r_ddn*q_ddn + r_ddp*q_ddp;
-    if (!(rate_n > 0.0)) { return; }
+    if (isp < 0 && !(rate_n > 0.0)) { return; }
     Real de = pow_c*e_fac*dt;                       // code energy density
     // alpha-on (#240): the DT alpha energy enters the alpha energy density (transported
     // and deposited by ApplyAlpha); the other charged products deposit locally
     Real de_a = (ia >= 0) ? r_dt*q_dt*e_fac*dt : 0.0;
+    if (isp >= 0) {
+      // #285: deposit what the limited update actually burned
+      de = (c_dt*q_dt + c_ddn*q_ddn + c_ddp*q_ddp + c_dhe*q_dhe)/p.prs_cgs;
+      de_a = (ia >= 0) ? c_dt*q_dt/p.prs_cgs : 0.0;
+    }
     Real de_loc = de - de_a;
     u0(m,IEN,k,j,i) += de_loc;
     if (p.f_ele > 0.0) { u0(m,nmhd,k,j,i) += p.f_ele*de_loc; }
@@ -523,6 +637,7 @@ void HEDSources::ApplyBurn(Real dt) {
                           size.d_view(m).dx3, rm, rp);
     Real ndot = rate_n*vol*len3;                    // neutrons per second in this cell
     Real dn = ndot*dt_s;
+    if (isp >= 0) { dn = (c_dt + c_ddn)*vol*len3; }  // #285: the neutrons made
     ly  += dn;
     le  += de*vol;
     lti += dn*ti_kev;
@@ -537,6 +652,53 @@ void HEDSources::ApplyBurn(Real dt) {
   burn_tally.w_p     += s_p;
   burn_tally.w_rho   += s_rho;
   burn_tally.ndot     = s_ndot;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn HEDSources::InitBurnSpecies
+//! \brief #285: seed the D/T/3He species scalars of every cell whose three species
+//!  scalars are all zero (a fresh run: the pgen leaves them 0) from the fuel fraction f
+//!  (fuel tracer, or 1), d_fraction and he3_fraction: u_s = rho f x_s m_u/m_ion.  Cells
+//!  that already carry species (a restart, or advected fuel) are left alone.  The
+//!  primitive copies in w0 (s/rho) are seeded too: the step's first flux evaluation
+//!  reads w0, so without them the species would get no flux in stage 1.  Ghost cells
+//!  are seeded with the same rule.  Seeding runs once per run (first ApplyBurn): fuel
+//!  that arrives later in cells with zero species (a user inflow, an injected source)
+//!  does not burn.
+
+void HEDSources::InitBurnSpecies() {
+  const BurnParams p = burn;
+  auto *pmhd = pmy_pack->pmhd;
+  auto u0 = pmhd->u0;
+  auto w0 = pmhd->w0;
+  const int nmhd = pmhd->nmhd;
+  const int isp = nmhd + p.species_scalar;
+  const int nmb1 = pmy_pack->nmb_thispack - 1;
+  auto &indcs = pmy_pack->pmesh->mb_indcs;
+  const int n1 = indcs.nx1 + 2*indcs.ng;
+  const int n2 = (indcs.nx2 > 1) ? indcs.nx2 + 2*indcs.ng : 1;
+  const int n3 = (indcs.nx3 > 1) ? indcs.nx3 + 2*indcs.ng : 1;
+  const Real amu = 1.66053907e-24;
+  const Real per_ion = amu/p.mass_per_ion;
+  const Real x_t = fmax(1.0 - p.x_d - p.x_he3, 0.0);
+  par_for("burn_species_seed", DevExeSpace(), 0, nmb1, 0, n3-1, 0, n2-1, 0, n1-1,
+  KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+    Real rho = u0(m,IDN,k,j,i);
+    if (!(rho > 0.0)) { return; }
+    if (u0(m,isp,k,j,i) != 0.0 || u0(m,isp+1,k,j,i) != 0.0 ||
+        u0(m,isp+2,k,j,i) != 0.0) { return; }
+    Real f = 1.0;
+    if (p.fuel_scalar >= 0) {
+      f = fmin(fmax(u0(m,nmhd+p.fuel_scalar,k,j,i)/rho, 0.0), 1.0);
+    }
+    Real xf = f*per_ion;          // fuel ions per amu
+    u0(m,isp+0,k,j,i) = rho*p.x_d*xf;
+    u0(m,isp+1,k,j,i) = rho*x_t*xf;
+    u0(m,isp+2,k,j,i) = rho*p.x_he3*xf;
+    w0(m,isp+0,k,j,i) = p.x_d*xf;
+    w0(m,isp+1,k,j,i) = x_t*xf;
+    w0(m,isp+2,k,j,i) = p.x_he3*xf;
+  });
 }
 
 //----------------------------------------------------------------------------------------

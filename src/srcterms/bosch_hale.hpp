@@ -27,11 +27,17 @@ namespace bosch_hale {
 //! Reaction channels.
 enum class Reaction {dt_n,     //!< T(d,n)4He
                      dd_n,     //!< D(d,n)3He
-                     dd_p};    //!< D(d,p)T
+                     dd_p,     //!< D(d,p)T
+                     dhe3_p};  //!< 3He(d,p)4He (#285; fit valid 0.5-190 keV)
 
 //! Validity range of the fits [keV] (Bosch & Hale Table VII).
 constexpr Real kTminKeV = 0.2;
 constexpr Real kTmaxKeV = 100.0;
+//! Validity range of the 3He(d,p)4He fit (Table VII): 0.5-190 keV (#285).  The burn
+//! package holds it at 190 keV (ClampedReactivityRange), not at the 100 keV of the
+//! other channels.
+constexpr Real kTminDHe3KeV = 0.5;
+constexpr Real kTmaxDHe3KeV = 190.0;
 
 //----------------------------------------------------------------------------------------
 //! \fn Reactivity
@@ -49,6 +55,11 @@ Real Reactivity(Reaction r, Real t_kev) {
       bg = 31.3970; mrc2 = 937814.0;
       c1 = 5.43360e-12; c2 = 5.85778e-3; c3 = 7.68222e-3; c4 = 0.0;
       c5 = -2.96400e-6; c6 = 0.0; c7 = 0.0;
+      break;
+    case Reaction::dhe3_p:
+      bg = 68.7508; mrc2 = 1124572.0;
+      c1 = 5.51036e-10; c2 = 6.41918e-3; c3 = -2.02896e-3; c4 = -1.91080e-5;
+      c5 = 1.35776e-4; c6 = 0.0; c7 = 0.0;
       break;
     case Reaction::dd_p:
     default:
@@ -73,6 +84,15 @@ KOKKOS_INLINE_FUNCTION
 Real ClampedReactivity(Reaction r, Real t_kev, Real t_min_kev) {
   if (!(t_kev >= t_min_kev)) { return 0.0; }
   return Reactivity(r, fmin(t_kev, kTmaxKeV));
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn ClampedReactivityRange
+//! \brief <sigma v> with an explicit range: 0 below t_min_kev, held at t_max_kev above.
+KOKKOS_INLINE_FUNCTION
+Real ClampedReactivityRange(Reaction r, Real t_kev, Real t_min_kev, Real t_max_kev) {
+  if (!(t_kev >= t_min_kev)) { return 0.0; }
+  return Reactivity(r, fmin(t_kev, t_max_kev));
 }
 
 }  // namespace bosch_hale
