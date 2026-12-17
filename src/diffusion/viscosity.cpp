@@ -17,6 +17,7 @@
 #include "athena.hpp"
 #include "parameter_input.hpp"
 #include "mesh/mesh.hpp"
+#include "coordinates/coordinates.hpp"
 #include "eos/eos.hpp"
 #include "viscosity.hpp"
 
@@ -29,6 +30,15 @@
 Viscosity::Viscosity(std::string block, MeshBlockPack *pp,
                      ParameterInput *pin) :
   pmy_pack(pp) {
+  // #294: the explicit viscosity stencil is Cartesian-only (no r*dphi arc widths, no
+  // curvilinear stress terms), so it would be silently
+  // wrong in cylindrical coordinates. Refuse it there until it is made curvilinear.
+  if (pp->pcoord->coord_system == CoordSystem::cylindrical) {
+    std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
+              << "The explicit viscosity module is Cartesian-only and is not supported "
+              << "with <coord> system = cylindrical (#294)." << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
   // Read coefficient of isotropic kinematic shear viscosity (must be present)
   nu_iso = pin->GetReal(block,"viscosity");
 

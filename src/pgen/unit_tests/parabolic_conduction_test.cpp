@@ -58,6 +58,7 @@
 #include "diffusion/conduction_operator.hpp"
 #include "driver/parabolic_integrator.hpp"
 #include "coordinates/coordinates.hpp"
+#include "units/units.hpp"
 #include "pgen/pgen.hpp"
 #include "pgen/unit_tests/unit_test.hpp"
 
@@ -185,6 +186,103 @@ void CylindricalBattery(unit_test::UnitTest &test, MeshBlockPack *pmbp, Mesh *pm
                    "annulus deck makes the inner arc width the binding dt width");
     test.CheckNear(dt_exp, dt_expect, 1.0e-12, 0.0,
                    "cyl explicit dt uses the arc width r*dphi near the inner radius");
+
+    // ===== (J) #294: the UNSPLIT explicit Conduction (the default path,
+    // conduction_operator_split = false) on the same exact azimuthal eigenmode.  Its
+    // face heat flux F2 = -kappa dT/(r dphi) enters the update through the finite-volume
+    // phi divergence (1/(r dphi)) (F2_{j+1} - F2_j); with T = (gamma-1) e/rho and rho = 1
+    // the energy tendency -div F must equal the same closed form as (H).  Before #294 the
+    // flux divided by dphi (not r dphi), so the tendency was r times too large.  The
+    // explicit Conduction dt must also use the arc width.  Ghost cells in phi carry the
+    // periodic mode value cos(n phi_j) (the formula is periodic for any j).
+    {
+      auto &w0 = phydro->w0;
+      auto h_w = Kokkos::create_mirror_view(w0);
+      for (int m = 0; m < nmb; ++m) {
+        for (int k = 0; k < n3; ++k) {
+          for (int j = 0; j < n2; ++j) {
+            for (int i = 0; i < n1; ++i) {
+              h_w(m, IDN, k, j, i) = rho0;
+              h_w(m, IVX, k, j, i) = 0.0;
+              h_w(m, IVY, k, j, i) = 0.0;
+              h_w(m, IVZ, k, j, i) = 0.0;
+              // use_e: w0(IEN) is the internal energy density (= E at rest)
+              h_w(m, IEN, k, j, i) = E0 + amp*std::cos(n_mode*pc(m, j));
+            }
+          }
+        }
+      }
+      Kokkos::deep_copy(w0, h_w);
+      auto &uflx = phydro->uflx;
+      Kokkos::deep_copy(uflx.x1f, 0.0);
+      Kokkos::deep_copy(uflx.x2f, 0.0);
+      Kokkos::deep_copy(uflx.x3f, 0.0);
+      phydro->pcond->AddHeatFlux(w0, phydro->peos->eos_data, uflx);
+      auto h_f1 = Kokkos::create_mirror_view(uflx.x1f);
+      auto h_f2 = Kokkos::create_mirror_view(uflx.x2f);
+      Kokkos::deep_copy(h_f1, uflx.x1f);
+      Kokkos::deep_copy(h_f2, uflx.x2f);
+      Real errj = 0.0, scalej = 0.0, f1max = 0.0;
+      for (int m = 0; m < nmb; ++m) {
+        for (int j = js; j <= je; ++j) {
+          for (int i = is; i <= ie; ++i) {
+            Real w = rc(m, i)*dphi;
+            Real tend = -(h_f2(m, IEN, 0, j+1, i) - h_f2(m, IEN, 0, j, i))/w;
+            Real expected = -(2.0*D/(w*w))*(1.0 - std::cos(n_mode*dphi))
+                            *amp*mode(m, i, j);
+            errj = std::fmax(errj, std::fabs(tend - expected));
+            scalej = std::fmax(scalej, std::fabs(expected));
+            f1max = std::fmax(f1max, std::fabs(h_f1(m, IEN, 0, j, i)));
+          }
+        }
+      }
+      std::cout << "### cyl unsplit conduction: max |tend - exact| / max|exact| = "
+                << errj/scalej << std::endl;
+      test.CheckNear(errj, 0.0, 0.0, 1.0e-10*scalej,
+                     "unsplit Conduction phi flux: -(1/(r dphi)) dF2 == "
+                     "-(2D/(r dphi)^2)(1-cos(n dphi)) A cos(n phi)");
+      test.CheckNear(f1max, 0.0, 0.0, 1.0e-14,
+                     "unsplit Conduction radial flux is zero for an r-independent mode");
+      phydro->pcond->NewTimeStep(w0, phydro->peos->eos_data);
+      test.CheckNear(phydro->pcond->dtnew, dt_expect, 1.0e-12, 0.0,
+                     "unsplit Conduction dt uses the arc width r*dphi near r_min");
+
+      // (J2) the temperature-dependent path (tdep_conductivity, TempDependentHeatFlux)
+      // on the same r-independent mode: kappa(T) at a phi face depends only on the T
+      // values either side, which are the same at every radius, so the only radius
+      // dependence of F2 is the arc width: r_i F2(i,j) must be the same for every i.
+      // Before #294 F2 did not depend on r at all.  Units: a default <units> object is
+      // attached for the leg (the deck has none) and detached afterwards.
+      units::Units leg_units(pin);
+      units::Units *saved_units = pmbp->punit;
+      pmbp->punit = &leg_units;
+      phydro->pcond->tdep_kappa = true;
+      Kokkos::deep_copy(uflx.x1f, 0.0);
+      Kokkos::deep_copy(uflx.x2f, 0.0);
+      phydro->pcond->AddHeatFlux(w0, phydro->peos->eos_data, uflx);
+      phydro->pcond->tdep_kappa = false;
+      pmbp->punit = saved_units;
+      Kokkos::deep_copy(h_f1, uflx.x1f);
+      Kokkos::deep_copy(h_f2, uflx.x2f);
+      Real errt = 0.0, scalet = 0.0, f1t = 0.0;
+      for (int m = 0; m < nmb; ++m) {
+        for (int j = js; j <= je + 1; ++j) {
+          Real ref = rc(m, is)*h_f2(m, IEN, 0, j, is);
+          for (int i = is; i <= ie; ++i) {
+            errt = std::fmax(errt, std::fabs(rc(m, i)*h_f2(m, IEN, 0, j, i) - ref));
+            scalet = std::fmax(scalet, std::fabs(ref));
+            f1t = std::fmax(f1t, std::fabs(h_f1(m, IEN, 0, j, i)));
+          }
+        }
+      }
+      std::cout << "### cyl tdep conduction: max |r F2 - r_0 F2_0| / max|r F2| = "
+                << errt/scalet << std::endl;
+      test.CheckTrue(scalet > 0.0, "tdep Conduction makes a phi heat flux");
+      test.CheckNear(errt, 0.0, 0.0, 1.0e-12*scalet,
+                     "tdep Conduction phi flux scales as 1/r (arc width r*dphi)");
+      test.CheckNear(f1t, 0.0, 0.0, 1.0e-14*scalet,
+                     "tdep Conduction radial flux is zero for an r-independent mode");
+    }
     // STS super-steps far beyond dt_exp: must stay bounded, decay the mode and conserve
     // the volume integral sum r dr dphi E (insulated radial walls, periodic phi).
     auto energy_peak = [&](DvceArray5D<Real> u, Real &peak) -> Real {

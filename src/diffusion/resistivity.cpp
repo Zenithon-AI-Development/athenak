@@ -15,6 +15,7 @@
 #include "athena.hpp"
 #include "parameter_input.hpp"
 #include "mesh/mesh.hpp"
+#include "coordinates/coordinates.hpp"
 #include "mhd/mhd.hpp"
 #include "eos/eos.hpp"
 #include "resistivity.hpp"
@@ -25,6 +26,17 @@
 
 Resistivity::Resistivity(MeshBlockPack *pp, ParameterInput *pin) :
   pmy_pack(pp) {
+  // #294: the explicit resistivity stencil is Cartesian-only (no r*dphi arc widths, no
+  // curvilinear curl terms), so it would be silently wrong in cylindrical coordinates.
+  // Refuse it there until it is made curvilinear.
+  if (pp->pcoord->coord_system == CoordSystem::cylindrical) {
+    std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
+              << "The explicit Ohmic resistivity (ohmic_resistivity / resistivity) "
+              << "module is Cartesian-only and is not supported with <coord> system = "
+              << "cylindrical (#294). Use the operator-split cylindrical resistive "
+              << "operator (<mhd> resb_*) instead." << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
   // Resistivity model: "constant" (legacy, scalar eta_ohm) or Spitzer/Braginskii
   // variable eta(rho,T_e) from the SIM-61 transport module (ADR-0003).
   std::string model = pin->GetOrAddString("mhd","resistivity","constant");
