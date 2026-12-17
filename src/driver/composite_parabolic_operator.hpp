@@ -83,6 +83,11 @@ class CompositeParabolicOperator : public ParabolicOperator {
   //! order), so an operator's positivity / invariant projection (#194) still runs when it
   //! is advanced inside a summed composite super-step (the strang-split coupled path).
   void PostSuperstepProject(DvceArray5D<Real> &u) override;
+  //! \brief #255: the sub-operators' bounds, concatenated; true only if EVERY
+  //! sub-operator declares a maximum principle (the sum of a maximum-principle operator
+  //! and one without has none).
+  bool MaximumPrincipleBounds(const DvceArray5D<Real> &u, bool with_bc,
+                              std::vector<Real> &lo, std::vector<Real> &hi) override;
 
  private:
   std::vector<ParabolicOperator *> ops_;  //!< non-owning sub-operators

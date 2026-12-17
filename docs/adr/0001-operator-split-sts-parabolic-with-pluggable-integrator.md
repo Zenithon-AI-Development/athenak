@@ -119,3 +119,53 @@ super-step as half steps next to the grey coupling (`cpl → cplmg → sts … s
   tabulated runs must target the electrons. The groups are closed at the table's outer bounds, so the
   equilibrium spectrum is `Σ_g B_g ≤ aT⁴`. Tables with more than `kMaxCoupledGroups` (64) groups are
   rejected.
+
+## Addendum (#255, 2026-12-17): maximum-principle guard for nonlinear operators
+
+**Problem.** At the committed super-step (`dt_super = 0.5`) the 4096-cell LF-on multigroup Marshak
+front overshot to `E_g2 ≈ 84`. The study showed:
+- It is not the LF limiter: the characteristic-speed LF (`α = c (λR)^{n+1}`) only lowers the
+  overshoot (84 → 19); LF off runs away.
+- It is not the linear stability polynomial: the Jacobian of the operator at the start of a failing
+  step has a real spectrum inside the RKL2 interval, and `|R_s| ≤ 1` there for s = 386.
+- It is the nonlinear operator at large stage counts. RKL2 theory (Meyer, Balsara & Aslam 2014) is
+  for a linear operator; the flux limiter is re-evaluated at every internal stage. At 4096 cells every
+  run with s ≥ 244 failed (stage margins 0.07–0.55 %), every run with s ≤ 216 passed; adding stages
+  (2.6 % margin at s = 396) or freezing the limiter over the step removes the overshoot, but freezing
+  moves the front (the limiter must follow the solution).
+- Good steps keep the discrete maximum principle to round-off (worst 1.5e-13); failing steps break it
+  by 25–100 %.
+
+**Decision.** An operator whose exact solution obeys a maximum principle declares it
+(`ParabolicOperator::MaximumPrincipleBounds`, default: none). `OperatorSplitStep` then checks each
+super-step: the result must stay inside the rank-global pre-step bounds, widened by the operator's
+boundary values, to `s² ε`. That tolerance is a round-off allowance: the internal round-off of an
+s-stage three-term recursion grows at most like s² (Verwer, Hundsdorfer & Sommeijer 1990, Numer.
+Math. 57, 157). Accepted steps sit at 1e-21 to 1e-13 relative and rejected ones at 1e-2 to 0.4, so
+the result does not depend on the exact value. A violating or non-finite step is undone before the
+projection and redone as two half steps, recursively. At most 10 levels: at the deepest level a bound
+violation is accepted with a warning counted at powers of 2, and a non-finite field is fatal. The
+bound reductions map NaN/inf to ∓∞, because Min/Max reducers skip NaN. `FLDMultigroupOperator` (per group) and `FLDGreyOperator`
+declare bounds (FLD is a diffusion equation with `D = cλ/χ ≥ 0`; the Dirichlet source widens the
+bounds). Operators that declare nothing (conduction, anisotropic conduction, resistive B, alpha
+diffusion) are unchanged byte for byte; a declaring operator's steps that keep the bounds are
+unchanged too.
+
+**Evidence.** 4096 cells, `n_super` = 40/100/160: `E_g2` window max 0.729/0.726/0.727 (the
+`n_super = 320` reference is 0.737; before: 84/1.23/0.73). The LF-on legs at 1024 and 2048 cells are
+unchanged. The LF-off legs at 1024 and 2048 (n_super = 320) each reject their first step; the
+1024-cell rejection is at s = 68 with a 6 % undershoot, so the failure is not confined to s ≳ 250. The
+measured LF-on/LF-off deltas are unchanged to 3 digits.
+`test_verify_multigroup_lf_convergence_cpu` checks the committed super-step at 4096 cells against the
+analytic Planck lock (deviation 9.4e-5 against the 5e-3 tolerance) and for convergence toward the
+`n_super = 320` leg (window L1 3.7e-2 at n_super = 40, 2.8e-2 at 80). With the guard the bare
+centered (LF-off) 4096-cell leg is also healthy (Planck-lock deviation 9.5e-5); before, it ran away.
+So the #221 reading that the bare centered scheme has no continuum limit was confounded by this RKL2
+failure. Whether the LF term is still needed is re-assessed in #344. `n_super = 320` is not
+dt-converged on this deck (see #256), so the n_super = 40/80 check is health plus ordering only.
+
+**Limits.** The guard costs one field copy and two bound reductions per super-step, plus the redone
+steps when it fires. Isotropic conduction and alpha diffusion also obey a maximum principle but are not
+switched on here (their committed legs have not shown the failure); anisotropic conduction does not
+obey one in this discretisation. The halving keeps the operator-split coupling cadence, so the
+splitting error is unchanged.

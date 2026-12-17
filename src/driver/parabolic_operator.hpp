@@ -47,6 +47,8 @@
 // periodic-by-array operators need nothing); single-block physical BCs override it (#13);
 // the multi-block MPI ghost exchange is the consuming physics issues' responsibility.
 
+#include <vector>
+
 #include "athena.hpp"   // Real, DvceArray5D
 
 namespace parabolic {
@@ -78,6 +80,20 @@ class ParabolicOperator {
   //! stepping is complete.  Default: no-op (conduction / resistive-B need nothing); the
   //! grey FLD operator overrides it to floor erad >= efloor (multigroup: follow-up).
   virtual void PostSuperstepProject(DvceArray5D<Real> &u) { (void)u; }
+
+  //! \brief Discrete maximum principle (#255).  An operator whose exact solution obeys
+  //! a maximum principle (a diffusion equation with D >= 0: no new extrema inside the
+  //! domain; the bounds are set by the data and the Dirichlet boundary values) returns
+  //! true and fills, per evolved component, the min (`lo`) and max (`hi`) over this
+  //! rank's active cells of `u`, widened by its own boundary values when `with_bc`.
+  //! OperatorSplitStep reduces them over ranks and rejects a super-step whose result
+  //! leaves the pre-step bounds by more than round-off, redoing it as two halves.
+  //! Default: false (no maximum principle claimed, e.g. anisotropic conduction).
+  virtual bool MaximumPrincipleBounds(const DvceArray5D<Real> &u, bool with_bc,
+                                      std::vector<Real> &lo, std::vector<Real> &hi) {
+    (void)u; (void)with_bc; (void)lo; (void)hi;
+    return false;
+  }
 };
 
 }  // namespace parabolic

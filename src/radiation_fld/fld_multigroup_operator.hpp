@@ -46,6 +46,8 @@
 // cosine-eigenmode oracle).  Multi-block / MPI ghost exchange between substeps is left to
 // the consuming issues, as in FLDGreyOperator.
 
+#include <vector>
+
 #include "athena.hpp"
 #include "driver/parabolic_operator.hpp"
 #include "opacity/multigroup_opacity.hpp"
@@ -95,6 +97,13 @@ class FLDMultigroupOperator : public parabolic::ParabolicOperator {
   //! floor every active-cell per-group E_g to efloor_ and accumulate the injected
   //! (floored-in) energy summed across ALL groups.
   void PostSuperstepProject(DvceArray5D<Real> &u) override;
+
+  //! \brief Maximum principle of flux-limited diffusion (#255): per-group min/max of
+  //! E_g over this rank's active cells, widened by the Dirichlet source value when
+  //! `with_bc` (and the source is on).  FLD is a diffusion equation with D = c lambda/chi
+  //! >= 0 and zero-gradient or Dirichlet boundaries, so its solution has no new extrema.
+  bool MaximumPrincipleBounds(const DvceArray5D<Real> &u, bool with_bc,
+                              std::vector<Real> &lo, std::vector<Real> &hi) override;
 
   //! \brief Precompute the per-group extinction chi_g = rho*kappa_R,g from the tabulated
   //! Rosseland transport opacity.  PUBLIC and NOT in the constructor on purpose: nvcc
