@@ -26,6 +26,14 @@ plots through the shared verification harness.  It is the multigroup analogue of
      spectrum to the local Planck spectrum at the matter temperature.  The test asserts
      the LOCAL PLANCK-SPECTRUM LOCK ``E_g(x) = a T_e(x)^4 [F(x_{g+1}) - F(x_g)]`` in the
      propagating front (the spectral reference), a monotone front and matter heating.
+     #256: this 256-cell / n_super 40 front is a regression anchor, pre-asymptotic in
+     space (0.9 cells per Rosseland mfp) and time (dt_super = 250 tau_th); do not quote
+     its front position as physics.  At this dt the Planck lock is close to automatic
+     (backward-Euler coupling shrinks E_g - B_g by 1/(1 + c chi_P dt) ~ 1/200 per step),
+     so it is a regression property of the anchor, not a physics check.  It was kept
+     because no affordable resolved deck is converged in time (see
+     test_verify_multigroup_front_mol_cpu, which checks the LF-off scheme against an
+     independent solution in the convergent regime).
 
 The Planck fraction ``F(x) = 15/pi^4 int_0^x t^3/(e^t-1) dt`` is built here by an
 INDEPENDENT numerical quadrature (not the code's own series), so the spectral check is a
