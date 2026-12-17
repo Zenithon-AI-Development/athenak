@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <string>
 
 #include "athena.hpp"
@@ -250,6 +251,13 @@ HEDSources::HEDSources(MeshBlockPack *pp, mhd::MHD *pmhd, ParameterInput *pin) :
     if (burn.f_ele > 0.0 && (!has_ele || pmhd->nscalars < 1)) {
       HedFatal(__LINE__, "<burn> f_ele > 0 needs the electron channel (eos="
                          "tabulated_3t or <mhd> ele_pdv=true, nscalars >= 1)");
+    }
+    // #347 opt-in burn time-step limit (read only when present: decks without it are
+    // unchanged)
+    burn.dt_frac = pin->DoesParameterExist("burn", "dt_frac")
+                   ? pin->GetReal("burn", "dt_frac") : 0.0;
+    if (!(burn.dt_frac >= 0.0)) {
+      HedFatal(__LINE__, "<burn> dt_frac must be >= 0 (0 = no burn time-step limit)");
     }
     burn.t_min_kev = pin->GetOrAddReal("burn", "t_min_kev", bosch_hale::kTminKeV);
     if (!(burn.t_min_kev >= bosch_hale::kTminKeV)) {
@@ -665,6 +673,125 @@ void HEDSources::ApplyBurn(Real dt) {
   burn_tally.w_p     += s_p;
   burn_tally.w_rho   += s_rho;
   burn_tally.ndot     = s_ndot;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn HEDSources::NewTimeStep
+//! \brief #347 opt-in burn time-step limit.  ApplyBurn freezes T_i (and, with
+//!  depletion, the fuel densities in the reactivity products) over a step, so its
+//!  first-order split error grows with the fractional heating and burn-up per step.
+//!  With <burn> dt_frac > 0 every burning cell limits the next step to
+//!    dt <= dt_frac * e_int / q_c          (q_c: charged burn power density)
+//!    dt <= dt_frac * n_fuel / |dn_fuel/dt|  (depletion only; n_fuel = n_D + n_T + n_3He)
+//!  i.e. no cell gains more than the fraction dt_frac of its internal energy, or burns
+//!  more than dt_frac of its fuel ions, in one step.  The energy term is the
+//!  energy-release limiter of the FLASH burn unit (FLASH User's Guide v4.x, "Burn Unit",
+//!  runtime parameter enucDtFactor: dt <= enucDtFactor e_int/e_nuc, no CFL factor).
+//!  e_int (not e_ion) is used because with f_ele > 0 (the 3T default) part of q_c heats
+//!  the electrons; for a single-temperature ideal gas e_int = e_ion and the limit
+//!  bounds the T_i change per step.  The burn-up term uses the total fuel, so a trace
+//!  species (T in D-rich fuel, D with secondary burn) does not set dt; its reaction's
+//!  energy is bounded by the first term.  q_c counts all charged products, also the DT
+//!  alpha when <alpha> transports it (an upper bound on the local heating; the alpha
+//!  deposition itself is an exact exponential and needs no limit).  The rates are the
+//!  ones ApplyBurn uses at the start of the step: the evolved species with depletion
+//!  (the deck composition before they are seeded, which after a restart is
+//!  conservative for that one step), else the fuel fraction and d_fraction.  Cells
+//!  below t_min_kev or without fuel do not limit.
+
+void HEDSources::NewTimeStep() {
+  dtnew = static_cast<Real>(std::numeric_limits<float>::max());
+  if (!burn_on || !(burn.dt_frac > 0.0)) { return; }
+  const BurnParams p = burn;
+  auto &indcs = pmy_pack->pmesh->mb_indcs;
+  const int is = indcs.is, ie = indcs.ie;
+  const int js = indcs.js, je = indcs.je;
+  const int ks = indcs.ks, ke = indcs.ke;
+  const int nmb = pmy_pack->nmb_thispack;
+  auto *pmhd = pmy_pack->pmhd;
+  auto u0 = pmhd->u0;
+  auto b0 = pmhd->b0;
+  const int nmhd = pmhd->nmhd;
+  const bool tab = pmhd->peos->eos_data.is_tabulated;
+  const Real gm1 = pmhd->peos->eos_data.gamma - 1.0;
+  const bool has_ele = has_ele_;
+  auto ti_d = pmhd->derived_ti;
+  const Real mev = 1.602176634e-6;                 // erg per MeV
+  const Real q_dt  = 3.52*mev;                     // the charged Q values of ApplyBurn
+  const Real q_ddn = 0.82*mev;
+  const Real q_ddp = 4.03*mev;
+  const Real q_dhe = 18.3*mev;
+  const Real amu = 1.66053907e-24;
+  const bool use_sp = burn.deplete && species_seeded_;
+  const int isp = use_sp ? (nmhd + burn.species_scalar) : -1;
+  const Real x_t = fmax(1.0 - p.x_d - (p.deplete ? p.x_he3 : 0.0), 0.0);
+  const Real x_h = p.deplete ? p.x_he3 : 0.0;
+  const Real e_fac = p.time_s/p.prs_cgs;           // (erg/cc/s) -> code energy/time
+  const Real big = static_cast<Real>(std::numeric_limits<float>::max());
+  const int ni   = (ie - is + 1);
+  const int nji  = (je - js + 1)*ni;
+  const int nkji = (ke - ks + 1)*nji;
+  Real dtmin = big;
+  Kokkos::parallel_reduce("hed_burn_dt",
+  Kokkos::RangePolicy<>(DevExeSpace(), 0, nmb*nkji),
+  KOKKOS_LAMBDA(const int idx, Real &ldt) {
+    int m = idx/nkji;
+    int kji = idx - m*nkji;
+    int k = kji/nji;
+    int ji = kji - k*nji;
+    int j = ji/ni;
+    int i = (ji - j*ni) + is;
+    j += js;
+    k += ks;
+    Real rho = u0(m,IDN,k,j,i);
+    if (!(rho > 0.0)) { return; }
+    Real f = 1.0;
+    if (p.fuel_scalar >= 0) {
+      f = fmin(fmax(u0(m,nmhd+p.fuel_scalar,k,j,i)/rho, 0.0), 1.0);
+      if (f <= 0.0) { return; }
+    }
+    Real bx = 0.5*(b0.x1f(m,k,j,i) + b0.x1f(m,k,j,i+1));
+    Real by = 0.5*(b0.x2f(m,k,j,i) + b0.x2f(m,k,j+1,i));
+    Real bz = 0.5*(b0.x3f(m,k,j,i) + b0.x3f(m,k+1,j,i));
+    Real kin = 0.5*(u0(m,IM1,k,j,i)*u0(m,IM1,k,j,i) + u0(m,IM2,k,j,i)*u0(m,IM2,k,j,i)
+                    + u0(m,IM3,k,j,i)*u0(m,IM3,k,j,i))/rho;
+    Real eint = u0(m,IEN,k,j,i) - kin - 0.5*(bx*bx + by*by + bz*bz);
+    Real eion = has_ele ? (eint - u0(m,nmhd,k,j,i)) : eint;
+    if (!(eint > 0.0)) { return; }
+    Real ti_kev = tab ? 1.0e-3*ti_d(m,0,k,j,i)
+                      : p.ideal_t_kev*gm1*fmax(eion, 0.0)/rho;
+    const Real sv_dt = bosch_hale::ClampedReactivity(bosch_hale::Reaction::dt_n,
+                                                     ti_kev, p.t_min_kev);
+    const Real sv_ddn = bosch_hale::ClampedReactivity(bosch_hale::Reaction::dd_n,
+                                                      ti_kev, p.t_min_kev);
+    const Real sv_ddp = bosch_hale::ClampedReactivity(bosch_hale::Reaction::dd_p,
+                                                      ti_kev, p.t_min_kev);
+    const Real sv_dhe = (p.deplete && p.secondary)
+        ? bosch_hale::ClampedReactivityRange(bosch_hale::Reaction::dhe3_p, ti_kev,
+              fmax(p.t_min_kev, bosch_hale::kTminDHe3KeV), bosch_hale::kTmaxDHe3KeV)
+        : 0.0;
+    Real n0[3];
+    if (isp >= 0) {
+      const Real ncv = p.rho_cgs/amu;
+      for (int s = 0; s < 3; ++s) { n0[s] = fmax(u0(m,isp+s,k,j,i), 0.0)*ncv; }
+    } else {
+      Real n = f*rho*p.rho_cgs/p.mass_per_ion;
+      n0[0] = p.x_d*n; n0[1] = x_t*n; n0[2] = x_h*n;
+    }
+    Real r[4], dn[3];
+    BurnRates(n0, sv_dt, sv_ddn, sv_ddp, sv_dhe, r);
+    Real qc = (r[0]*q_dt + r[1]*q_ddn + r[2]*q_ddp + r[3]*q_dhe)*e_fac;  // code/time
+    Real dtc = big;
+    if (qc > 0.0) { dtc = p.dt_frac*eint/qc; }
+    if (p.deplete) {
+      BurnChange(r, dn);
+      const Real nf = n0[0] + n0[1] + n0[2];
+      const Real dnf = dn[0] + dn[1] + dn[2];   // < 0: every reaction removes fuel ions
+      if (nf > 0.0 && dnf < 0.0) { dtc = fmin(dtc, p.dt_frac*nf/(-dnf*p.time_s)); }
+    }
+    ldt = fmin(ldt, dtc);
+  }, Kokkos::Min<Real>(dtmin));
+  dtnew = dtmin;
 }
 
 //----------------------------------------------------------------------------------------

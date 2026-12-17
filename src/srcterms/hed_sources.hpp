@@ -56,12 +56,13 @@
 //!    net-consumed over the step stops the cell's burn for that step; ndot is the
 //!    start-of-step rate, the yield counts the limited reactions.  Seeding happens once,
 //!    on the first step (InitBurnSpecies), and only where all three species are zero: a
-//!    pgen that writes nonzero values there is taken as giving the composition.  There
-//!    is no burn time-step limit: T_i is frozen over a step, so at production CFL during
-//!    ignition the split error is ~10x the test's 0.8%.  The tallies are per run: they
-//!    are not in restart files, so a restarted run counts from zero.  Tallies
-//!    (rank-local, summed in the history): neutron yield, deposited energy, and the
-//!    Eq. 24 burn-weighted <T_i>, <p>, <rho> numerators with the neutron production
+//!    pgen that writes nonzero values there is taken as giving the composition.  T_i is
+//!    frozen over a step, so at production CFL during ignition the split error is ~10x
+//!    the cfl-0.025 test's 0.8%; the opt-in `dt_frac` (#347, see NewTimeStep) limits the
+//!    step to a fraction of the internal-energy and fuel burn-up times.  The tallies are
+//!    per run: they are not in restart files, so a restarted run counts from zero.
+//!    Tallies (rank-local, summed in the history): neutron yield, deposited energy, and
+//!    the Eq. 24 burn-weighted <T_i>, <p>, <rho> numerators with the neutron production
 //!    rate as weight.
 //!
 //!  * `<alpha>` (#240, Ellison sec. 2.1.1/3.6): alpha-particle energy transport.  With
@@ -106,6 +107,8 @@
 //!  UNITS.  `<preheat> units = code` (default): energy, lengths and times in code units.
 //!  `units = si`: energy in kJ, lengths in cm, times in ns, converted once at
 //!  construction with the `<units>` block (length_cgs, density_cgs, velocity_cgs).
+
+#include <limits>
 
 #include "athena.hpp"
 
@@ -182,6 +185,9 @@ struct BurnParams {
   bool secondary = false;   //!< add the D(3He,p)4He reaction (needs deplete)
   int species_scalar = -1;  //!< first of the three species scalars
   Real x_he3 = 0.0;         //!< initial 3He atom fraction of the fuel (deplete only)
+  // #347 opt-in burn time-step limit (0: off): dt <= dt_frac * e_int/(charged burn
+  // power density) and, with depletion, dt <= dt_frac * n_fuel/|dn_fuel/dt|
+  Real dt_frac = 0.0;
   // unit conversions (set at construction from <units>)
   Real rho_cgs = 1.0;       //!< g/cc per code density
   Real len_cgs = 1.0;       //!< cm per code length
@@ -239,6 +245,13 @@ class HEDSources {
 
   //! \brief Append the burn history columns (#239); collective over MPI ranks.
   void AppendBurnHistory(HistoryData *pdata);
+
+  //! \brief #347: the burn time-step limit of this rank's cells [code time], stored in
+  //! dtnew (huge when <burn> dt_frac is 0 or nothing burns).  Called from
+  //! MHD::NewTimeStep; Mesh::NewTimeStep takes min(dt, dtnew) (no CFL factor: dt_frac
+  //! is the control) and the MPI minimum.
+  void NewTimeStep();
+  Real dtnew = static_cast<Real>(std::numeric_limits<float>::max());
 
   bool preheat_on = false;
   PreheatParams preheat;

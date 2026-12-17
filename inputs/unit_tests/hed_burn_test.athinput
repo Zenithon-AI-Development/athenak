@@ -75,6 +75,7 @@ depletion   = false    # #285 legs: true (D/T/3He in scalars species_scalar..+2)
 secondary   = false    # #285: D(3He,p)4He on (needs depletion)
 species_scalar = 0     # #285: first of the three species scalars
 he3_fraction = 0.0     # #285: initial 3He atom fraction (depletion only)
+dt_frac     = 0.0      # #347: burn time-step limit (0 = off; dt_frac legs)
 
 <problem>
 user_hist = true       # burn history columns (HEDSources::AppendBurnHistory)
@@ -84,6 +85,8 @@ fele0     = 0.0        # initial e_ele / e_int (ele_pdv legs)
 fuel_frac = 1.0        # fuel-tracer mass fraction (fuel_scalar legs)
 rho_slope = 0.0        # isobaric profile rho0 (1 + rho_slope r^2) (weighting leg)
 t0_ev     = 5000.0     # tabulated_3t leg: initial T_e = T_i [eV]
+v0        = 0.0        # #347 flow leg: uniform x1 velocity (Cartesian, periodic)
+rho_amp   = 0.0        # #347 flow leg: isobaric density sinusoid amplitude in x1
 
 <output1>
 file_type   = hst

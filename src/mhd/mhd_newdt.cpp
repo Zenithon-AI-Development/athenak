@@ -20,6 +20,7 @@
 #include "coordinates/coord_geometry.hpp"
 #include "coordinates/cell_locations.hpp"
 #include "mhd.hpp"
+#include "srcterms/hed_sources.hpp"
 #include "diffusion/conduction.hpp"
 #include "diffusion/resistivity.hpp"
 #include "srcterms/srcterms.hpp"
@@ -187,6 +188,10 @@ TaskStatus MHD::NewTimeStep(Driver *pdriver, int stage) {
   // compute source terms timestep
   if (psrc != nullptr) {
     psrc->NewTimeStep(w0, peos->eos_data);
+  }
+  // #347 opt-in burn time-step limit (<burn> dt_frac; a no-op when it is 0)
+  if (phed != nullptr) {
+    phed->NewTimeStep();
   }
 
   return TaskStatus::complete;
