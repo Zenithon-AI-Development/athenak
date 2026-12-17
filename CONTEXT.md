@@ -108,6 +108,17 @@ load (energy `/velocity_cgs^2`, pressure `/(density_cgs*velocity_cgs^2)`, densit
 `/density_cgs`; the **temperature axis stays in eV**). Every lookup afterwards is code-unit native.
 _Avoid_: per-cell unit conversion in the solver hot path.
 
+**EOS-table limits (model limits)**:
+The tabulated EOS defines the material model only inside its (ρ, T) range. Outside, every table
+lookup clamps to the table edge and nothing is extrapolated. The T_e and T_i inversions return
+exactly `T_min` for any energy at or below `e(T_min)`. The one exception is not a table lookup: the
+opt-in #209 degeneracy-pressure floor (`eos_deg_zstar`), a closed-form Fermi pressure that keeps
+rising past the density edge. The committed Al IONMIX table starts at **1 eV**, above
+Al melt (0.08 eV), so a cold liner reads 1 eV and the solid resistivity branch is unreachable by
+design (owner decision, #278; ADR-0003 addendum). There is no cold-material model for now.
+_Avoid_: reading a table-edge `T_e`/`T_i` = 1 eV (or the 1 eV ion pressure) as a measured
+liner state, or adding an extrapolation below the table.
+
 **Magnetic-pressure anchor**:
 The closed-form calibration check `B^2/2 = mu0*I^2/(8*pi^2*r^2)` at the outer radius (~5 Mbar at
 20 MA / 3.47 mm). A unit error anywhere in the drive/EOS calibration breaks it; it is the Layer-1

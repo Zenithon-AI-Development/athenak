@@ -14,6 +14,11 @@ records (Rosseland transport, Planck absorption, Planck emission).
 
 (`DD-006-imx.cn4` is a 50/50 D mixture, atomic numbers `1 1`, fractions `0.5 0.5`.)
 
+**Table limits are model limits (#278).** Out-of-range lookups clamp to the table edge; nothing
+is extrapolated (ADR-0003 addendum, CONTEXT.md "EOS-table limits"). The Al table starts at
+**1 eV**, above Al melt (0.08 eV). A cold Al liner therefore reads T_e = T_i = 1 eV, and the
+solid-resistivity branch (`resb_eta_tmelt_ev`) cannot be reached with this table.
+
 ## Format & provenance
 
 - **Format:** the packed fixed-width "cn4" format FLASH reads at runtime — a 4-line header
