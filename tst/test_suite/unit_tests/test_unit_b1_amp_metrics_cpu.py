@@ -11,7 +11,9 @@ B1 curve must be compared against that observable:
   _spike_bubble_amp(rz)   = (max - min)/2 of an interface trace (B2 convention:
                             spike = max radius, bubble = min, run-in MRT)
   _limb_edge(x, sigma)    = per-z outermost half-max crossing of the synthetic
-                            radiograph Sigma(z, x) (the bright-limb edge)
+                            radiograph Sigma(z, x) (the bright-limb edge; superseded
+                            for a_sb by the 50 % transmission edge, #223 -- see the
+                            last tests in this file)
 
 The post-#211 three-resolution acceptance then exposed the MIRROR failure (#212):
 the unfiltered (max - min) admits every wavelength the grid supports, MRT growth
@@ -32,7 +34,10 @@ answer (a pure cosine of known amplitude, a known spike/bubble shape, a modulate
 of known outer radius, added grid-scale noise); no simulation output is involved.
 """
 
+import math
+
 import numpy as np
+import pytest
 
 import test_suite.cylindrical.test_verify_maglif_b1_sinars_gpu as b1
 
@@ -202,3 +207,165 @@ def test_band_limit_is_nan_robust():
     assert np.all(np.isfinite(banded))
     a = b1._spike_bubble_amp(holed, k_max=b1.K_MAX_BAND)
     assert abs(a - 0.02) < 5.0e-2 * 0.02
+
+
+def _core_skin_shell(skin_rho, delta=0.02, nz=64, nr=480, dr=0.0075):
+    """Synthetic decompressing shell (#223): a dense core (rho 1, r 2.90-3.08 mm) plus a
+    lower-density outer skin out to the seeded MRT surface r_out(z) = 3.20 + delta
+    cos(2 pi 4 z/Lz).  As the skin densifies (skin_rho rising, the 45-55 ns breakout
+    picture on the B1 coupled stack) the physical outer surface does NOT change."""
+    r = (np.arange(nr) + 0.5) * dr
+    zn = np.arange(nz) / nz
+    r_out = 3.20 + delta * np.cos(2.0 * np.pi * 4 * zn)
+    dens = np.zeros((nz, 1, nr))
+    for kz in range(nz):
+        dens[kz, 0, (r >= 2.90) & (r <= 3.08)] = 1.0
+        dens[kz, 0, (r > 3.08) & (r <= r_out[kz])] = skin_rho
+    return {"x1v": r, "dens": dens}
+
+
+def test_a_sb_limb_does_not_switch_features_on_decompressing_shell():
+    """#223 regression: the a_sb limb tracks the SAME feature (the seeded outer surface)
+    while a decompressed skin densifies under a fixed surface.
+
+    Oracle: the synthetic field's own outer surface amplitude delta = 0.02 mm (exact by
+    construction; the cell-centred step field resolves it to within one radial cell of
+    7.5 um).  The superseded relative half-max finder reproduces the B1 artifact on this
+    field: once the skin's projection crosses half the core's peak, the per-z crossing
+    hops from the core edge to the skin edge -- a > 2x single-step jump in a_sb (2.1x at
+    51 -> 54 ns on the 432 leg) with the surface unchanged."""
+    delta = 0.02
+    skins = np.linspace(0.30, 0.95, 14)
+    a_new, a_old = [], []
+    for s in skins:
+        x, sigma = b1._synthetic_radiograph(_core_skin_shell(s, delta))
+        rz = b1._rho_rz(_core_skin_shell(s, delta))
+        a_new.append(b1._spike_bubble_amp(b1._a_sb_edge(x, sigma, rz),
+                                          k_max=b1.K_MAX_BAND))
+        a_old.append(b1._spike_bubble_amp(b1._limb_edge(x, sigma), k_max=b1.K_MAX_BAND))
+    a_new, a_old = np.array(a_new), np.array(a_old)
+    # The a_sb limb measures the seeded surface at every skin density...
+    assert np.all(np.abs(a_new - delta) < 0.0075), a_new
+    # ...with no single-step jump between neighbouring skin densities.
+    assert np.max(a_new[1:] / a_new[:-1]) < 1.05, a_new
+    # The relative half-max finder (pre-#223) switches features on the same field.
+    assert np.max(a_old[1:] / a_old[:-1]) > 2.0, a_old
+
+
+def test_transmission_edge_level_is_absolute():
+    """The 50 % transmission edge sits where the column density is ln2/mu (#223).
+
+    Oracle: closed form with a HARD-CODED attenuation (NIST XCOM aluminium, 115.3 and
+    50.33 cm^2/g at 6 and 8 keV, log-log interpolated to 6.151 keV by hand = 107.33
+    cm^2/g; not read from the module).  A LOW-density annulus (code rho 0.01 =
+    0.027 g/cc, r 2.9-3.2 mm) puts the edge ~230 um inside r_o, so the level, the
+    g/cm^2 conversion (2.7 g/cc, 0.1 cm per mm) and the full-chord factor 2 all move it
+    measurably: for x >= r_in the column is rho * 2 sqrt(r_o^2 - x^2)."""
+    mu = 107.33
+    assert b1.MU_AL == pytest.approx(mu, rel=1.0e-4)
+    nr, nz, dr = 4000, 2, 0.001                        # 1 um cells over [0, 4] mm
+    r = (np.arange(nr) + 0.5) * dr
+    r_in, r_o, rho_code = 2.9, 3.2, 0.01
+    dens = np.zeros((nz, 1, nr))
+    dens[:, 0, (r >= r_in) & (r <= r_o)] = rho_code
+    x, sigma = b1._synthetic_radiograph({"x1v": r, "dens": dens})
+    edge = b1._transmission_edge(x, sigma)
+    level = math.log(2.0) / mu                          # g/cm^2
+    half_chord_cm = level / (2.0 * rho_code * 2.7)      # sqrt(r_o^2 - x^2) in cm
+    x_e = math.sqrt(r_o ** 2 - (10.0 * half_chord_cm) ** 2)
+    assert r_o - x_e > 0.05                            # the test has leverage
+    assert np.all(np.abs(edge - x_e) < 3.0 * dr), (edge, x_e)
+    # The relative half-max limb is a different level (here ~160 um further out).
+    assert np.all(np.abs(b1._limb_edge(x, sigma) - edge) > 0.05)
+
+
+def test_transmission_edge_nan_when_transparent_or_vacuum_opaque():
+    """No limb where the column never reaches ln2/mu (transparent slice), and none
+    when a mass-filled vacuum makes the column opaque out to the outer boundary
+    (the edge would pin to x1max -- #291 regime); a_sb of an all-NaN trace is NaN,
+    not a crash (#223 review)."""
+    nr, nz, dr = 288, 3, 0.0125
+    r = (np.arange(nr) + 0.5) * dr                     # the deck's 3.6 mm box
+    dens = np.zeros((nz, 1, nr))
+    dens[0, 0, (r >= 2.9) & (r <= 3.2)] = 1.0          # solid liner -> finite edge
+    dens[1, 0, (r >= 2.9) & (r <= 3.2)] = 1.0e-4       # transparent -> NaN
+    dens[2, 0, :] = 0.05                               # 0.135 g/cc everywhere -> NaN
+    x, sigma = b1._synthetic_radiograph({"x1v": r, "dens": dens})
+    edge = b1._transmission_edge(x, sigma)
+    assert 3.15 < edge[0] <= 3.2 + dr                  # cell-centre x grid
+    assert np.isnan(edge[1]) and np.isnan(edge[2])
+    assert math.isnan(b1._spike_bubble_amp(np.full(4, np.nan), k_max=b1.K_MAX_BAND))
+
+
+@pytest.mark.parametrize("r0,fill_gcc", [(3.0, 0.025), (1.4, 0.012), (1.4, 0.045)])
+def test_transmission_edge_nan_when_thin_vacuum_sets_the_level(r0, fill_gcc):
+    """A vacuum filled to ~0.01-0.05 g/cc (#291 regime) reaches ln2/mu on its long
+    chords INSIDE the vacuum, outboard of the liner: the edge is then a flat line in the
+    vacuum (a_sb -> 0) yet more than EDGE_GUARD_CELLS from x1max (#223 re-review).
+    With the density at the edge cell checked (RHO_LIMB_MIN_GCC = 0.05 g/cc) these
+    slices are NaN; a fill at or above the floor is indistinguishable from plasma.
+
+    Oracle: closed form.  For a uniform fill f the vacuum-only column at impact x is
+    2 f sqrt(R_box^2 - x^2); the test asserts (independently of the module) that this
+    exceeds ln2/mu (hard-coded 107.33 cm^2/g) just outside the liner, so the unguarded
+    edge must lie in the vacuum, and that the edge cell's density there is the fill."""
+    mu, nr, nz, dr = 107.33, 288, 64, 0.0125          # the deck's 3.6 mm box
+    r = (np.arange(nr) + 0.5) * dr
+    zn = np.arange(nz) / nz
+    r_out = r0 + 0.1 * np.cos(2.0 * np.pi * 4 * zn)   # true a = 0.1 mm
+    dens = np.full((nz, 1, nr), fill_gcc / 2.7)
+    for kz in range(nz):
+        dens[kz, 0, (r >= r0 - 0.3) & (r <= r_out[kz])] = 1.0
+    x_out = r0 + 0.1 + 2.0 * dr
+    vac_col = 2.0 * fill_gcc * math.sqrt(3.6 ** 2 - x_out ** 2) * 0.1
+    assert vac_col > math.log(2.0) / mu                # premise: vacuum alone is opaque
+    x, sigma = b1._synthetic_radiograph({"x1v": r, "dens": dens})
+    unguarded = b1._transmission_edge(x, sigma)
+    assert np.all(unguarded > x_out)                   # edge sits in the vacuum
+    assert b1._spike_bubble_amp(unguarded, k_max=b1.K_MAX_BAND) < 0.01
+    edge = b1._a_sb_edge(x, sigma, b1._rho_rz({"x1v": r, "dens": dens}))
+    assert np.all(np.isnan(edge)), edge
+
+
+def test_transmission_edge_guard_keeps_real_liner_under_floor_vacuum():
+    """The edge-cell density guard must not drop a real limb: a modulated solid liner
+    in the deck's floor vacuum (~3e-4 g/cc) keeps a finite edge on every slice and
+    a_sb equals the seeded amplitude (oracle: the field's own surface, a = 0.1 mm,
+    to one radial cell)."""
+    nr, nz, dr = 288, 64, 0.0125
+    r = (np.arange(nr) + 0.5) * dr
+    zn = np.arange(nz) / nz
+    r_out = 3.0 + 0.1 * np.cos(2.0 * np.pi * 4 * zn)
+    dens = np.full((nz, 1, nr), 3.0e-4 / 2.7)
+    for kz in range(nz):
+        dens[kz, 0, (r >= 2.7) & (r <= r_out[kz])] = 1.0
+    x, sigma = b1._synthetic_radiograph({"x1v": r, "dens": dens})
+    edge = b1._a_sb_edge(x, sigma, b1._rho_rz({"x1v": r, "dens": dens}))
+    assert np.all(np.isfinite(edge))
+    assert abs(b1._spike_bubble_amp(edge, k_max=b1.K_MAX_BAND) - 0.1) < dr
+
+
+def test_transmission_edge_guard_keeps_smeared_liner_edge():
+    """Upper bound on the guard floor (#223 re-review): a liner whose outer 0.3 mm falls
+    off as a cubic ramp puts ~0.09-0.12 g/cc in the edge cell, the range of the clean
+    B1 phase on the A100 run (0.10-0.19 g/cc).  The limb must stay finite on every slice
+    and a_sb must equal the seeded surface amplitude (oracle: the field's own a = 0.1
+    mm, to one radial cell); a floor raised to ~0.1 g/cc would drop these slices.  The
+    edge-cell density is checked independently (hard-coded mu = 107.33 cm^2/g)."""
+    mu, nr, nz, dr, w = 107.33, 288, 64, 0.0125, 0.3
+    r = (np.arange(nr) + 0.5) * dr
+    zn = np.arange(nz) / nz
+    r_out = 3.0 + 0.1 * np.cos(2.0 * np.pi * 4 * zn)
+    dens = np.full((nz, 1, nr), 1.0e-4)
+    for kz in range(nz):
+        dens[kz, 0, (r >= 2.7) & (r <= r_out[kz] - w)] = 1.0
+        ramp = (r > r_out[kz] - w) & (r <= r_out[kz])
+        dens[kz, 0, ramp] = ((r_out[kz] - r[ramp]) / w) ** 3
+    x, sigma = b1._synthetic_radiograph({"x1v": r, "dens": dens})
+    col = sigma * 2.7 * 0.1                             # g/cm^2
+    lvl = math.log(2.0) / mu
+    rho_edge = [dens[k, 0, np.where(col[k] >= lvl)[0][-1]] * 2.7 for k in range(nz)]
+    assert 0.08 < min(rho_edge) and max(rho_edge) < 0.13, (min(rho_edge), max(rho_edge))
+    edge = b1._a_sb_edge(x, sigma, b1._rho_rz({"x1v": r, "dens": dens}))
+    assert np.all(np.isfinite(edge))
+    assert abs(b1._spike_bubble_amp(edge, k_max=b1.K_MAX_BAND) - 0.1) < dr

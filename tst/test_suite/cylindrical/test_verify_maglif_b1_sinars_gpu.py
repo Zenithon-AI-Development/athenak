@@ -1,13 +1,14 @@
 """
 Faithful single-mode magneto-Rayleigh-Taylor QUANTITATIVE GPU replication (Ellison
 benchmark 1 / [C3], issue #120).  Paper-resolution GPU run of the FAITHFUL single-mode
-MRT setup -- a dimensional aluminum liner driven by the measured z2173 Z-machine load
-current with a single seeded axial sinusoid -- reduced to the seeded-mode amplitude-growth
+MRT setup -- a dimensional aluminum liner driven by the tabulated z2173 Z-machine load
+current (a 20 MA / 100 ns reconstruction, not the Series-1 pulse: #219/#243) with a
+single seeded axial sinusoid -- reduced to the seeded-mode amplitude-growth
 history and compared against the digitized Sinars-2011 experimental growth curve.
 
 This is the faithful replication the 2026-05-31 reframe of #120 asked for: it replaces the
 idealized code-unit surrogate (test_verify_maglif_mrt_cpu.py, #142) with the #160/[P3]
-dimensional SI geometry + the real z2173 tabulated drive, seeded single-mode, on the
+dimensional SI geometry + the z2173 tabulated drive, seeded single-mode, on the
 ideal-MHD core, at the paper resolution (12.5 um finest) on the GPU.  The committed
 faithful artifact is inputs/maglif_b1_sinars.athinput.
 
@@ -101,13 +102,52 @@ HALF = 0.5 * D_LINER   # half-max density level isolating the dense liner
 RADIOGRAPH_RES_UM = 15.0                                  # quoted Sinars radiograph res
 K_MAX_BAND = int(LZ * 1.0e3 / (2.0 * RADIOGRAPH_RES_UM))  # cycles across LZ (= 53)
 
+# Synthetic-radiograph LIMB = 50 % transmission edge at the Sinars backlighter (#223).
+# The B1 radiographs are 6.151 keV x-ray images (Ellison SS3.1); at that energy solid Al
+# is opaque through the liner (mu*Sigma ~ 77 at the bright limb of the Series-1 annulus),
+# so the limb a film records is where the transmission exp(-mu*Sigma) rises through 1/2
+# -- an ABSOLUTE areal-density level Sigma_edge = ln 2 / mu (6.5e-3 g/cm^2) near the
+# outer edge of the material.  The
+# earlier finder took the per-z half-max of Sigma, a RELATIVE level that lands on the
+# low-gradient shelf of the decompressed outer skin once one forms (~45-55 ns): per-z
+# crossings then flip between the dense-core edge and the skin edge, which produced the
+# 2.1x single-step a_sb jump at breakout (#223; the rho contour and this edge do not).
+# LIMITS: the edge is the outermost place where the column reaches ln2/mu, so like any
+# absolute level (the rho = 0.1 g/cc contour included) it moves to a new feature when
+# an outer layer's column crosses the level: a skin or corona is transparent below
+# ~0.02-0.04 g/cc (thick to thin, 0.4-0.1 mm), a denser one is the limb.  It does not
+# switch on the B1 core+skin shell, whose skin (1.6-2.5 g/cc) is far above the level.
+# Two guards turn the cases where the edge is set by thin plasma or vacuum, not by liner
+# material, into NaN: the edge cell (the outermost cell whose chord column reaches the
+# level, the densest cell on that chord when density does not rise outward of it) must
+# hold at least RHO_LIMB_MIN_GCC, and the edge must not lie within EDGE_GUARD_CELLS of
+# the outer boundary.  This catches a
+# vacuum filled to ~0.02-0.05 g/cc (the deck's vacuum floor is 2.7e-4 g/cc; mass gain
+# through ox1 is #291), whose long chords reach the level inside the vacuum, and a thin
+# corona just above transparency; a denser skin is reported as the limb, as a film
+# would show it.  The edge cell is a one-cell sample on a steep slope, so it is noisy
+# at the cell scale; the clean-phase B1 values are 0.10-0.19 g/cc (2-4x the floor).
+# In this regime a_sb and the rho = 0.1 g/cc contour are both outer-edge measures and
+# agree closely; they differ in being projected vs local, not in which feature they see.
+# mu: NIST XCOM aluminium mass attenuation coefficients 115.3 cm^2/g (6 keV) and
+# 50.33 cm^2/g (8 keV), interpolated log-log to the backlighter energy (no edge between).
+BACKLIGHTER_KEV = 6.151                       # B1 radiograph energy (Ellison SS3.1)
+_MU_AL_NIST = ((6.0, 115.3), (8.0, 50.33))    # (keV, cm^2/g), NIST XCOM aluminium
+MU_AL = float(np.exp(np.interp(
+    np.log(BACKLIGHTER_KEV),
+    [np.log(e) for e, _ in _MU_AL_NIST], [np.log(m) for _, m in _MU_AL_NIST])))
+LENGTH_CGS = 0.1                              # cm per code length (athinput <units>)
+T_EDGE = 0.5                                  # limb = 50 % transmission
+EDGE_GUARD_CELLS = 3  # edge near x1max -> NaN (opaque vacuum)
+RHO_LIMB_MIN_GCC = 0.05  # edge cell below this -> NaN (limb set by vacuum/thin plasma)
+
 # Paper density-contour observable (#222).  Ellison SS3.1 (Fig. 3) measures the B1
 # spike-bubble reduction as the (max - min) radius of the ABSOLUTE rho = 0.1 g/cc
 # density contour at the vacuum/conductor interface -- stated to be "not very
-# sensitive to the exact choice of density threshold".  This is independent of the
-# radiograph limb (a_sb): the limb's half-max is a RELATIVE criterion that moves as
-# the shell decompresses and can switch features when a brighter structure appears
-# in the projection (the suspected 51->54 ns 2.1x jump on the 432 leg).
+# sensitive to the exact choice of density threshold".  It is a LOCAL density level,
+# whereas the radiograph limb (a_sb) is a level of the PROJECTED column (#223: the
+# former relative half-max limb switched features at breakout; the 50 % transmission
+# limb now tracks the same outer edge as this contour).
 DENSITY_CGS = 2.7                  # g/cc per code density; must match athinput units
 RHO_CONTOUR_GCC = 0.1              # the paper's contour threshold [g/cc]
 CONTOUR_THRESHOLDS_GCC = (0.05, 0.1, 0.2)   # the paper's insensitivity band [g/cc]
@@ -123,6 +163,14 @@ CONV_FRAC = 0.85       # require >= 15% bulk convergence (R_liner shrinks)
 DOM_FRAC = 0.2         # seeded mode holds >= 20% of interface z-variance at its peak
 T_VERIFY_MAX = 115.0   # ns: baseline window end -- keeps the 114 ns sample, stops before
 #                        the inner face reaches the axis (~117 ns); see harness.verify
+T_LIMB_MAX = 76.0      # ns: a_sb/a_sb_raw baseline window end (#223 review).  The
+#                        minimum edge-cell density falls from 0.10 g/cc (72 ns) through
+#                        0.096 (75) and 0.053 (84) to below RHO_LIMB_MIN_GCC from 87 ns,
+#                        as the outer skin decompresses into a corona (later also the
+#                        vacuum mass of #291, 0.01-0.035 g/cc near x1max by 99-114 ns),
+#                        and guarded slices become NaN.  76 ns keeps a ~2x margin, so
+#                        timing shifts (e.g. the Series-1 drive, #243) do not freeze
+#                        guard-edge values; every slice in the window must have a limb.
 GROWTH_MIN = 1.5       # seeded-mode amplitude grows >= 1.5x at peak (MRT feed)
 FLAT_TOL = 1.0e-6      # pert_amp=0 control seeded-mode amplitude stays below
 
@@ -299,13 +347,17 @@ def _spike_bubble_amp(rz, k_max=None):
     if k_max is not None:
         rz = _band_limit(rz, k_max)
     good = rz[np.isfinite(rz)]
+    if good.size == 0:
+        return float("nan")
     return float(0.5 * (np.max(good) - np.min(good)))
 
 
 def _limb_edge(x, sigma):
     """Per-z outermost half-max crossing of the synthetic radiograph Sigma(z, x).
 
-    The bright-limb edge position -- the contour a radiograph measurement tracks.
+    SUPERSEDED for a_sb by _transmission_edge (#223): the relative half-max lands on
+    the shelf of a decompressed outer skin and switches features between z slices.
+    Kept for the regression test that reproduces that switch.
     """
     nz = sigma.shape[0]
     out = np.full(nz, np.nan)
@@ -322,6 +374,49 @@ def _limb_edge(x, sigma):
         else:
             out[kz] = x[hi] + (half - s[hi]) / (s[hi + 1] - s[hi]) * (x[hi + 1] - x[hi])
     return out
+
+
+def _transmission_edge(x, sigma, rho_rz=None, t_edge=T_EDGE):
+    """Per-z outermost radius where the synthetic transmission exp(-mu Sigma) = t_edge.
+
+    sigma is the synthetic radiograph Sigma(z, x) in CODE units (code density x code
+    length, from _synthetic_radiograph); it is converted to g/cm^2 and compared with the
+    ABSOLUTE level ln(1/t_edge)/MU_AL (#223).  Unlike the relative half-max of
+    _limb_edge, the level does not move with the slice's own peak, so a densifying
+    skin under a fixed surface does not move it from the core edge to the skin edge.
+    It follows the outermost material whose column reaches the level (see LIMITS at
+    MU_AL).  Slices that never reach it, or only within EDGE_GUARD_CELLS of the outer
+    boundary (an opaque, mass-filled vacuum), give NaN.  If rho_rz (code density,
+    (nz, nr) on the same radii as x) is given, slices whose edge cell holds less than
+    RHO_LIMB_MIN_GCC also give NaN: the level was then reached by a long chord through
+    vacuum or thin plasma, not at the liner's edge.
+    """
+    level = np.log(1.0 / float(t_edge)) / MU_AL
+    s_cgs = np.asarray(sigma, dtype=float) * DENSITY_CGS * LENGTH_CGS
+    nz = s_cgs.shape[0]
+    out = np.full(nz, np.nan)
+    for kz in range(nz):
+        s = s_cgs[kz]
+        idx = np.where(s >= level)[0]
+        if len(idx) == 0:
+            continue
+        hi = idx[-1]
+        if hi >= len(x) - 1 - EDGE_GUARD_CELLS:
+            continue                       # opaque vacuum column: no limb (NaN)
+        if rho_rz is not None and rho_rz[kz, hi] * DENSITY_CGS < RHO_LIMB_MIN_GCC:
+            continue                       # level reached in vacuum/thin plasma (NaN)
+        out[kz] = x[hi] + (level - s[hi]) / (s[hi + 1] - s[hi]) * (x[hi + 1] - x[hi])
+    return out
+
+
+def _rho_rz(d):
+    """phi-averaged density (nz, nr) in code units, as used by _synthetic_radiograph."""
+    return np.asarray(d["dens"], dtype=float).mean(axis=1)
+
+
+def _a_sb_edge(x, sigma, rho_rz):
+    """The limb trace a_sb is measured on (#223): the 50 % transmission edge."""
+    return _transmission_edge(x, sigma, rho_rz)
 
 
 def _contour_edge(d, rho_gcc=RHO_CONTOUR_GCC):
@@ -380,18 +475,22 @@ def _contour_threshold_spread(d, thresholds_gcc=CONTOUR_THRESHOLDS_GCC):
 
 def _trajectory(files):
     """Reduce a run's snapshots to (z, zn, times, R_liner, R_front, a_outer, rad_mod,
-    a_sb, a_sb_raw, a_contour).
+    a_sb, a_sb_raw, a_contour, n_nolimb).
 
     a_sb is the radiograph limb-edge spike-bubble amplitude [mm] band-limited to the
-    instrument resolution (#212) -- the quantity compared against Sinars.  a_sb_raw is
+    instrument resolution (#212) -- the quantity compared against Sinars.  The limb is
+    the 50 % transmission edge at the 6.151 keV backlighter (#223, _transmission_edge),
+    not the relative half-max of Sigma.  a_sb_raw is
     the unfiltered excursion, kept as a diagnostic: the gap between the two IS the
     grid-seeded content, so a widening gap under refinement is the tell.  a_contour
     (#222) is the paper's independent second observable: the FULL max - min radius of
-    the absolute rho = 0.1 g/cc density contour (Ellison SS3.1/Fig. 3).
+    the absolute rho = 0.1 g/cc density contour (Ellison SS3.1/Fig. 3).  n_nolimb is
+    the per-frame count of z slices with no limb (NaN edge, #223 guards); a_sb fills
+    such slices by interpolation, so a finite a_sb alone does not prove a full limb.
     """
     z = zn = None
     times, r_liner, r_front, a_outer, rad_mod = [], [], [], [], []
-    a_sb, a_sb_raw, a_contour = [], [], []
+    a_sb, a_sb_raw, a_contour, n_nolimb = [], [], [], []
     for fp in files:
         d = bin_convert.read_binary_as_athdf(fp)
         if z is None:
@@ -404,13 +503,14 @@ def _trajectory(files):
         r_front.append(float(np.nanmean(r_in)))
         a_outer.append(_mode_amp(r_out, zn, PERT_MODE))
         rad_mod.append(_radiograph_mod(xrad, sigma, zn, PERT_MODE))
-        edge = _limb_edge(xrad, sigma)
+        edge = _a_sb_edge(xrad, sigma, _rho_rz(d))        # #223: not the half-max limb
         a_sb.append(_spike_bubble_amp(edge, k_max=K_MAX_BAND))
         a_sb_raw.append(_spike_bubble_amp(edge))
+        n_nolimb.append(int(np.isnan(edge).sum()))
         a_contour.append(_contour_amp(_contour_edge(d)))
     return (z, zn, np.array(times), np.array(r_liner), np.array(r_front),
             np.array(a_outer), np.array(rad_mod), np.array(a_sb),
-            np.array(a_sb_raw), np.array(a_contour))
+            np.array(a_sb_raw), np.array(a_contour), np.array(n_nolimb))
 
 
 def _plot_snapshot(files, z):
@@ -442,7 +542,7 @@ def test_verify_maglif_b1_sinars_gpu():
     try:
         files = _run("maglif_b1_sinars")
         (z, zn, times, r_liner, r_front, a_outer, rad_mod, a_sb,
-         a_sb_raw, a_contour) = _trajectory(files)
+         a_sb_raw, a_contour, n_nolimb) = _trajectory(files)
 
         # Final snapshot is finite and stable (the implosion ran in cleanly, no blow-up).
         fin = bin_convert.read_binary_as_athdf(files[-1])
@@ -510,7 +610,7 @@ def test_verify_maglif_b1_sinars_gpu():
         # exactly 1-D (no axial structure) -- proving the growth comes from the seed, not
         # the numerics.  This is the binding control.
         cfiles = _run("maglif_b1_sinars_ctl", 0.0)
-        _, _, ctimes, cr_liner, _, ca_outer, _, _, _, _ = _trajectory(cfiles)
+        _, _, ctimes, cr_liner, _, ca_outer, _, _, _, _, _ = _trajectory(cfiles)
         assert ca_outer.max() < FLAT_TOL, (
             f"pert_amp=0 control developed axial structure (max a_outer="
             f"{ca_outer.max():.3e} >= {FLAT_TOL}); not 1-D without the seed"
@@ -557,13 +657,16 @@ def test_verify_maglif_b1_sinars_gpu():
                      "radiation, NOT strength; ADR-0011), filed as follow-up",
             )
             print(f"[B1] {res}  (reported, not asserted)")
-            print(f"[B1] faithful-SI spike-bubble peak amplitude {a_sb.max():.4f} mm "
+            # nanmax: late frames can have no limb once the vacuum column turns
+            # opaque or thin (#223 guards), giving NaN a_sb there.
+            sb_pk, sbr_pk = np.nanmax(a_sb), np.nanmax(a_sb_raw)
+            print(f"[B1] faithful-SI spike-bubble peak amplitude {sb_pk:.4f} mm "
                   f"(mode-4 fundamental peak {a_outer.max():.4f} mm; Sinars curve spans "
                   f"~{exp_span:.0f}x its seed)")
             # Band-limited vs raw: the gap IS the sub-instrument (grid-seeded) content.
             print(f"[B1] instrument band k<={K_MAX_BAND} ({RADIOGRAPH_RES_UM:.0f} um): "
-                  f"peak a_sb {a_sb.max():.4f} mm vs unfiltered {a_sb_raw.max():.4f} mm "
-                  f"({a_sb_raw.max() / max(a_sb.max(), 1.0e-30):.2f}x)")
+                  f"peak a_sb {sb_pk:.4f} mm vs unfiltered {sbr_pk:.4f} mm "
+                  f"({sbr_pk / max(sb_pk, 1.0e-30):.2f}x)")
             # #222: the paper's independent contour observable, reported next to a_sb,
             # with the threshold-insensitivity check (paper claims <10% over
             # 0.05-0.2 g/cc) evaluated at the a_contour peak snapshot.
@@ -596,6 +699,13 @@ def test_verify_maglif_b1_sinars_gpu():
         # rho=0.1 g/cc contour pins to the outer boundary, so later samples would freeze
         # round-off-sensitive / boundary artefacts rather than physics (#214 review).
         win = times <= T_VERIFY_MAX
+        # Checked before either baseline is written, so a failing check cannot leave a
+        # half-updated recapture.
+        lwin = times <= T_LIMB_MAX
+        assert np.all(n_nolimb[lwin] == 0), (
+            f"z slices with no limb (#223 guards) at t <= {T_LIMB_MAX} ns: "
+            f"{dict(zip(np.round(times[lwin], 1), n_nolimb[lwin]))}"
+        )
         harness.verify(
             "maglif_b1_sinars",
             times[win],
@@ -604,13 +714,22 @@ def test_verify_maglif_b1_sinars_gpu():
                 "R_front": r_front[win],
                 "a_outer": a_outer[win],
                 "rad_mod": rad_mod[win],
-                "a_sb": a_sb[win],
-                "a_sb_raw": a_sb_raw[win],
                 "a_contour": a_contour[win],
             },
             coord_label="t",
             xlabel="t [ns]",
             title="Faithful single-mode MRT (MagLIF benchmark 1): convergence + growth",
+            rtol=1.0e-4,
+            atol=1.0e-8,
+        )
+        # The radiograph limb has its own, shorter window (T_LIMB_MAX, #223 review).
+        harness.verify(
+            "maglif_b1_sinars_limb",
+            times[lwin],
+            {"a_sb": a_sb[lwin], "a_sb_raw": a_sb_raw[lwin]},
+            coord_label="t",
+            xlabel="t [ns]",
+            title="MagLIF benchmark 1: 50% transmission limb spike-bubble amplitude",
             rtol=1.0e-4,
             atol=1.0e-8,
         )
