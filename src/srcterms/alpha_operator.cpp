@@ -19,6 +19,7 @@
 #include "coordinates/coord_geometry.hpp"
 #include "coordinates/cell_locations.hpp"
 #include "bvals/bvals.hpp"
+#include "mesh/meshblock.hpp"
 #include "driver/parabolic_integrator.hpp"
 #include "srcterms/alpha_operator.hpp"
 
@@ -26,13 +27,14 @@ namespace hed {
 
 AlphaDiffusionOperator::AlphaDiffusionOperator(MeshBlockPack *pp, ParameterInput *pin,
     const DvceArray5D<Real> &cons, int ia, const DvceArray5D<Real> &dcoef,
-    Real v_alpha, bool axisym, int max_stages) :
+    Real v_alpha, bool axisym, int max_stages, Real v_out) :
   pmy_pack(pp),
   ia_(ia),
   dcoef_(dcoef),
   v_alpha_(v_alpha),
   axisym_(axisym),
   max_stages_(max_stages),
+  v_out_(v_out),
   flx_("alpha_op_flx", cons.extent_int(0), 1, cons.extent_int(2), cons.extent_int(3),
        cons.extent_int(4)),
   pbval_(nullptr),
@@ -68,6 +70,25 @@ Real AlphaFlux(Real el, Real er, Real dl, Real dr, Real dx, Real va) {
     f = (fs > 0.0) ? f/(1.0 + fabs(f)/fs) : 0.0;
   }
   return f;
+}
+
+//! \brief #293: a block face whose alphas leave under `boundary = outflow`: an open
+//! physical wall (reflect stays insulated: it is often a symmetry plane).
+KOKKOS_INLINE_FUNCTION
+bool OutflowFace(BoundaryFlag b) {
+  return (b == BoundaryFlag::outflow || b == BoundaryFlag::inflow ||
+          b == BoundaryFlag::diode || b == BoundaryFlag::vacuum ||
+          b == BoundaryFlag::user);
+}
+
+//! \brief #293: outward Marshak flux through an open wall from the boundary cell (energy
+//! e, diffusivity d, width h normal to the wall).  The wall value E_w follows from
+//! -d (E_w - e)/(h/2) = (v/2) E_w, so F = (v/2) e / (1 + v h/(4 d)): (v/2) e when the
+//! cell is optically thin, 2 d e/h (diffusion-limited) when it is thick, 0 for d = 0.
+KOKKOS_INLINE_FUNCTION
+Real MarshakFlux(Real e, Real d, Real h, Real vq) {
+  if (!(d > 0.0)) { return 0.0; }
+  return vq*fmax(e, 0.0)/(1.0 + vq*h/(2.0*d));
 }
 
 void AlphaDiffusionOperator::OperatorAction(const DvceArray5D<Real> &u_in,
@@ -116,6 +137,50 @@ void AlphaDiffusionOperator::OperatorAction(const DvceArray5D<Real> &u_in,
       f3(m,0,k,j,i) = AlphaFlux(u_in(m,ia,k-1,j,i), u_in(m,ia,k,j,i), dc(m,0,k-1,j,i),
                                 dc(m,0,k,j,i), size.d_view(m).dx3, va);
     });
+  }
+
+  // #293 outflow: at open physical faces the flux is the Marshak vacuum flux, with the
+  // wall value of E from a half-cell diffusive link (MarshakFlux), out of the domain
+  if (v_out_ > 0.0) {
+    const Real vq = 0.5*v_out_;
+    auto bcs = pmy_pack->pmb->mb_bcs;
+    par_for("alpha_out1", DevExeSpace(), 0, nmb1, ks, ke, js, je,
+    KOKKOS_LAMBDA(const int m, const int k, const int j) {
+      if (OutflowFace(bcs.d_view(m, BoundaryFace::inner_x1))) {
+        f1(m,0,k,j,is) = -MarshakFlux(u_in(m,ia,k,j,is), dc(m,0,k,j,is),
+                                       size.d_view(m).dx1, vq);
+      }
+      if (OutflowFace(bcs.d_view(m, BoundaryFace::outer_x1))) {
+        f1(m,0,k,j,ie+1) = MarshakFlux(u_in(m,ia,k,j,ie), dc(m,0,k,j,ie),
+                                        size.d_view(m).dx1, vq);
+      }
+    });
+    if (do2 && csys == CoordSystem::cartesian) {   // never on cylindrical phi faces
+      par_for("alpha_out2", DevExeSpace(), 0, nmb1, ks, ke, is, ie,
+      KOKKOS_LAMBDA(const int m, const int k, const int i) {
+        if (OutflowFace(bcs.d_view(m, BoundaryFace::inner_x2))) {
+          f2(m,0,k,js,i) = -MarshakFlux(u_in(m,ia,k,js,i), dc(m,0,k,js,i),
+                                       size.d_view(m).dx2, vq);
+        }
+        if (OutflowFace(bcs.d_view(m, BoundaryFace::outer_x2))) {
+          f2(m,0,k,je+1,i) = MarshakFlux(u_in(m,ia,k,je,i), dc(m,0,k,je,i),
+                                        size.d_view(m).dx2, vq);
+        }
+      });
+    }
+    if (!one_d && !two_d) {
+      par_for("alpha_out3", DevExeSpace(), 0, nmb1, js, je, is, ie,
+      KOKKOS_LAMBDA(const int m, const int j, const int i) {
+        if (OutflowFace(bcs.d_view(m, BoundaryFace::inner_x3))) {
+          f3(m,0,ks,j,i) = -MarshakFlux(u_in(m,ia,ks,j,i), dc(m,0,ks,j,i),
+                                       size.d_view(m).dx3, vq);
+        }
+        if (OutflowFace(bcs.d_view(m, BoundaryFace::outer_x3))) {
+          f3(m,0,ke+1,j,i) = MarshakFlux(u_in(m,ia,ke,j,i), dc(m,0,ke,j,i),
+                                        size.d_view(m).dx3, vq);
+        }
+      });
+    }
   }
 
   if (pbval_flux_ != nullptr) { pbval_flux_->CorrectFlux(flx_); }
@@ -180,6 +245,24 @@ Real AlphaDiffusionOperator::ExplicitStableDt() {
     if (three_d) { h = fmin(h, size.d_view(m).dx3); }
     mdt = fmin(mdt, h*h/d);
   }, Kokkos::Min<Real>(dtmin));
+  // #293 outflow: a boundary cell loses at most (v_out/2) E through a face of its width
+  // h (MarshakFlux), a decay rate up to v_out/(2h); with fac = 1/2, 1/4, 1/6 the bound
+  // fac*(4h/v_out) keeps the forward-Euler factor of that loss, added to the diffusion
+  // one, at most 2.  The
+  // cylindrical azimuthal faces never leak, so only x1, x3 (and Cartesian x2) count.
+  if (v_out_ > 0.0) {
+    Real hmin = static_cast<Real>(std::numeric_limits<float>::max());
+    const Real vo = v_out_;
+    Kokkos::parallel_reduce("alpha_newdt_out",
+    Kokkos::RangePolicy<>(DevExeSpace(), 0, pmy_pack->nmb_thispack),
+    KOKKOS_LAMBDA(const int m, Real &mh) {
+      Real h = size.d_view(m).dx1;
+      if (multi_d && csys == CoordSystem::cartesian) { h = fmin(h, size.d_view(m).dx2); }
+      if (three_d) { h = fmin(h, size.d_view(m).dx3); }
+      mh = fmin(mh, 4.0*h/vo);
+    }, Kokkos::Min<Real>(hmin));
+    dtmin = fmin(dtmin, hmin);
+  }
 #if MPI_PARALLEL_ENABLED
   MPI_Allreduce(MPI_IN_PLACE, &dtmin, 1, MPI_ATHENA_REAL, MPI_MIN, MPI_COMM_WORLD);
 #endif
