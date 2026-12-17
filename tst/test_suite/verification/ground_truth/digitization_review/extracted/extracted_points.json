@@ -85,7 +85,8 @@
         "t_ns": 69.9,
         "amp_mm": 0.9133
       }
-    ]
+    ],
+    "superseded_by": "extracted_points_v4.json (#338): this B1 series has a wrong x calibration (t = 1.88 + 0.8195 t_true) and includes two simulation squares; do not use"
   },
   "B5_BR_vs_preheat": {
     "figure": "z2977_rb.png",

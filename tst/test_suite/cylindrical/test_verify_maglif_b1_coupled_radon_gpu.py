@@ -14,7 +14,8 @@ the implied flux ``|F| <= c*efloor``) and re-projects ``erad`` back onto the flo
 the super-step, so a negative overshoot can no longer seed the runaway.  This test is the
 TDD red->green anchor for that fix EXERCISED RADIATION-ON on GPU for the first time: it
 flips FLD + matter-radiation coupling ON and asserts the radiation energy stays
-NaN-clean and non-negative through the full 70 ns Sinars window.
+NaN-clean and non-negative through 70 ns (the Sinars points to 67.7 ns; the last
+two, 79 and 83 ns, are beyond it since #338).
 
 The ``mhd/fld_efloor`` knob is the red/green selector:
   * RED   -- the DEFAULT 1e-30 == the old guard reproduces the NaN

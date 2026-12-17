@@ -37,7 +37,7 @@
       "oracle_kind": "experiment",
       "source": {
         "paper": "Measurements of magneto-Rayleigh-Taylor instability growth during the implosion of initially solid metal liners",
-        "figure": "single-mode MRT amplitude-vs-time radiograph figure, experiment ('+') series (sinars_mrt_growth_rate.png)",
+        "figure": "experiment ('+') series of the single-mode MRT amplitude-vs-time figure as replotted in Ellison et al., arXiv:2504.10760 (2025) (sinars_mrt_growth_rate.png; the replot also shows Sinars's simulation squares and FLASH); the data are Sinars 2011's measurements",
         "doi": "10.1063/1.3560911"
       },
       "points": [
