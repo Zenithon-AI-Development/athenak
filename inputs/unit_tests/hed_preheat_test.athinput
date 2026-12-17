@@ -1,0 +1,84 @@
+# AthenaK input for the constant-rate laser preheat deposition test
+# (unit_tests/hed_preheat_test, issue #235; srcterms/hed_sources.hpp).
+#
+# A static, field-free, uniform ideal-gas cylinder in a CLOSED box (r=0 axis, reflecting
+# outer wall, periodic phi and z) is heated by the <preheat> block.  The Python wrapper
+# (test_unit_hed_preheat_cpu.py) overrides the geometry/units per leg and passes the
+# analytic expectations (problem/expect_*) it computes independently from the deck.
+
+<comment>
+problem   = constant-rate preheat deposition test (#235)
+
+<job>
+basename  = hed_preheat_test
+
+<mesh>
+nghost    = 2
+nx1       = 64
+x1min     = 0.0
+x1max     = 1.0
+ix1_bc    = axis
+ox1_bc    = reflect
+
+nx2       = 1
+x2min     = 0.0
+x2max     = 0.5        # phi extent [rad]
+ix2_bc    = periodic
+ox2_bc    = periodic
+
+nx3       = 1
+x3min     = 0.0
+x3max     = 1.0
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<meshblock>
+nx1       = 64
+nx2       = 1
+nx3       = 1
+
+<coord>
+system    = cylindrical
+
+<units>
+length_cgs   = 1.0     # overridden by the SI leg
+density_cgs  = 1.0
+velocity_cgs = 1.0
+
+<time>
+evolution  = dynamic
+integrator = rk2
+cfl_number = 0.3
+nlim       = -1
+tlim       = 0.1
+ndiag      = 1000
+
+<mhd>
+eos         = ideal
+reconstruct = plm
+rsolver     = hlld
+gamma       = 1.6666666666666667
+nscalars    = 1        # scalar 0 = e_ele
+ele_pdv     = true     # ideal-gas 3T track: scalar 0 IS the electron energy
+eos_table   = inputs/ionmix/al-imx-004.cn4   # tabulated_3t leg only (wrapper: abs path)
+eos_mass_per_ion = 1.0 # tabulated_3t leg only (wrapper overrides with the Al value)
+
+<preheat>
+units     = code       # code | si (kJ, cm, ns)
+energy    = 0.8        # total energy over a full 2 pi turn
+radius    = 0.37       # preheat radius (not cell-aligned: exact r^2 overlap)
+z_min     = 0.0        # axial extent (z unresolved here: sets the volumetric rate)
+z_max     = 1.0
+t_start   = 0.013      # window start (inside a step: exact time overlap)
+duration  = 0.05       # window length (ends inside a step)
+f_ele     = 0.6        # electron share of the deposition
+
+<problem>
+rho0        = 1.0
+p0          = 0.1
+fele0       = 0.5      # initial e_ele / e_int
+check_eele_int = false # integrated e_ele check (legs without the PdV source)
+uniform     = false    # uniform leg: radius beyond the box -> analytic per-cell state
+expect_edep = 0.0      # analytic deposited energy (set by the wrapper)
+expect_eint = 0.0      # uniform leg: analytic final e_int (set by the wrapper)
+expect_eele = 0.0      # uniform leg: analytic final e_ele (set by the wrapper)

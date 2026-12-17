@@ -41,6 +41,9 @@ class FLDGreyOperator;
 class FLDMultigroupOperator;
 class AnisotropicConductionOperator;
 class ResistiveBphiOperator;
+namespace hed {
+class HEDSources;
+}
 
 // function ptr for user-defined MHD boundary functions enrolled in problem generator
 namespace mhd {
@@ -71,6 +74,7 @@ struct MHDTaskIDs {
   TaskID opseiq;     // e-i equilibration, full step (Lie path, #234)
   TaskID cplmgb;     // multigroup matter-radiation coupling, before (Strang, #230)
   TaskID cplmga;     // multigroup matter-radiation coupling, after  (Strang, #230)
+  TaskID hedsrc;     // operator-split HED energy sources (preheat #235), once per step
   TaskID irecv;
   TaskID copyu;
   TaskID flux;
@@ -278,6 +282,13 @@ class MHD {
   // byte-identical; the maglif faithful-B1 setup enables it.
   bool ele_pdv = false;
 
+  // Operator-split HED energy sources for the MagLIF benchmarks B5/B6 (srcterms/
+  // hed_sources.hpp): the constant-rate laser preheat deposition (#235, Ellison sec.
+  // 2.1.3).  Built only when a source block (<preheat>) exists in the input, so default
+  // runs allocate nothing, add no task and stay byte-identical.  Applied once per step
+  // in "before_timeintegrator" (HEDSourceStep).
+  hed::HEDSources *phed = nullptr;
+
   // Strang-split orchestration of the coupled timestep (#115/[B2], ADR-0009).  The active
   // stiff operator-split parabolic operators (FLD radiation, anisotropic conduction,
   // resistive B_phi -- built above) are grouped into one CompositeParabolicOperator PER
@@ -389,6 +400,8 @@ class MHD {
   TaskStatus EIEquilibrationHalf(Driver *d, int stage);   // #234, Strang half step
   TaskStatus EIEquilibrationFull(Driver *d, int stage);   // #234, Lie full step
   void ApplyEIEquilibration(const Real dt);
+  // ...in "before_timeintegrator" list (HED energy sources: preheat #235)
+  TaskStatus HEDSourceStep(Driver *d, int stage);
   // ...in "before_stagen_tl" task list
   TaskStatus InitRecv(Driver *d, int stage);
   // ...in "stagen_tl" task list

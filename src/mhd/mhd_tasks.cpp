@@ -24,6 +24,7 @@
 #include "diffusion/resistivity.hpp"
 #include "diffusion/conduction.hpp"
 #include "srcterms/srcterms.hpp"
+#include "srcterms/hed_sources.hpp"
 #include "bvals/bvals.hpp"
 #include "shearing_box/shearing_box.hpp"
 #include "shearing_box/orbital_advection.hpp"
@@ -129,6 +130,15 @@ void MHD::AssembleMHDTasks(std::map<std::string, std::shared_ptr<TaskList>> tl) 
                                                      id.cplmga);
     id.eiqa    = tl["after_timeintegrator"]->AddTask(&MHD::EIEquilibrationHalf, this,
                                                      id.cpla);
+  }
+
+  // operator-split HED energy sources (laser preheat, #235), once per step BEFORE the
+  // hyperbolic update (after the Strang before-half, when on), so the end-of-step
+  // ConsToPrim, NewTimeStep and outputs see the heated state.  phed is non-null only
+  // when a source block exists, so default runs add no task (byte-identical).
+  if (phed != nullptr) {
+    TaskID dep = strang_split ? id.strangb : id.savest;
+    id.hedsrc = tl["before_timeintegrator"]->AddTask(&MHD::HEDSourceStep, this, dep);
   }
 
   // assemble "before_stagen" task list
@@ -765,6 +775,18 @@ TaskStatus MHD::RecvFlux(Driver *pdrive, int stage) {
     tstat = pbval_u->RecvAndUnpackFluxCC(uflx);
   }
   return tstat;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn TaskStatus MHD::HEDSourceStep
+//! \brief Apply the gated HED energy sources (srcterms/hed_sources.hpp: laser preheat
+//! #235) once per step over [time, time+dt].  Runs in "before_timeintegrator", where
+//! pmesh->time is the start of the step and pmesh->dt the step about to be taken.
+
+TaskStatus MHD::HEDSourceStep(Driver * /*pdrive*/, int /*stage*/) {
+  if (phed == nullptr) { return TaskStatus::complete; }
+  phed->Apply(pmy_pack->pmesh->time, pmy_pack->pmesh->dt);
+  return TaskStatus::complete;
 }
 
 //----------------------------------------------------------------------------------------
