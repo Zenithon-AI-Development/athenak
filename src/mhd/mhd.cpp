@@ -34,6 +34,7 @@
 #include "diffusion/braginskii_transport.hpp"
 #include "diffusion/operator_si_calibration.hpp"
 #include "diffusion/local_resistivity.hpp"
+#include "radiation_fld/local_multigroup_opacity.hpp"
 #include "diffusion/resistive_bphi_operator.hpp"
 #include "driver/composite_parabolic_operator.hpp"
 #include "mhd/mhd.hpp"
@@ -360,7 +361,22 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
     // read the multigroup opacity table (group count + per-group Rosseland D)
     std::string mg_fname = pin->GetString("mhd","mgfld_opacity_file");
     opacity::MultigroupOpacity mg_table;
-    opacity::ReadIonmixOpacity(mg_fname, mg_table);
+    // #217: optionally read a real FLASH IONMIX .cn4 table (the same format the
+    // tabulated_3t EOS and the grey local opacity use; density axis rescaled to g/cc via
+    // eos_mass_per_ion).  Default false => the IONMIX-style text reader, byte-identical.
+    const bool mg_cn4 = pin->GetOrAddBoolean("mhd","mgfld_opacity_cn4",false);
+    if (mg_cn4) {
+      if (!pin->DoesParameterExist("mhd","eos_mass_per_ion")) {
+        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                  << std::endl << "<mhd> mgfld_opacity_cn4 needs eos_mass_per_ion [g] to"
+                  << " rescale the IONMIX density axis to g/cc" << std::endl;
+        std::exit(EXIT_FAILURE);
+      }
+      opacity::ReadIonmixCn4Opacity(mg_fname, mg_table,
+                                    pin->GetReal("mhd","eos_mass_per_ion"));
+    } else {
+      opacity::ReadIonmixOpacity(mg_fname, mg_table);
+    }
     Kokkos::realloc(erad_mg, nmb, mg_table.ngroups, ncells3, ncells2, ncells1);
     Real mg_c   = pin->GetOrAddReal("mhd","mgfld_c_light", 1.0);
     Real mg_rho = pin->GetOrAddReal("mhd","mgfld_rho_bg", 1.0);
@@ -394,6 +410,70 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
       Kokkos::deep_copy(mg_cpl_bounds, mg_table.group_bounds);
       Kokkos::realloc(mg_cpl_chi, mg_table.ngroups);
       InitMGCouplingChi(mg_table, mg_rho, mg_te);
+    }
+    if (mg_cn4) {
+      // #217: with the real (g/cc, cm^2/g) IONMIX table the frozen chi_g = rho_bg*kappa
+      // is in 1/cm; convert to 1/code-length (x length_cgs) so the frozen and the
+      // per-cell paths agree (OpacityCodeFromCgs).  mgfld_rho_bg is in g/cc here.
+      pmg_op->ScaleChi(pin->GetOrAddReal("units","length_cgs",1.0));
+      if (mgfld_coupling) {
+        // the #230 coupling's frozen Planck chi_P,g comes from the same table: same units
+        // (host mirror: nvcc forbids a device lambda in a constructor).
+        auto h_cpl = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), mg_cpl_chi);
+        const Real lcgs = pin->GetOrAddReal("units","length_cgs",1.0);
+        for (int g = 0; g < mg_table.ngroups; ++g) { h_cpl(g) *= lcgs; }
+        Kokkos::deep_copy(mg_cpl_chi, h_cpl);
+      }
+    }
+    // #217: per-cell per-group chi_g(rho,Te) in place of the frozen per-group scalar
+    // evaluated at the uniform (mgfld_rho_bg, mgfld_te_bg) background -- the multigroup
+    // analog of grey #204.  Requires the tabulated_3t closure for the per-cell Te --
+    // warn + ignore otherwise (the #183/#204 precedent).  Default off => byte-identical.
+    mgfld_opacity_local = pin->GetOrAddBoolean("mhd","mgfld_opacity_local",false);
+    if (mgfld_opacity_local && ((eqn_of_state.compare("tabulated_3t") != 0) || !mg_cn4)) {
+      std::cout << "### WARNING in " << __FILE__ << " at line " << __LINE__
+                << ": <mhd> mgfld_opacity_local=true ignored (requires eos=tabulated_3t"
+                << " and mgfld_opacity_cn4=true, a g/cc IONMIX table); multigroup FLD"
+                << " uses the frozen background chi_g." << std::endl;
+      mgfld_opacity_local = false;
+    }
+    if (mgfld_opacity_local) {
+      mgfld_opac_tbl = mg_table;   // shallow View copy, kept for the per-cell refresh
+      mgfld_opac_dens_cgs = pin->GetOrAddReal("units","density_cgs",1.0);
+      mgfld_opac_len_cgs  = pin->GetOrAddReal("units","length_cgs",1.0);
+      mgfld_chi_floor     = pin->GetOrAddReal("mhd","mgfld_chi_floor",1.0e-10);
+      if (!(mgfld_chi_floor > 0.0)) {
+        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                  << std::endl << "<mhd> mgfld_chi_floor must be > 0 (the harmonic face"
+                  << " mean divides by chi)" << std::endl;
+        std::exit(EXIT_FAILURE);
+      }
+      if (mgfld_coupling) {
+        std::cout << "### WARNING in " << __FILE__ << " at line " << __LINE__
+                  << ": <mhd> mgfld_opacity_local makes the transport chi_g per-cell,"
+                  << " but the mgfld_coupling absorption chi_P,g stays frozen at the"
+                  << " background state." << std::endl;
+      }
+      Kokkos::realloc(mgfld_chi_cell, nmb, mg_table.ngroups, ncells3, ncells2, ncells1);
+      // defined values until the first per-super-step refresh: the frozen chi_g (a
+      // per-group subview deep_copy -- nvcc forbids a device lambda in a constructor).
+      auto h_chi_g = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(),
+                                                         pmg_op->chi());
+      for (int g = 0; g < mg_table.ngroups; ++g) {
+        Kokkos::deep_copy(Kokkos::subview(mgfld_chi_cell, Kokkos::ALL, g, Kokkos::ALL,
+                                          Kokkos::ALL, Kokkos::ALL), h_chi_g(g));
+      }
+      pmg_op->EnableLocalChi(mgfld_chi_cell);
+      // own ghost exchange for chi_g (all groups batched): internal-face ghosts are taken
+      // from the neighbour's active cells so both blocks see the same face chi.
+      pbval_mgfld_chi = new MeshBoundaryValuesCC(ppack, pin, false);
+      pbval_mgfld_chi->InitializeBuffers(mg_table.ngroups);
+      if (ppack->pmesh->multilevel) {
+        int c1 = indcs.cnx1 + 2*(indcs.ng);
+        int c2 = (indcs.cnx2 > 1) ? (indcs.cnx2 + 2*(indcs.ng)) : 1;
+        int c3 = (indcs.cnx3 > 1) ? (indcs.cnx3 + 2*(indcs.ng)) : 1;
+        Kokkos::realloc(mgfld_chi_coarse, nmb, mg_table.ngroups, c3, c2, c1);
+      }
     }
   }
 
@@ -1093,6 +1173,7 @@ MHD::~MHD() {
   if (presb_op != nullptr) {delete presb_op;}
   if (pbval_resb_eta != nullptr) {delete pbval_resb_eta;}
   if (phed != nullptr) {delete phed;}
+  if (pbval_mgfld_chi != nullptr) {delete pbval_mgfld_chi;}
   for (auto *c : strang_comps) {delete c;}
   if (psrc!= nullptr) {delete psrc;}
   if (pcond != nullptr) {delete pcond;}
@@ -1168,6 +1249,21 @@ void MHD::RefreshResbEtaLocal() {
   Kokkos::deep_copy(e5, eta_resb);
   pbval_resb_eta->SyncParabolicGhosts(resb_eta5, resb_eta5_coarse);
   Kokkos::deep_copy(eta_resb, e5);
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn void MHD::RefreshMgfldLocalChi()
+//! \brief Re-fill the per-cell per-group extinction chi_g(rho,Te) of the multigroup FLD
+//! operator from the live conserved state (#217; radiation_fld/local_multigroup_opacity).
+//! Called once per multigroup super-step (per Strang half); internal-face ghosts are
+//! then exchanged so neighbouring blocks agree on the face chi.
+
+void MHD::RefreshMgfldLocalChi() {
+  radiationfld::RefreshMultigroupChiField(u0, nmhd, eos_tbl, mgfld_opac_tbl,
+                                          mgfld_opac_dens_cgs, mgfld_opac_len_cgs,
+                                          mgfld_chi_floor, pmy_pack->nmb_thispack,
+                                          mgfld_chi_cell);
+  pbval_mgfld_chi->SyncParabolicGhosts(mgfld_chi_cell, mgfld_chi_coarse);
 }
 
 }  // namespace mhd
