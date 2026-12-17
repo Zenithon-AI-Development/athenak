@@ -12,6 +12,10 @@ under ``mpirun -np 4`` with FOUR MeshBlocks, one per rank:
   * DT burn + alpha leg (cylindrical): the neutron yield and the burn-weighted T_i
     (nonlinear, MPI_Allreduce'd) must match the burn-only 0-D ODE as on one rank.
 
+  * #349 outflow leg: the uniform slab with Marshak walls (test_unit_hed_alpha_cpu
+    test_outflow_slab, weak coupling) on 4 ranks: the eout_a history column (reduced
+    over ranks with E_alpha/edep_a) closes the budget and follows the Robin wall loss.
+
 Oracle: Layer 1 -- analytic.  Exact mean decay of the manufactured mode; the independent
 0-D burn ODE of test_unit_hed_burn_cpu.
 
@@ -24,6 +28,7 @@ import os
 import numpy as np
 
 import test_suite.testutils as testutils
+from test_suite.unit_tests import test_unit_hed_alpha_cpu as alpha
 from test_suite.unit_tests import test_unit_hed_burn_cpu as burn
 
 NAME = "hed_alpha_test"
@@ -109,3 +114,15 @@ def test_alpha_amr_mpi(tmp_path):
     expect = 1.0 * vol * np.exp(-h["time"] / 0.4)
     rel = np.max(np.abs(h["E_alpha"] / expect - 1.0))
     assert rel < 1e-12, f"AMR E_alpha history off the exact mean decay by {rel:.2e}"
+
+
+def test_alpha_outflow_mpi():
+    """#349: outflow walls on 4 ranks: eout_a closes the budget, follows the Robin loss
+    (the serial weak-coupling leg's gate, 1e-3 of E_alpha(0))."""
+    d, t = 5.0, 0.2
+    h = _build_and_run([
+        "units/velocity_cgs=1.0e9", "problem/profile=uniform", f"alpha/diff_coef={d}",
+        "alpha/tau=1.0e30", "alpha/flux_limit=false", "mesh/ix1_bc=outflow",
+        "mesh/ox1_bc=outflow", "mesh/nx1=64", "meshblock/nx1=16", f"time/tlim={t}",
+        "time/dt_max=0.002", "alpha/boundary=outflow"])
+    alpha.check_eout_history(h, alpha.V_ALPHA / 1.0e9, d, 1e-3)
