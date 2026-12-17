@@ -57,7 +57,9 @@ is UNDER-RESOLVED: the refined (432) and 2x (576) legs converge to rho~16.1 (a s
 better-resolved stagnation; #195 bracket), so the gate binds convergence on that pair.
 Re-enabling FLD+mrad in this gate is gated on #194.
 
-Measured radiation-OFF behaviour (this fix, full 70 ns window): paper res is WEAK and
+Measured radiation-OFF behaviour (this fix, full 70 ns window; measured before #283
+turned on the deck's e-i exchange, so the figures below are pre-#283): paper res is
+WEAK and
 monotone --
 rho_max 1.0 -> 2.89, seeded mode grows 1.92x (a_outer 0.0208 -> 0.0400 mm, still rising at
 t=70), div(B)
