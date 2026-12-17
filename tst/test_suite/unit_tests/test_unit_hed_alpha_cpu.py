@@ -37,10 +37,15 @@ deposition equation, the cgs Spitzer drag formula and the independent burn ODE.
 import math
 import os
 
+import sys
+
 import numpy as np
 
 import test_suite.testutils as testutils
 from test_suite.unit_tests import test_unit_hed_burn_cpu as burn
+
+sys.path.insert(0, os.path.join(testutils._repo_root(), "vis", "python"))
+import athena_read  # noqa: E402
 
 NAME = "hed_alpha_test"
 A, B, D, TAU = 1.0, 0.5, 0.05, 0.4
@@ -264,6 +269,9 @@ def test_step_limiter():
 
 
 # ---- #293: mesh refinement and outflow walls ------------------------------------------
+# #349: the outflow legs also read the user history: eout_a closes E_alpha + edep_a +
+# eout_a = E_alpha(0) and follows the Robin wall loss at every output time (also on 4
+# ranks in test_unit_hed_alpha_mpicpu.py).
 SMR_BLOCKS = """
 <mesh_refinement>
 refinement = static
@@ -382,8 +390,40 @@ def robin_mean(v, d, t, nterms=200):
     return total
 
 
-def _outflow_errs(d, t, nxs):
-    """Run the uniform slab with outflow walls at each nx; check the eout tally."""
+def _alpha_hist():
+    """The pgen's user history (AppendBurnHistory columns) as a dict of arrays (_run
+    removes the previous run's file first)."""
+    return athena_read.hst(os.path.join(_rundir(), f"{NAME}.user.hst"))
+
+
+def check_eout_history(h, v, d, gate):
+    """#349: the outflow run's history carries eout_a, and it accounts for the energy
+    that left.
+
+    Closure (no burn, tau -> inf): E_alpha + edep_a + eout_a = E_alpha(0) at every row
+    to round-off.  eout_a is the tallied drop of the same E_a integral, so this checks
+    the column wiring, scaling and rank reduction, not the physics.  The physics check:
+    eout_a(t) = (box volume 0.5) x (1 - mean_Robin(t)), the energy the continuum solution
+    has lost through the Marshak walls, at every output time (not only the end), within
+    the final-mean gate of the same leg, here relative to E_alpha(0).  By the closure
+    this is the volume-mean check of #293 applied at each output time; an independent
+    per-face wall-flux tally is a follow-up."""
+    assert "eout_a" in h, f"outflow history lacks eout_a (columns {list(h.keys())})"
+    e0 = h["E_alpha"][0]
+    assert abs(e0 - 0.5) < 1e-12 and h["eout_a"][0] == 0.0
+    total = h["E_alpha"] + h["edep_a"] + h["eout_a"]
+    assert np.max(np.abs(total / e0 - 1.0)) < 1e-12, "E_alpha+edep_a+eout_a != E_alpha(0)"
+    worst = 0.0
+    for tk, ek in zip(h["time"][1:], h["eout_a"][1:]):
+        lost = 0.5 * (1.0 - robin_mean(v, d, tk))
+        worst = max(worst, abs(ek - lost) / 0.5)
+    print(f"### #349 eout_a vs Robin D={d}: worst |eout_a - lost|/E0 = {worst:.3e}")
+    assert worst < gate, f"eout_a off the Robin wall loss by {worst:.2e} of E0"
+
+
+def _outflow_errs(d, t, nxs, gate=None):
+    """Run the uniform slab with outflow walls at each nx; check the eout tally (and,
+    with gate, the #349 history columns on the finest run)."""
     v = V_ALPHA / 1.0e9
     common = ["units/velocity_cgs=1.0e9", "problem/profile=uniform",
               f"alpha/diff_coef={d}", "alpha/tau=1.0e30", "alpha/flux_limit=false",
@@ -400,6 +440,12 @@ def _outflow_errs(d, t, nxs):
               f"eout {eout:.8e}")
         # the tallied escape equals the energy lost from the box (volume 1 x 0.5 x 1)
         assert abs(eout / ((1.0 - mean) * 0.5) - 1.0) < 1e-9, "eout_alpha tally"
+    if gate is not None:
+        check_eout_history(_alpha_hist(), v, d, gate)
+        eout_file = float(np.loadtxt(os.path.join(_rundir(), "hed_alpha_eout.txt")))
+        assert abs(_alpha_hist()["eout_a"][-1] / eout_file - 1.0) < 1e-12, (
+            "eout_a history column != the pgen's eout_alpha"
+        )
     return exact, errs, common
 
 
@@ -413,11 +459,11 @@ def test_outflow_slab(tmp_path):
     the operator conserves energy across refinement with open walls.  The tallied escape
     equals the loss (bookkeeping), and the insulated default and reflect walls under
     outflow keep the mean exactly."""
-    exact, errs, common = _outflow_errs(5.0, 0.2, (32, 64))
+    exact, errs, common = _outflow_errs(5.0, 0.2, (32, 64), gate=1e-3)
     assert 1.0 - exact > 0.05, "the walls should remove a few % of the alpha energy"
     assert errs[1] < 1e-3, f"outflow mean off the Robin solution by {errs[1]:.2e}"
     assert errs[1] < 0.5 * errs[0], f"outflow error does not fall with resolution: {errs}"
-    exact, errs, _ = _outflow_errs(0.325, 0.2, (32, 64))
+    exact, errs, _ = _outflow_errs(0.325, 0.2, (32, 64), gate=2e-3)
     assert 1.0 - exact > 0.1, "strong coupling should remove > 10%"
     assert errs[1] < 2e-3, f"strong-coupling mean off the Robin solution by {errs[1]:.2e}"
     assert 3.0 < errs[0] / errs[1] < 5.0, f"wall error not second order: {errs}"
@@ -432,6 +478,8 @@ def test_outflow_slab(tmp_path):
     _run(common + ["mesh/nx1=64"])
     mean, _ = np.loadtxt(os.path.join(_rundir(), "hed_alpha_modes.txt"))
     assert abs(mean - 1.0) < 1e-12, "insulated walls must keep the alpha energy"
+    # #349: insulated walls keep the pre-#349 history layout (no eout_a column)
+    assert "eout_a" not in _alpha_hist(), "eout_a written without outflow walls"
     refl = [c for c in common if "_bc=" not in c]
     _run(refl + ["mesh/nx1=64", "mesh/ix1_bc=reflect", "mesh/ox1_bc=reflect",
                  "alpha/boundary=outflow"])

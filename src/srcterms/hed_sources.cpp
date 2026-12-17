@@ -723,6 +723,12 @@ void HEDSources::InitBurnSpecies() {
 //!   bw_Ti     burn-weighted ion temperature [keV]  (Ellison Eq. 24, neutron-weighted)
 //!   bw_p      burn-weighted gas pressure [code]
 //!   bw_rho    burn-weighted density [code]
+//!  and with <alpha> on (#240):
+//!   E_alpha   alpha energy still in flight, sum E_a dV  (full turn)
+//!   edep_a    cumulative alpha energy deposited into the plasma (full turn)
+//!   eout_a    #349, only with <alpha> boundary = outflow: cumulative alpha energy that
+//!             left through the open walls (full turn), so that with outflow
+//!             E_alpha + edep_a + eout_a still closes on the alpha energy made
 //!  The tallies are reduced over ranks HERE (MPI_Allreduce: the averages are nonlinear)
 //!  and written on rank 0 only, so history.cpp's cross-rank SUM leaves them exact.
 //!  Collective: every rank must call it.
@@ -774,16 +780,22 @@ void HEDSources::AppendBurnHistory(HistoryData *pdata) {
         l += u0(m,ia,k,j,i)*CellVolume(csys, size.d_view(m).dx1, size.d_view(m).dx2,
                                        size.d_view(m).dx3, rm, rp);
       }, Kokkos::Sum<Real>(ea));
-    Real glba[2] = {ea, edep_alpha};
+    Real glba[3] = {ea, edep_alpha, eout_alpha};
 #if MPI_PARALLEL_ENABLED
-    Real loca[2] = {ea, edep_alpha};
-    MPI_Allreduce(loca, glba, 2, MPI_ATHENA_REAL, MPI_SUM, MPI_COMM_WORLD);
+    Real loca[3] = {ea, edep_alpha, eout_alpha};
+    MPI_Allreduce(loca, glba, 3, MPI_ATHENA_REAL, MPI_SUM, MPI_COMM_WORLD);
 #endif
     int na = pdata->AppendColumns(2, "alpha");
     pdata->label[na+0] = "E_alpha";
     pdata->label[na+1] = "edep_a";
     pdata->hdata[na+0] = root ? scale*glba[0] : 0.0;
     pdata->hdata[na+1] = root ? scale*glba[1] : 0.0;
+    // #349: the outflow wall tally (insulated walls keep the old column layout)
+    if (alpha_outflow_) {
+      int ne = pdata->AppendColumns(1, "alpha outflow");
+      pdata->label[ne] = "eout_a";
+      pdata->hdata[ne] = root ? scale*glba[2] : 0.0;
+    }
   }
   for (int n=pdata->nhist; n<NHISTORY_VARIABLES; ++n) { pdata->hdata[n] = 0.0; }
 }

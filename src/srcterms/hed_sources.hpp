@@ -75,8 +75,13 @@
 //!    D: v_a^2 tau_s/3 with the mean free path capped at mfp_max (default), a constant,
 //!    or none.  n_e = rho/m_fuel everywhere (the pusher is treated as fuel-like) and
 //!    ln Lambda is a constant knob.  Physical boundaries are insulated (no alpha
-//!    escape).  With alpha on, the history column edep_tn counts ALL charged-product
-//!    energy made, including the alpha energy still in flight (E_alpha).  The paper
+//!    escape) unless `<alpha> boundary = outflow` (#293).  With alpha on, the history
+//!    column edep_tn counts ALL charged-product energy made, including the alpha energy
+//!    still in flight (E_alpha); E_alpha + edep_a (+ eout_a, the energy that left
+//!    through outflow walls, a column written only with boundary = outflow, #349)
+//!    accounts for the DT alpha share of it.  Like the burn tallies, edep_a and eout_a
+//!    are per run (not in restart files): after a restart they count from zero while
+//!    E_alpha carries on.  The paper
 //!    gives no formulas for its model (this matches the model class, not FLASH's exact
 //!    rates).
 //!
