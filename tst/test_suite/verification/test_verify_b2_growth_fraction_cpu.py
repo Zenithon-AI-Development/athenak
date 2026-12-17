@@ -278,3 +278,235 @@ def test_b2_growth_fraction_overlay_writes_png_cpu(tmp_path):
         xlabel="t [ns]", title="B2 growth fraction (test)", outdir=str(tmp_path))
     assert os.path.isfile(out)
     assert os.path.getsize(out) > 0
+
+
+# ---- #263: McBride-faithful BULK spike/bubble reduction ------------------------------
+def _liner_field(r_out, nr=288, rmax=3.6, rho=1.0):
+    """Uniform-density liner (rho in every cell the surface r_out(z) reaches into).
+
+    The partial surface cell carries the full density: the reduction itself clips the
+    spike region at the sub-cell r_out(z), so the geometry is exact by construction.
+    """
+    dr = rmax / nr
+    r = (np.arange(nr) + 0.5) * dr
+    dens = np.where((r - 0.5 * dr)[None, :] < np.asarray(r_out)[:, None], rho, 0.0)
+    return r, dens
+
+
+def _sine_com_oracle(R, a, r_b):
+    """Independent oracle: cylindrical centre of mass of the material between r_b and
+    the surface R + a sin(theta), by quadrature of the closed-form radial integrals
+    int r^2 dr = (top^3 - r_b^3)/3 and int r dr = (top^2 - r_b^2)/2 over one period
+    (2e6-point periodic rectangle rule, spectrally accurate away from the clip; the
+    clip kink at r_b costs < 1e-12 here).  numpy only: CI installs no scipy."""
+    t = np.linspace(0.0, 2.0 * math.pi, 2_000_000, endpoint=False)
+    top = np.maximum(R + a * np.sin(t), r_b)
+    return float(np.sum(top ** 3 - r_b ** 3) / 3.0 / (np.sum(top ** 2 - r_b ** 2) / 2.0))
+
+
+def test_b2_bulk_single_mode_matches_analytic_cpu():
+    """A single resolved sinusoid r_out = R + a sin(k z) on a uniform liner: the
+    dominant-bubble edge is the trough (R - a, up to the half-zone axial sampling of
+    the trough) and the spike radius is the analytic centre of mass of the material
+    beyond it (dense-quadrature oracle, independent of the cell-sum implementation) --
+    about 0.75 a above the bubble, NOT the 2 a crest-to-trough excursion of max/min."""
+    R, a, nz, k = 3.0, 0.05, 128, 4
+    z = (np.arange(nz) + 0.5) / nz
+    r_out = R + a * np.sin(2.0 * np.pi * k * z)
+    for nr in (144, 1152):
+        r, rho = _liner_field(r_out, nr=nr)
+        assert mb2.dominant_mode(r_out, k_max=53) == k
+        sp, bu = mb2.bulk_spike_bubble(r, rho, r_out, k_max=53)
+        # Troughs fall half a zone off the sampled z: cos(pi k / nz) sampling factor.
+        assert bu == pytest.approx(R - a * math.cos(math.pi * k / nz), abs=1.0e-9)
+        # Only the small midpoint error of int r^2 dr remains (no cell-width bias).
+        assert sp == pytest.approx(_sine_com_oracle(R, a, bu), abs=3.0e-5)
+        assert (sp - bu) / a == pytest.approx(0.75, abs=0.02)
+    # The raw extrema the bulk measure replaces see the full crest-to-trough excursion.
+    xs, xb = mb2.outer_surface_extrema(r_out, k_max=53)
+    assert (xs - xb) / a == pytest.approx(2.0, abs=0.01)
+
+
+def test_b2_bulk_flat_surface_gives_nan_growth_fraction_cpu():
+    """A flat (1-D) surface: no spike structure, R_spike == R_bubble == r_out exactly
+    (FFT round-off in the bubble edge is snapped), so the t=0 growth fraction with
+    R0 = (R_spike + R_bubble)/2 is nan (0/0, 'no convergence yet'), never 1 or 2."""
+    for nz in (48, 128):
+        for v in (3.4688, 3.49995, 3.40001):
+            r_out = np.full(nz, v)
+            r, rho = _liner_field(r_out, nr=64)
+            sp, bu = mb2.bulk_spike_bubble(r, rho, r_out, k_max=53)
+            assert bu == pytest.approx(v, abs=1.0e-12)
+            assert sp == bu
+            assert math.isnan(mb2.growth_fraction(sp, bu, 0.5 * (sp + bu)))
+
+
+def test_b2_bulk_ignores_off_tip_needles_cpu():
+    """One-zone needles (a dip and a spike) AWAY from the bubble tips -- the pointwise
+    extremes that inflate max/min -- leave the dominant-bubble edge almost unchanged
+    and move the spike centre of mass only by their small mass share, while the extrema
+    jump by the needle size.  (A needle sitting ON a tip and inside the instrument band
+    is read as-is: a radiograph would resolve it.)"""
+    R, a, nz, k = 3.0, 0.05, 128, 4
+    z = (np.arange(nz) + 0.5) / nz
+    clean = R + a * np.sin(2.0 * np.pi * k * z)
+    needles = clean.copy()
+    needles[3] = R - 0.3          # dip away from any trough (troughs near zones 23/55/..)
+    needles[40] = R + 0.3         # spike away from any crest
+    r, rho_c = _liner_field(clean, nr=576)
+    _, rho_n = _liner_field(needles, nr=576)
+    sp_c, bu_c = mb2.bulk_spike_bubble(r, rho_c, clean)
+    sp_n, bu_n = mb2.bulk_spike_bubble(r, rho_n, needles)
+    xs_c, xb_c = mb2.outer_surface_extrema(clean)
+    xs_n, xb_n = mb2.outer_surface_extrema(needles)
+    assert (xs_n - xb_n) - (xs_c - xb_c) > 0.4          # extrema eat both needles
+    # The needles leak into the low-passed trough positions only at O(needle/nz).
+    assert abs(bu_n - bu_c) < 0.15 * a
+    # The spike CoM moves by the needle's mass share only (a 0.3 mm needle one zone
+    # wide is ~5 % of the spike mass, sitting ~0.17 mm out): a ~20 % change, versus
+    # the ~600 % change of the max/min excursion.
+    d_bulk = abs((sp_n - bu_n) - (sp_c - bu_c)) / (sp_c - bu_c)
+    d_ext = ((xs_n - xb_n) - (xs_c - xb_c)) / (xs_c - xb_c)
+    assert d_bulk < 0.25
+    assert d_bulk < 0.05 * d_ext
+
+
+def test_b2_bulk_converges_under_grid_noise_cpu():
+    """Grid-seeded structure (independent per-zone surface noise of FIXED amplitude, so
+    a finer grid carries MORE independent noise modes) inflates the band-limited max/min
+    excursion (the #229 extreme-value pathology; the band limit only caps it) while the
+    bulk amplitude's error SHRINKS with refinement (only the noise inside the dominant
+    bubble shape, k <= 3 k_dom, reaches the edge, and the spike CoM averages every
+    zone).  Oracle: the analytic noiseless single-mode values (bubble R - a cos(pi
+    k/nz), spike from the quadrature centre of mass), not the implementation.  Averaged
+    over seeds so the trend is not a single draw."""
+    R, a, k, sig = 3.0, 0.05, 4, 0.01
+    rng = np.random.default_rng(263)
+    excess_bulk, excess_ext = [], []
+    for nz in (48, 128, 512):
+        z = (np.arange(nz) + 0.5) / nz
+        clean = R + a * np.sin(2.0 * np.pi * k * z)
+        bu_ref = R - a * math.cos(math.pi * k / nz)
+        amp_ref = _sine_com_oracle(R, a, bu_ref) - bu_ref
+        eb, ee = [], []
+        for _ in range(12):
+            noisy = clean + sig * rng.standard_normal(nz)
+            r, rho_n = _liner_field(noisy, nr=576)
+            sp_n, bu_n = mb2.bulk_spike_bubble(r, rho_n, noisy, k_max=53)
+            eb.append(abs((sp_n - bu_n) - amp_ref) / amp_ref)
+            xs_n, xb_n = mb2.outer_surface_extrema(noisy, k_max=53)
+            ee.append(((xs_n - xb_n) - 2.0 * a) / (2.0 * a))
+        excess_bulk.append(float(np.mean(eb)))
+        excess_ext.append(float(np.mean(ee)))
+    # Band-limited extrema: inflated by the extreme-value statistic at every resolution
+    # (the band limit stops the divergence above Nyquist 53, not the inflation).
+    assert min(excess_ext) > 0.15, excess_ext
+    # Bulk: small, and decreasing under refinement (sig / a = 20 % per zone).
+    assert max(excess_bulk) < 0.1, excess_bulk
+    assert excess_bulk[-1] < excess_bulk[0], excess_bulk
+    assert excess_bulk[-1] < 0.25 * excess_ext[-1], (excess_bulk, excess_ext)
+    print(f"[#263] grid-noise excess bulk {excess_bulk} vs band-limited extrema "
+          f"{excess_ext} (nz 48/128/512)")
+
+
+def test_b2_bulk_bubble_edge_continuous_across_mode_ties_cpu():
+    """On a broadband multimode surface (the gate's participation is 8-11) a 1 %
+    amplitude jitter -- enough to swap which of two near-tied modes is the argmax --
+    moves the dominant-bubble edge by a small fraction of the surface rms: the mode
+    weighting is continuous, it does not jump with the argmax (review of #263)."""
+    rng = np.random.default_rng(2)
+    nz = 96
+    z = np.arange(nz) / nz
+    shifts = []
+    for _ in range(100):
+        amps = 1.0 + 0.05 * rng.standard_normal(19)
+        ph = rng.uniform(0.0, 2.0 * np.pi, 19)
+        amps2 = amps * (1.0 + 0.01 * rng.standard_normal(19))
+        tr = [3.0 + sum(0.01 * aa[i] * np.cos(2.0 * np.pi * (i + 2) * z + ph[i])
+                        for i in range(19)) for aa in (amps, amps2)]
+        b1_, b2_ = (mb2.dominant_bubble_radius(t, k_max=53) for t in tr)
+        shifts.append(abs(b1_ - b2_) / np.std(tr[0]))
+    assert max(shifts) < 0.1, max(shifts)
+
+
+def test_b2_dominant_mode_ignores_nyquist_zigzag_cpu():
+    """The Nyquist bin (an odd-even zone zigzag) is excluded from the mode spectrum:
+    a zigzag of about half the seeded amplitude must not be called the dominant mode
+    (its rfft magnitude is not doubled like the other bins)."""
+    nz = 48
+    i = np.arange(nz)
+    z = i / nz
+    tr = 3.0 + 0.05 * np.sin(2.0 * np.pi * 4 * z) + 0.03 * np.where(i % 2 == 0, 1.0, -1.0)
+    assert mb2.dominant_mode(tr, k_max=53) == 4
+    ks, amps = mb2.mode_spectrum(tr, k_max=53)
+    assert ks.max() == nz // 2 - 1
+    assert amps[list(ks).index(4)] == pytest.approx(0.05, rel=1.0e-9)
+
+
+def test_b2_bulk_nan_handling_cpu():
+    """NaN interface zones are interpolated for the bubble edge and contribute no spike
+    material; an all-NaN trace gives (nan, nan)."""
+    R, a, nz = 3.0, 0.05, 64
+    z = (np.arange(nz) + 0.5) / nz
+    r_out = R + a * np.sin(2.0 * np.pi * 2 * z)
+    r, rho = _liner_field(r_out, nr=576)
+    holed = r_out.copy()
+    holed[5] = float("nan")
+    sp, bu = mb2.bulk_spike_bubble(r, rho, holed)
+    sp0, bu0 = mb2.bulk_spike_bubble(r, rho, r_out)
+    assert bu == pytest.approx(bu0, abs=2.0e-3)
+    assert sp == pytest.approx(sp0, abs=2.0e-3)
+    sp_n, bu_n = mb2.bulk_spike_bubble(r, rho, np.full(nz, np.nan))
+    assert math.isnan(sp_n) and math.isnan(bu_n)
+
+
+def _analytic_bubble_oracle(f, k):
+    """Independent oracle: mean over the k bubbles of the local minimum of the analytic
+    surface f(z), z in [0, 1), each found by dense sampling (2e5 points) inside one
+    wavelength window centred on the k-mode trough, refined by a parabola through the
+    best sample and its neighbours (numpy only, not the reduction; CI has no scipy)."""
+    lam = 1.0 / k
+    mins = []
+    for j in range(k):
+        zc = (j + 0.75) * lam                      # trough of sin(2 pi k z)
+        zz = np.linspace(zc - 0.5 * lam, zc + 0.5 * lam, 200_001)
+        fz = f(zz)
+        i = int(np.clip(np.argmin(fz), 1, zz.size - 2))
+        f0, f1, f2 = fz[i - 1], fz[i], fz[i + 1]
+        den = f0 - 2.0 * f1 + f2
+        mins.append(f1 - 0.125 * (f2 - f0) ** 2 / den if den > 0.0 else f1)
+    return float(np.mean(mins))
+
+
+@pytest.mark.parametrize("k1_amp, k_mrt, k2, a2", [
+    (0.0, 4, 12, 0.02),     # in-band secondary mode crest beside the bubble (review #1)
+    (0.0, 4, 12, 0.035),
+    (0.06, 8, 0, 0.0),      # box-scale k=1 hump larger than the MRT mode (review #2)
+])
+def test_b2_bubble_edge_follows_real_bubbles_cpu(k1_amp, k_mrt, k2, a2):
+    """The dominant-bubble edge is the depth of the REAL bubbles of the dominant train,
+    also when an in-band secondary mode moves/deepens them or a box-scale k=1 mode is
+    larger than the MRT mode.  Oracle: the analytic surface's local minima (dense
+    numpy search)."""
+    nz, a = 512, 0.05
+
+    def f(z):
+        return (3.0 + a * np.sin(2.0 * np.pi * k_mrt * z)
+                + a2 * np.sin(2.0 * np.pi * k2 * z) + k1_amp * np.sin(2.0 * np.pi * z))
+
+    z = np.arange(nz) / nz
+    bu = mb2.dominant_bubble_radius(f(z), k_max=53)
+    assert bu == pytest.approx(_analytic_bubble_oracle(f, k_mrt), abs=0.05 * a)
+
+
+def test_b2_bubble_edge_ignores_grid_zigzag_cpu():
+    """An odd-even zone zigzag (the grid Nyquist mode, inside the instrument band at the
+    CPU gate) shifts every bubble tip coherently when nz/k is even; it must not move
+    the dominant-bubble edge (review #3).  Oracle: the zigzag-free analytic trough."""
+    nz, a, k = 48, 0.05, 4
+    i = np.arange(nz)
+    clean = 3.0 + a * np.sin(2.0 * np.pi * k * (i + 0.5) / nz)
+    ref = 3.0 - a * math.cos(math.pi * k / nz)
+    for sgn in (1.0, -1.0):
+        zz = clean + sgn * 0.01 * np.where(i % 2 == 0, 1.0, -1.0)
+        assert mb2.dominant_bubble_radius(zz, k_max=53) == pytest.approx(ref, abs=1.0e-9)

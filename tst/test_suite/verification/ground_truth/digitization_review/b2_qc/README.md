@@ -59,8 +59,10 @@ Spike/bubble definitions (paper text, for reduction faithfulness): the radiograp
 dominant MRT bubbles in the Abel-inverted volume-density images, and the *spike* radius
 is the **center-of-mass of the trailing MRT spike structure** — not raw per-zone
 extrema. The synthetic reduction band-limits the interface trace to the instrument band
-(k <= 53 across the 1.6 mm axial extent) before taking extrema (#229, mirroring the
-#212 B1 fix).
+(k <= 53 across the 1.6 mm axial extent; #229, mirroring the #212 B1 fix) and, since
+#263, measures those bulk quantities (`mcbride_b2_anchor.bulk_spike_bubble`: bubble edge
+read at the troughs of the dominant modes, spike = cylindrical centre of mass of the
+material between that edge and the liner/vacuum surface) instead of max/min.
 
 ## Attribution evidence (#229 AC#1)
 

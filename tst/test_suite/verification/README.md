@@ -207,8 +207,10 @@ amplitude-vs-time curve to digitize and the authors disclaim absolute-time compa
 The **Stage-2 soft quantitative anchor** (#155 [B2-S2]) rides on that same faithful run and
 is strictly **report-only** (it never asserts, so it cannot fail the test):
 
-* `mcbride_b2_anchor.py` holds the pure reductions: `outer_surface_extrema` (R_spike=max,
-  R_bubble=min of the driven interface), `growth_fraction(R_spike,R_bubble,R0)`,
+* `mcbride_b2_anchor.py` holds the pure reductions: `bulk_spike_bubble` (#263: McBride's
+  bulk definitions -- R_bubble = dominant-bubble edge, R_spike = centre of mass of the
+  material beyond it; the compared value), `outer_surface_extrema` (band-limited
+  max/min, #229; now a printed diagnostic only), `growth_fraction(R_spike,R_bubble,R0)`,
   `convergence_x(R_bubble,R0)`, and `linear_law`/`fit_laws` for the McBride printed fits.
 * `growth_fraction = (R_spike-R_bubble)/(R0-R_bubble)` at deepest convergence is compared
   via the scalar oracle against the committed McBride band **[0.05, 0.15]** (datum
