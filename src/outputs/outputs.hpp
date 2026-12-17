@@ -8,6 +8,8 @@
 //! \file outputs.hpp
 //  \brief provides classes to handle ALL types of data output
 
+#include <cstdlib>
+#include <iostream>
 #include <string>
 #include <vector>
 
@@ -16,10 +18,14 @@
 #include "athena.hpp"
 #include "io_wrapper.hpp"
 
-#define NHISTORY_VARIABLES 20
-#if NHISTORY_VARIABLES > NREDUCTION_VARIABLES
-    #error NHISTORY > NREDUCTION in outputs.hpp
-#endif
+// Maximum number of history columns per HistoryData block (#348).  The built-in hydro/
+// MHD histories reduce their columns through array_sum::GlobalSum (NREDUCTION_VARIABLES
+// entries) and check nhist <= NREDUCTION_VARIABLES themselves; user histories fill
+// hdata[] directly and may use up to NHISTORY_VARIABLES columns (the maglif history with
+// every block on needs 24: cons 8 with radiation + circuit 4 + BR 4 + burn 6 + alpha 2;
+// it was 20).  Append columns with HistoryData::AppendColumns, which refuses to overrun
+// the arrays.
+#define NHISTORY_VARIABLES 32
 
 #define NOUTPUT_CHOICES 153
 // choices for output variables used in <ouput> blocks in input file
@@ -188,6 +194,23 @@ struct HistoryData {
   bool header_written;
   // constructor
   explicit HistoryData(PhysicsModule name) : physics(name), header_written(false) {}
+  //! #348: reserve n more columns after the nhist already filled and return the index of
+  //! the first new one.  Stops the run with a clear message (naming the block that did
+  //! not fit) instead of writing past label[]/hdata[] when the total would exceed
+  //! NHISTORY_VARIABLES.
+  int AppendColumns(int n, const char *block) {
+    const int n0 = nhist;
+    if (n0 + n > NHISTORY_VARIABLES) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                << std::endl << "history: the " << block << " block needs " << n
+                << " more columns after " << n0 << ", more than NHISTORY_VARIABLES = "
+                << NHISTORY_VARIABLES << " (raise it in outputs/outputs.hpp)"
+                << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
+    nhist = n0 + n;
+    return n0;
+  }
 };
 
 //----------------------------------------------------------------------------------------
