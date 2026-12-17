@@ -16,10 +16,10 @@ Legs:
   * bessel2 (FV constant-eta form and the variable-eta curl form): B = J1(k1 r) -
     a J1(k2 r), B(R) = 0.  Exact solution: each mode decays as exp(-eta k^2 t) and
     J_z = (1/r) d(r B)/dr = k1 J0(k1 r) e1 - a k2 J0(k2 r) e2, so the heat over the step
-    is the closed-form time integral of eta J_z^2 (computed here with scipy, independent
-    of the code).  The relative L1 error of q must converge in space (64/128/256) and in
-    the super-step dt (2, 0.5, 0.125); the legacy deposit has an O(1) error (it follows
-    J1^2, not J0^2) and is negative where |B| grows.
+    is the closed-form time integral of eta J_z^2 (J0 from Bessel's integral, numpy
+    only, independent of the code).  The relative L1 error of q must converge in space
+    (64/128/256) and in the super-step dt (2, 0.5, 0.125); the legacy deposit has an
+    O(1) error (it follows J1^2, not J0^2) and is negative where |B| grows.
   * bump inside a resistive shell (1e3 eta contrast), curl form, super-steps of 650 to
     65,000 shell cell diffusion times: q >= 0 in every cell (the repair engages) and
     sum V (dE_B + q) = 0 to round-off; the heat profile is closer to a time-resolved run
@@ -38,13 +38,22 @@ import math
 import os
 
 import numpy as np
-from scipy.special import j0
 
 import test_suite.testutils as testutils
 
 NAME = "resb_ohmic_split_test"
 J11, J12 = 3.8317059702075123, 7.0155866698156188   # A&S Table 9.5
 ETA, A2, R = 1.0e-2, 0.6, 1.0
+
+
+def j0(x):
+    """Bessel J0 from Bessel's integral J0(x) = (1/pi) int_0^pi cos(x sin t) dt
+    (Abramowitz & Stegun 9.1.18; Watson 1944 sec. 2.2).  The integrand is smooth and
+    periodic, so the midpoint rule converges geometrically: with 256 nodes the error is
+    below 1e-15 for |x| <= 100 (the largest argument here is j_12 = 7.02)."""
+    t = (np.arange(256) + 0.5) * (np.pi / 256)
+    x = np.asarray(x, dtype=float)
+    return np.cos(np.multiply.outer(x, np.sin(t))).mean(axis=-1)
 
 
 def _rundir():
