@@ -100,6 +100,8 @@ struct AnisoCondParams {
                           //!< the MHD ctor defaults it to vfs (one cap for both species)
   bool incl_e = true;     //!< include the electron conduction contribution
   bool incl_i = true;     //!< include the ion conduction contribution
+  bool coeff_z = false;   //!< #311: Z-dependent Braginskii electron coefficients
+                          //!< gamma0(Z), gamma0'/gamma1'/delta(Z) (else the Z=1 values)
 };
 
 //----------------------------------------------------------------------------------------
@@ -156,8 +158,13 @@ void Conductivities(const AnisoCondParams &p, Real rho, Real tcode, Real bmag,
   if (p.incl_e) {
     Real tau_e = braginskii::ElectronCollisionTime(n_e, T, p.zbar, lnL);
     Real x_e   = braginskii::ElectronGyroFrequency(B)*tau_e;
-    kp += braginskii::ConductivityParElectron(n_e, T, tau_e);
-    kt += braginskii::ConductivityPerpElectron(n_e, T, tau_e, x_e);
+    if (p.coeff_z) {
+      kp += braginskii::ConductivityParElectronZ(n_e, T, tau_e, p.zbar);
+      kt += braginskii::ConductivityPerpElectronZ(n_e, T, tau_e, x_e, p.zbar);
+    } else {
+      kp += braginskii::ConductivityParElectron(n_e, T, tau_e);
+      kt += braginskii::ConductivityPerpElectron(n_e, T, tau_e, x_e);
+    }
   }
   if (p.incl_i) {
     Real tau_i = braginskii::IonCollisionTime(n_i, T, p.zbar, p.mi_si, lnL);
@@ -190,8 +197,14 @@ void SpeciesConductivities(const AnisoCondParams &p, int s, Real rho, Real tcode
   if (s == 0) {
     Real tau_e = braginskii::ElectronCollisionTime(n_e, T, p.zbar, lnL);
     Real x_e   = braginskii::ElectronGyroFrequency(B)*tau_e;
-    kpar  = p.kappa_conv*braginskii::ConductivityParElectron(n_e, T, tau_e);
-    kperp = p.kappa_conv*braginskii::ConductivityPerpElectron(n_e, T, tau_e, x_e);
+    if (p.coeff_z) {
+      kpar  = p.kappa_conv*braginskii::ConductivityParElectronZ(n_e, T, tau_e, p.zbar);
+      kperp = p.kappa_conv*braginskii::ConductivityPerpElectronZ(n_e, T, tau_e, x_e,
+                                                                  p.zbar);
+    } else {
+      kpar  = p.kappa_conv*braginskii::ConductivityParElectron(n_e, T, tau_e);
+      kperp = p.kappa_conv*braginskii::ConductivityPerpElectron(n_e, T, tau_e, x_e);
+    }
   } else {
     Real tau_i = braginskii::IonCollisionTime(n_i, T, p.zbar, p.mi_si, lnL);
     Real x_i   = braginskii::IonGyroFrequency(B, p.zbar, p.mi_si)*tau_i;

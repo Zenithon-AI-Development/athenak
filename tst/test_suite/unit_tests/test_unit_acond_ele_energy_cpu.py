@@ -32,6 +32,12 @@ checks the cap cuts the electron heat moved (it must bind) while, with the share
 the ion heat moved stays within 1% (the ion flux is far below that limit, ADR-0006); a
 small acond_vfs_ion then caps the ions and leaves e_ele exactly as before.  The MPI leg is
 test_unit_acond_ele_energy_mpicpu.py.
+
+#311 legs (acond_braginskii_z, Z = 3): the same mode / perp eigenmode checks with the
+electron kappa built in the test from Braginskii (1965) Table II rows typed in the test
+(gamma0 = 6.064, gamma0' = 3.525, gamma1' = 3.721, delta0 = 0.5814, delta1 = 9.618), not
+from the closed forms the operator uses; with the Z=1 coefficients the T_e mode would
+decay ~1.9x too slowly.
 """
 
 # Modules
@@ -97,6 +103,29 @@ def test_mode_ion():
 def test_mode_z3():
     """Z=3: f_e=4/3 != f_i=4 (catches a swapped species scale), electron mode."""
     _run(["problem/check=mode", "mhd/acond_zbar=3.0"], "mode Z=3")
+
+
+def test_mode_z3_braginskii_z():
+    """#311: Z=3 with acond_braginskii_z: the T_e mode decays at Table II gamma0(3)."""
+    _run(
+        ["problem/check=mode", "mhd/acond_zbar=3.0", "mhd/acond_braginskii_z=true"],
+        "mode Z=3 braginskii_z",
+    )
+
+
+def test_perp_z3_braginskii_z():
+    """#311: Z=3 with acond_braginskii_z, cross-field modes at the Table II perp fit."""
+    _run(
+        [
+            "problem/check=perp",
+            "problem/b_angle_deg=90",
+            "problem/amp_i=1.0e-4",
+            "problem/B0=1.0e-6",
+            "mhd/acond_zbar=3.0",
+            "mhd/acond_braginskii_z=true",
+        ],
+        "perp Z=3 braginskii_z",
+    )
 
 
 def test_mode_ion_z3():

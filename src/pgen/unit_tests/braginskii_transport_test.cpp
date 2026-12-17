@@ -200,6 +200,128 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
                    "ResistivityParElectronZ(Z=3) == 0.3965 * eta0");
   }
 
+  // (12) #311: Z-dependent electron conduction + perpendicular coefficients.  Oracle:
+  //      Braginskii (1965) Table II as printed (columns Z = 1, 2, 3, 4, inf), typed here
+  //      independently of the closed forms in the source; Hunana et al. (2022, Tables
+  //      I3/I5 and Sec. 3.3) re-derived the table and confirm these rows.  Tolerance:
+  //      1.5 units in the last printed digit of each entry (Braginskii's own rounding
+  //      is up to 1.3 units: delta0(Z=1) is printed 3.7703, the closed form gives
+  //      3.77017).  Z = inf is evaluated at Z = 1e6 (corrections are O(1/Z)).  The
+  //      printed alpha0 at Z = 2, 3 (0.4408, 0.3965) contradict the same table's
+  //      1 - alpha0'/delta0 (0.4309, 0.3954); the closed-form alpha0 is checked against
+  //      the latter, and the #277 Alpha0Electron() keeps the printed values.
+  {
+    constexpr int NT = 5;
+    const double zs[NT]    = {1.0, 2.0, 3.0, 4.0, 1.0e6};
+    const double g0[NT]    = {3.1616, 4.890, 6.064, 6.920, 12.471};
+    const double g1p[NT]   = {4.664, 3.957, 3.721, 3.604, 3.25};
+    const double g0p[NT]   = {11.92, 5.118, 3.525, 2.841, 1.20};
+    const double d0[NT]    = {3.7703, 1.0465, 0.5814, 0.4106, 0.0961};
+    const double d1[NT]    = {14.79, 10.80, 9.618, 9.055, 7.482};
+    const double a1p[NT]   = {6.416, 5.523, 5.226, 5.077, 4.63};
+    const double a0p[NT]   = {1.837, 0.5956, 0.3515, 0.2566, 0.0678};
+    // last printed digit of each entry (the tolerance unit)
+    const double u_g0[NT]  = {1e-4, 1e-3, 1e-3, 1e-3, 1e-3};
+    const double u_g1p[NT] = {1e-3, 1e-3, 1e-3, 1e-3, 1e-2};
+    const double u_g0p[NT] = {1e-2, 1e-3, 1e-3, 1e-3, 1e-2};
+    const double u_d0[NT]  = {1e-4, 1e-4, 1e-4, 1e-4, 1e-4};
+    const double u_d1[NT]  = {1e-2, 1e-2, 1e-3, 1e-3, 1e-3};
+    const double u_a1p[NT] = {1e-3, 1e-3, 1e-3, 1e-3, 1e-2};
+    const double u_a0p[NT] = {1e-3, 1e-4, 1e-4, 1e-4, 1e-4};
+    // per Z: gamma0, gamma1p, gamma0p, delta0, delta1, alpha1p, alpha0p, and the
+    // perpendicular multipliers at x = 0 (conduction, resistivity) and x = 1e4
+    // (conduction*x^2, (1 - resistivity)*x^2: the strong-field asymptotes gamma1p,
+    // alpha1p), the Z-function parallel kappa / Z=1 kappa at a fixed tau
+    constexpr int NQ = 14;
+    DvceArray1D<Real> d_q("brag_z", NT*NQ);
+    auto h_q = Kokkos::create_mirror_view(d_q);
+    DvceArray1D<Real> d_z("zs_t", NT);
+    auto h_z = Kokkos::create_mirror_view(d_z);
+    for (int n = 0; n < NT; ++n) { h_z(n) = zs[n]; }
+    Kokkos::deep_copy(d_z, h_z);
+    par_for("bragz_fill", DevExeSpace(), 0, NT-1, KOKKOS_LAMBDA(const int n) {
+      const Real z = d_z(n);
+      const bt::ElectronCoeffs c = bt::ElectronCoefficientsZ(z);
+      const Real xb = 1.0e4;
+      d_q(NQ*n + 0) = c.gamma0;
+      d_q(NQ*n + 1) = c.gamma1p;
+      d_q(NQ*n + 2) = c.gamma0p;
+      d_q(NQ*n + 3) = c.delta0;
+      d_q(NQ*n + 4) = c.delta1;
+      d_q(NQ*n + 5) = c.alpha1p;
+      d_q(NQ*n + 6) = bt::ConductionCoeffPerpElectronZ(0.0, z);
+      d_q(NQ*n + 7) = bt::ResistivityCoeffPerpElectronZ(0.0, z);
+      d_q(NQ*n + 8) = bt::ConductionCoeffPerpElectronZ(xb, z)*xb*xb;
+      d_q(NQ*n + 9) = (1.0 - bt::ResistivityCoeffPerpElectronZ(xb, z))*xb*xb;
+      Real tau_e = bt::ElectronCollisionTime(n_e, T_K, z, lnL);
+      d_q(NQ*n + 10) = bt::ConductivityParElectronZ(n_e, T_K, tau_e, z)
+                       / bt::ConductivityParElectron(n_e, T_K, tau_e);
+      Real x_e = 2.0;
+      d_q(NQ*n + 11) = bt::ResistivityPerpElectronZ(n_e, tau_e, x_e, z)
+                       / (bt::kElectronMass/(n_e*SQR(bt::kElementaryCharge)*tau_e));
+      d_q(NQ*n + 12) = c.alpha0p;
+      d_q(NQ*n + 13) = c.alpha0;
+    });
+    Kokkos::deep_copy(h_q, d_q);
+    auto rel = [](double a, double b) { return std::fabs(a/b - 1.0); };
+    const double tol = 1.5e-3;   // relative, for the derived ratios below
+    const double ulp = 1.5;      // units of the last printed digit, for Table II entries
+    double worst = 0.0;
+    for (int n = 0; n < NT; ++n) {
+      const std::string zl = (n < 4) ? std::to_string(n + 1) : std::string("inf");
+      const Real *q = &h_q(NQ*n);
+      worst = std::fmax(worst, std::fmax(rel(q[0], g0[n]), rel(q[1], g1p[n])));
+      test.CheckNear(q[0], g0[n], 0.0, ulp*u_g0[n], "gamma0(Z=" + zl + ") == Table II");
+      test.CheckNear(q[1], g1p[n], 0.0, ulp*u_g1p[n],
+                     "gamma1'(Z=" + zl + ") == Table II");
+      test.CheckNear(q[2], g0p[n], 0.0, ulp*u_g0p[n],
+                     "gamma0'(Z=" + zl + ") == Table II");
+      test.CheckNear(q[3], d0[n], 0.0, ulp*u_d0[n], "delta0(Z=" + zl + ") == Table II");
+      test.CheckNear(q[4], d1[n], 0.0, ulp*u_d1[n], "delta1(Z=" + zl + ") == Table II");
+      test.CheckNear(q[5], a1p[n], 0.0, ulp*u_a1p[n],
+                     "alpha1'(Z=" + zl + ") == Table II");
+      test.CheckNear(q[12], a0p[n], 0.0, ulp*u_a0p[n],
+                     "alpha0'(Z=" + zl + ") == Table II");
+      // tolerance: the rounding of the two printed entries carried through the ratio
+      const double tol_a0 = ulp*(u_a0p[n] + a0p[n]*u_d0[n]/d0[n])/d0[n];
+      test.CheckNear(q[13], 1.0 - a0p[n]/d0[n], 0.0, tol_a0,
+                     "closed-form alpha0(Z=" + zl + ") == 1 - alpha0'/delta0 (Table II)");
+      // identities: the perpendicular multipliers reduce to the parallel ones at x = 0
+      test.CheckNear(q[6], q[0], 1.0e-12, 0.0,
+                     "kappa_perp,e(x=0) == kappa_par,e at Z=" + zl);
+      const double a0z = (n == 0) ? 0.5129 : (n == 1) ? 0.4408 : (n == 2) ? 0.3965
+                       : (n == 3) ? 0.3752 : 0.2949;   // the #277 table (Alpha0Electron)
+      test.CheckNear(q[7], a0z, 2.0e-4, 0.0,
+                     "eta_perp(x=0)/eta0 == alpha0(Z) (#277 parallel) at Z=" + zl);
+      // strong-field asymptotes: kappa_perp ~ gamma1'/x^2, eta_perp ~ (1 - alpha1'/x^2)
+      test.CheckNear(q[8], g1p[n], 2.0e-3, 0.0,
+                     "kappa_perp,e x^2 -> gamma1' (strong field) at Z=" + zl);
+      test.CheckNear(q[9], a1p[n], 2.0e-3, 0.0,
+                     "(1 - eta_perp/eta0) x^2 -> alpha1' (strong field) at Z=" + zl);
+      // the wrappers: parallel kappa scales by gamma0(Z)/gamma0(1) at fixed tau
+      test.CheckNear(q[10], g0[n]/3.1616, tol, 0.0,
+                     "ConductivityParElectronZ/ConductivityParElectron == "
+                     "gamma0(Z)/3.1616 at Z=" + zl);
+      // eta_perp/eta0 at x = 2 from the typed Table II rows (the code's alpha0' is
+      // (1 - alpha0) delta0 with the #277 alpha0, within 0.2% of the printed alpha0'
+      // and weighted by 1/Delta ~ 0.02 here, so the two agree to ~1e-4)
+      const double x2 = 4.0;
+      const double den = x2*x2 + d1[n]*x2 + d0[n];
+      const double expect = 1.0 - (a1p[n]*x2 + a0p[n])/den;
+      test.CheckNear(q[11], expect, 3.0e-4, 0.0,
+                     "ResistivityPerpElectronZ(x=2)/eta0 == Table II fit at Z=" + zl);
+    }
+    std::cout << "### #311 worst rel err vs Table II (gamma0, gamma1') = " << worst
+              << std::endl;
+    // Z = 1 conduction defaults agree with the closed form (the opt-in at Z = 1 changes
+    // only round-off in the conduction coefficients)
+    test.CheckNear(h_q(0), bt::kGamma0e, 1.0e-4, 0.0, "gamma0(Z=1) == kGamma0e");
+    test.CheckNear(h_q(1), bt::kGamma1pe, 1.0e-4, 0.0, "gamma1'(Z=1) == kGamma1pe");
+    test.CheckNear(h_q(2), bt::kGamma0pe, 1.0e-4, 0.0, "gamma0'(Z=1) == kGamma0pe");
+    test.CheckNear(h_q(3), bt::kDelta0e, 1.0e-4, 0.0, "delta0(Z=1) == kDelta0e");
+    test.CheckNear(h_q(4), bt::kDelta1e, 1.0e-4, 0.0, "delta1(Z=1) == kDelta1e");
+  }
+
   test.Finish();
   return;
 }

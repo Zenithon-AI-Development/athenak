@@ -30,9 +30,11 @@
 //!   magnetization x = omega_c * tau [dimensionless]
 //!
 //! The dimensionless Braginskii coefficients are the canonical Z = 1 values (Braginskii
-//! 1965; reproduced e.g. in Huba, NRL Plasma Formulary).  Higher-Z polynomial corrections
-//! to the dimensionless coefficients are a documented future refinement; the dominant Z
-//! dependence already enters through the collision time and the gyrofrequency.
+//! 1965; reproduced e.g. in Huba, NRL Plasma Formulary) and stay the default.  The
+//! Z-dependent electron coefficients are opt-in: Alpha0Electron (#277, parallel
+//! resistivity) and ElectronCoefficientsZ (#311, electron conduction par/perp and the
+//! perpendicular resistivity fit).  The ion coefficients are Braginskii's like-particle
+//! (ion-ion) values and do not depend on Z beyond the collision time and gyrofrequency.
 
 #include "athena.hpp"  // Real, Kokkos, SQR
 
@@ -203,6 +205,87 @@ Real Alpha0Electron(Real Z) {
 }
 
 //----------------------------------------------------------------------------------------
+//! \struct ElectronCoeffs
+//! \brief Z-dependent dimensionless Braginskii electron coefficients (#311; opt-in).
+//!  Conduction: kappa_par = gamma0 (n_e k^2 T tau_e/m_e), kappa_perp multiplier
+//!  (gamma1p x^2 + gamma0p)/Delta; resistivity: eta_perp multiplier
+//!  1 - (alpha1p x^2 + alpha0p)/Delta; Delta = x^4 + delta1 x^2 + delta0.
+struct ElectronCoeffs {
+  Real gamma0, gamma0p, gamma1p;   // electron thermal conduction
+  Real alpha0, alpha0p, alpha1p;   // electron resistivity (friction)
+  Real delta0, delta1;             // common denominator
+};
+
+//----------------------------------------------------------------------------------------
+//! \fn ElectronCoeffs ElectronCoefficientsZ
+//! \brief The electron coefficients for a general mean charge Z (#311), from the closed
+//!  forms of Braginskii's 21-moment (two-Laguerre) solution given by Hunana et al.
+//!  (2022, J. Plasma Phys. 88, 905880610; arXiv:2201.11561, Eqs. 56-60).  At Z = 1, 2, 3,
+//!  4, inf they reproduce Braginskii (1965) Table II to its printed digits (Hunana et
+//!  al. checked the whole table), e.g. gamma0 = 3.1616, 4.890, 6.064, 6.920, 12.471 and
+//!  gamma1p = 13/4 + sqrt(2)/Z = 4.664 ... 3.25, delta1 = 14.79 ... 7.482.  They satisfy
+//!  gamma0p/delta0 = gamma0 and 1 - alpha0p/delta0 = alpha0 exactly, so the perpendicular
+//!  multipliers tend to the parallel values as x -> 0 for every Z.  The one exception to
+//!  "Table II" is alpha0 at Z = 2, 3, which Braginskii misprinted (0.4408, 0.3965; the
+//!  closed form gives 0.4309, 0.3954) -- the #277 Alpha0Electron() table keeps the
+//!  printed values, see ResistivityCoeffPerpElectronZ for how the two are reconciled.
+//!  These are still Braginskii's two-Laguerre approximations: at Z -> inf gamma0 = 12.47
+//!  against the exact Lorentz-gas 128/(3 pi) = 13.58 (8% low; Epperlein & Haines 1986
+//!  are more accurate).
+//!  Z < 1 is clamped to Z = 1.  The Z = 1 constants above (kGamma0e, ...) stay the
+//!  default everywhere; callers opt in.
+KOKKOS_INLINE_FUNCTION
+ElectronCoeffs ElectronCoefficientsZ(Real Z) {
+  const Real z  = (Z > 1.0) ? Z : 1.0;
+  const Real s2 = 1.4142135623730951;   // sqrt(2)
+  const Real z2 = z*z, z3 = z2*z;
+  const Real d  = 217.0*z2 + 604.0*s2*z + 288.0;   // the common 21-moment determinant
+  ElectronCoeffs c;
+  c.alpha0  = 4.0*(16.0*z2 + 61.0*s2*z + 72.0)/d;
+  c.gamma0  = 25.0*z*(433.0*z + 180.0*s2)/(4.0*d);
+  c.delta0  = SQR(d/(700.0*z2));
+  c.delta1  = (586601.0*z2 + 330152.0*s2*z + 106016.0)/(78400.0*z2);
+  c.alpha1p = 9.0*(40337.0*z + 10996.0*s2)/(78400.0*z);
+  c.alpha0p = 9.0*d*(17.0*z + 40.0*s2)/(490000.0*z3);
+  c.gamma1p = (13.0*z + 4.0*s2)/(4.0*z);
+  c.gamma0p = d*(433.0*z + 180.0*s2)/(78400.0*z3);
+  return c;
+}
+
+//! Z-dependent perpendicular electron conduction multiplier (#311; -> gamma0(Z) at x=0).
+KOKKOS_INLINE_FUNCTION
+Real ConductionCoeffPerpElectronZ(Real x, Real Z) {
+  const ElectronCoeffs c = ElectronCoefficientsZ(Z);
+  Real x2 = SQR(x);
+  return (c.gamma1p * x2 + c.gamma0p) / (SQR(x2) + c.delta1 * x2 + c.delta0);
+}
+
+//! Z-dependent perpendicular resistivity multiplier (#311).  alpha1p, delta0, delta1 are
+//! the closed forms above; alpha0p is set to (1 - Alpha0Electron(Z)) delta0 so that the
+//! x -> 0 limit equals the opt-in PARALLEL coefficient Alpha0Electron(Z) of #277 exactly
+//! (at Z = 1, 4, inf this is the Table II alpha0p; at Z = 2, 3 it inherits the #277 table
+//! value of alpha0, ~2% above the closed form).
+KOKKOS_INLINE_FUNCTION
+Real ResistivityCoeffPerpElectronZ(Real x, Real Z) {
+  const ElectronCoeffs c = ElectronCoefficientsZ(Z);
+  const Real alpha0p = (1.0 - Alpha0Electron(Z))*c.delta0;
+  Real x2 = SQR(x);
+  return 1.0 - (c.alpha1p * x2 + alpha0p) / (SQR(x2) + c.delta1 * x2 + c.delta0);
+}
+
+//! Z-dependent electron thermal conductivities [W m^-1 K^-1] (#311; opt-in).
+KOKKOS_INLINE_FUNCTION
+Real ConductivityParElectronZ(Real n_e, Real T_e, Real tau_e, Real Z) {
+  return ElectronCoefficientsZ(Z).gamma0 * n_e * SQR(kBoltzmann) * T_e * tau_e
+         / kElectronMass;
+}
+KOKKOS_INLINE_FUNCTION
+Real ConductivityPerpElectronZ(Real n_e, Real T_e, Real tau_e, Real x_e, Real Z) {
+  Real base = n_e * SQR(kBoltzmann) * T_e * tau_e / kElectronMass;
+  return ConductionCoeffPerpElectronZ(x_e, Z) * base;
+}
+
+//----------------------------------------------------------------------------------------
 //! \fn Real ResistivityParElectron / ResistivityPerpElectron
 //! \brief Braginskii electrical resistivity eta [Ohm m].  Base scale eta0 = m_e/(n_e e^2
 //! tau_e) (= the unmagnetized perpendicular / Lorentz value); parallel is alpha0 * eta0
@@ -224,6 +307,12 @@ KOKKOS_INLINE_FUNCTION
 Real ResistivityPerpElectron(Real n_e, Real tau_e, Real x_e) {
   Real eta0 = kElectronMass / (n_e * SQR(kElementaryCharge) * tau_e);
   return ResistivityCoeffPerpElectron(x_e) * eta0;
+}
+//! Perpendicular resistivity with the Z-dependent fit (#311; opt-in).
+KOKKOS_INLINE_FUNCTION
+Real ResistivityPerpElectronZ(Real n_e, Real tau_e, Real x_e, Real Z) {
+  Real eta0 = kElectronMass / (n_e * SQR(kElementaryCharge) * tau_e);
+  return ResistivityCoeffPerpElectronZ(x_e, Z) * eta0;
 }
 
 //----------------------------------------------------------------------------------------

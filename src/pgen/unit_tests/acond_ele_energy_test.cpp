@@ -83,7 +83,29 @@ anisocond::AnisoCondParams ParFromPin(ParameterInput *pin) {
   p.vfs        = pin->GetReal("mhd","acond_vfs");
   p.incl_e     = pin->GetBoolean("mhd","acond_incl_e");
   p.incl_i     = pin->GetBoolean("mhd","acond_incl_i");
+  // #311 opt-in (absent from the deck => false, as in the MHD ctor)
+  p.coeff_z    = pin->DoesParameterExist("mhd","acond_braginskii_z")
+                 ? pin->GetBoolean("mhd","acond_braginskii_z") : false;
   return p;
+}
+
+//! rief #311 oracle rows: Braginskii (1965) Table II electron conduction coefficients
+//! (gamma0, gamma0', gamma1', delta0, delta1) for integer Z = 1..4, typed here
+//! independently of the closed forms in braginskii_transport.hpp.  Returns false for a
+//! Z the table does not hold (the test then fails loudly).
+bool TableIIConduction(Real z, Real &g0, Real &g0p, Real &g1p, Real &d0, Real &d1) {
+  const Real tg0[4]  = {3.1616, 4.890, 6.064, 6.920};
+  const Real tg0p[4] = {11.92, 5.118, 3.525, 2.841};
+  const Real tg1p[4] = {4.664, 3.957, 3.721, 3.604};
+  const Real td0[4]  = {3.7703, 1.0465, 0.5814, 0.4106};
+  const Real td1[4]  = {14.79, 10.80, 9.618, 9.055};
+  for (int n = 0; n < 4; ++n) {
+    if (std::fabs(z - static_cast<Real>(n + 1)) < 1.0e-12) {
+      g0 = tg0[n]; g0p = tg0p[n]; g1p = tg1p[n]; d0 = td0[n]; d1 = td1[n];
+      return true;
+    }
+  }
+  return false;
 }
 
 //! \brief Test-side species conductivities, built straight from the braginskii::
@@ -100,6 +122,17 @@ void OracleKappa(const anisocond::AnisoCondParams &p, int s, Real rho, Real tcod
     Real x = braginskii::ElectronGyroFrequency(B)*tau;
     kpar  = p.kappa_conv*braginskii::ConductivityParElectron(ne, T, tau);
     kperp = p.kappa_conv*braginskii::ConductivityPerpElectron(ne, T, tau, x);
+    if (p.coeff_z) {   // #311: Table II rows at Z (the base scale n_e k^2 T tau/m_e)
+      Real g0 = 0.0, g0p = 0.0, g1p = 0.0, d0 = 1.0, d1 = 0.0;
+      if (!TableIIConduction(p.zbar, g0, g0p, g1p, d0, d1)) {
+        std::cout << "### acond_ele_energy_test: no Table II row for Z=" << p.zbar
+                  << std::endl;
+        g0 = g0p = g1p = -1.0;   // a negative kappa fails every downstream check
+      }
+      const Real base = ne*SQR(braginskii::kBoltzmann)*T*tau/braginskii::kElectronMass;
+      kpar  = p.kappa_conv*g0*base;
+      kperp = p.kappa_conv*base*(g1p*x*x + g0p)/(x*x*x*x + d1*x*x + d0);
+    }
   } else {
     Real tau = braginskii::IonCollisionTime(ni, T, p.zbar, p.mi_si, L);
     Real x = braginskii::IonGyroFrequency(B, p.zbar, p.mi_si)*tau;
