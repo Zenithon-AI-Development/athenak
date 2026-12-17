@@ -169,13 +169,13 @@ void AnisotropicConductionOperator::OperatorAction(const DvceArray5D<Real> &u_in
   auto &flx1 = hflx_.x1f;
   auto &flx2 = hflx_.x2f;
   auto &flx3 = hflx_.x3f;
-  bool one_d = pmy_pack->pmesh->one_d;
-  bool two_d = pmy_pack->pmesh->two_d;
+  bool x2on = pmy_pack->pmesh->multi_d;  // x2 active (not in the (r,z) mode)
+  bool x3on = pmy_pack->pmesh->three_d;  // x3 active
   const Real tiny = 1.0e-30;
   // #232 two-temperature conduction: per-species fluxes, electron flux also into e_ele.
   const bool two_t = etemp_.two_temp;
   const int eidx = etemp_.eele_idx;
-  const bool act[3] = {true, !one_d, !one_d && !two_d};
+  const bool act[3] = {true, x2on, x3on};
   // #281: species temperatures once per cell (TempS is a table inversion on the
   // tabulated path; the face kernels read each cell's T_s up to ~10 times).  Filled over
   // the active cells plus one ghost layer in each active direction (a superset of the
@@ -235,14 +235,14 @@ void AnisotropicConductionOperator::OperatorAction(const DvceArray5D<Real> &u_in
     Real tr = etemp.Temp(u_in, bcc, m, k, j, i);
     Real dtdx1 = (tr - tl)/size.d_view(m).dx1;
     Real dtdx2 = 0.0, dtdx3 = 0.0;
-    if (!one_d) {
+    if (x2on) {
       Real fr = etemp.Temp(u_in,bcc,m,k,j+1,i)   - tr;
       Real br = tr - etemp.Temp(u_in,bcc,m,k,j-1,i);
       Real fl = etemp.Temp(u_in,bcc,m,k,j+1,i-1) - tl;
       Real bl = tl - etemp.Temp(u_in,bcc,m,k,j-1,i-1);
       dtdx2 = anisocond::VL4(fr, br, fl, bl)/Edge2Length(csys, size.d_view(m).dx2, rface);
     }
-    if (!one_d && !two_d) {
+    if (x3on) {
       Real fr = etemp.Temp(u_in,bcc,m,k+1,j,i)   - tr;
       Real br = tr - etemp.Temp(u_in,bcc,m,k-1,j,i);
       Real fl = etemp.Temp(u_in,bcc,m,k+1,j,i-1) - tl;
@@ -268,7 +268,7 @@ void AnisotropicConductionOperator::OperatorAction(const DvceArray5D<Real> &u_in
     flx1(m,IEN,k,j,i) = -(kperp*dtdx1 + (kpar_eff - kperp)*hx*bdg);
   });
 
-  if (!one_d) {
+  if (x2on) {
     par_for("aniso_flx2", DevExeSpace(), 0, nmb1, ks, ke, js, je+1, is, ie,
     KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
       // physical phi-gradient on the j-face uses the arc length at the cell-center radius
@@ -304,7 +304,7 @@ void AnisotropicConductionOperator::OperatorAction(const DvceArray5D<Real> &u_in
       Real bl = tl - etemp.Temp(u_in,bcc,m,k,j-1,i-1);
       Real dtdx1 = anisocond::VL4(fr, br, fl, bl)/size.d_view(m).dx1;
       Real dtdx3 = 0.0;
-      if (!two_d) {
+      if (x3on) {
         Real fr3 = etemp.Temp(u_in,bcc,m,k+1,j,i)   - tr;
         Real br3 = tr - etemp.Temp(u_in,bcc,m,k-1,j,i);
         Real fl3 = etemp.Temp(u_in,bcc,m,k+1,j-1,i) - tl;
@@ -330,7 +330,7 @@ void AnisotropicConductionOperator::OperatorAction(const DvceArray5D<Real> &u_in
       flx2(m,IEN,k,j,i) = -(kperp*dtdx2 + (kpar_eff - kperp)*hy*bdg);
     });
   }
-  if (!one_d && !two_d) {
+  if (x3on) {
     par_for("aniso_flx3", DevExeSpace(), 0, nmb1, ks, ke+1, js, je, is, ie,
     KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
       // physical phi-gradient on the k-face uses the arc length at the cell-center radius
@@ -365,12 +365,15 @@ void AnisotropicConductionOperator::OperatorAction(const DvceArray5D<Real> &u_in
       Real fl1 = etemp.Temp(u_in,bcc,m,k-1,j,i+1) - tl;
       Real bl1 = tl - etemp.Temp(u_in,bcc,m,k-1,j,i-1);
       Real dtdx1 = anisocond::VL4(fr1, br1, fl1, bl1)/size.d_view(m).dx1;
-      Real fr2 = etemp.Temp(u_in,bcc,m,k,j+1,i)   - tr;
-      Real br2 = tr - etemp.Temp(u_in,bcc,m,k,j-1,i);
-      Real fl2 = etemp.Temp(u_in,bcc,m,k-1,j+1,i) - tl;
-      Real bl2 = tl - etemp.Temp(u_in,bcc,m,k-1,j-1,i);
-      Real dtdx2 = anisocond::VL4(fr2, br2, fl2, bl2)
-                 /CenterWidth2(csys, size.d_view(m).dx2, x1v);
+      Real dtdx2 = 0.0;  // no phi-gradient in the 2D (r,z) mode (x2 inactive)
+      if (x2on) {
+        Real fr2 = etemp.Temp(u_in,bcc,m,k,j+1,i)   - tr;
+        Real br2 = tr - etemp.Temp(u_in,bcc,m,k,j-1,i);
+        Real fl2 = etemp.Temp(u_in,bcc,m,k-1,j+1,i) - tl;
+        Real bl2 = tl - etemp.Temp(u_in,bcc,m,k-1,j-1,i);
+        dtdx2 = anisocond::VL4(fr2, br2, fl2, bl2)
+              /CenterWidth2(csys, size.d_view(m).dx2, x1v);
+      }
       Real bx = 0.5*(bcc(m,IBX,k-1,j,i) + bcc(m,IBX,k,j,i));
       Real by = 0.5*(bcc(m,IBY,k-1,j,i) + bcc(m,IBY,k,j,i));
       Real bz = 0.5*(bcc(m,IBZ,k-1,j,i) + bcc(m,IBZ,k,j,i));
@@ -414,7 +417,7 @@ void AnisotropicConductionOperator::OperatorAction(const DvceArray5D<Real> &u_in
       if (two_t) { flx1(m,eidx,k,j,ie+1) = 0.0; }
     }
   });
-  if (!one_d) {
+  if (x2on) {
     par_for("aniso_zerobflx2", DevExeSpace(), 0, nmb1, ks, ke, is, ie,
     KOKKOS_LAMBDA(const int m, const int k, const int i) {
       if (InsulatingBdry(mbbcs.d_view(m,BoundaryFace::inner_x2))) {
@@ -427,7 +430,7 @@ void AnisotropicConductionOperator::OperatorAction(const DvceArray5D<Real> &u_in
       }
     });
   }
-  if (!one_d && !two_d) {
+  if (x3on) {
     par_for("aniso_zerobflx3", DevExeSpace(), 0, nmb1, js, je, is, ie,
     KOKKOS_LAMBDA(const int m, const int j, const int i) {
       if (InsulatingBdry(mbbcs.d_view(m,BoundaryFace::inner_x3))) {
@@ -461,11 +464,11 @@ void AnisotropicConductionOperator::OperatorAction(const DvceArray5D<Real> &u_in
     }
     Real divf = FluxDivX1(csys, flx1(m,IEN,k,j,i), flx1(m,IEN,k,j,i+1),
                           size.d_view(m).dx1, rm, rp);
-    if (!one_d) {
+    if (x2on) {
       divf += FluxDivX2(csys, flx2(m,IEN,k,j,i), flx2(m,IEN,k,j+1,i),
                         size.d_view(m).dx2, x1v);
     }
-    if (!one_d && !two_d) {
+    if (x3on) {
       divf += FluxDivX3(csys, flx3(m,IEN,k,j,i), flx3(m,IEN,k+1,j,i),
                         size.d_view(m).dx3);
     }
@@ -474,11 +477,11 @@ void AnisotropicConductionOperator::OperatorAction(const DvceArray5D<Real> &u_in
     if (two_t) {
       Real divf_e = FluxDivX1(csys, flx1(m,eidx,k,j,i), flx1(m,eidx,k,j,i+1),
                               size.d_view(m).dx1, rm, rp);
-      if (!one_d) {
+      if (x2on) {
         divf_e += FluxDivX2(csys, flx2(m,eidx,k,j,i), flx2(m,eidx,k,j+1,i),
                             size.d_view(m).dx2, x1v);
       }
-      if (!one_d && !two_d) {
+      if (x3on) {
         divf_e += FluxDivX3(csys, flx3(m,eidx,k,j,i), flx3(m,eidx,k+1,j,i),
                             size.d_view(m).dx3);
       }
@@ -511,7 +514,8 @@ Real AnisotropicConductionOperator::ExplicitStableDt() {
   auto par = par_;
   auto etemp = etemp_;
   Real gm1 = gamma_ - 1.0;
-  Real fac = (three_d) ? (1.0/6.0) : ((multi_d) ? 0.25 : 0.5);
+  // 1/(2*number of active directions); the 2D (r,z) mode (three_d && !multi_d) is 2D
+  Real fac = (three_d && multi_d) ? (1.0/6.0) : ((multi_d || three_d) ? 0.25 : 0.5);
   const Real tiny = 1.0e-30;
   const bool two_t = etemp.two_temp;   // #232
 
@@ -595,15 +599,15 @@ void AnisotropicConductionOperator::ApplyBoundary(DvceArray5D<Real> &u) {
   int nvar = u.extent_int(1);
   int n3 = u.extent_int(2);
   int n2 = u.extent_int(3);
-  bool one_d = pmy_pack->pmesh->one_d;
-  bool two_d = pmy_pack->pmesh->two_d;
+  bool x2on = pmy_pack->pmesh->multi_d;  // x2 active (not in the (r,z) mode)
+  bool x3on = pmy_pack->pmesh->three_d;  // x3 active
 
   par_for("aniso_bcx1", DevExeSpace(), 0, nmb1, 0, nvar-1, 0, n3-1, 0, n2-1, 0, ng-1,
   KOKKOS_LAMBDA(const int m, const int n, const int k, const int j, const int g) {
     u(m,n,k,j,is-1-g) = u(m,n,k,j,is);
     u(m,n,k,j,ie+1+g) = u(m,n,k,j,ie);
   });
-  if (!one_d) {
+  if (x2on) {
     int n1 = u.extent_int(4);
     par_for("aniso_bcx2", DevExeSpace(), 0, nmb1, 0, nvar-1, 0, n3-1, 0, ng-1, 0, n1-1,
     KOKKOS_LAMBDA(const int m, const int n, const int k, const int g, const int i) {
@@ -611,7 +615,7 @@ void AnisotropicConductionOperator::ApplyBoundary(DvceArray5D<Real> &u) {
       u(m,n,k,je+1+g,i) = u(m,n,k,je,i);
     });
   }
-  if (!one_d && !two_d) {
+  if (x3on) {
     int n1 = u.extent_int(4);
     par_for("aniso_bcx3", DevExeSpace(), 0, nmb1, 0, nvar-1, 0, ng-1, 0, n2-1, 0, n1-1,
     KOKKOS_LAMBDA(const int m, const int n, const int g, const int j, const int i) {

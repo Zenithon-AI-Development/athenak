@@ -49,6 +49,7 @@ Mesh::Mesh(ParameterInput *pin) :
   three_d(false),
   multi_d(false),
   strictly_periodic(true),
+  rz_d(false),
   nmb_packs_thisrank(1),
   nprtcl_thisrank(0),
   nprtcl_total(0),
@@ -68,7 +69,16 @@ Mesh::Mesh(ParameterInput *pin) :
   mesh_indcs.nx3 = pin->GetInteger("mesh", "nx3");
 
   // define some useful flags that indicate 1D/2D/3D calculations
-  if (mesh_indcs.nx3 > 1) {
+  if (mesh_indcs.nx2 == 1 && mesh_indcs.nx3 > 1) {
+    // 2D axisymmetric (r,z) plane (ADR-0016, issue #246): x1=r and x3=z are active,
+    // x2=phi is the ignorable symmetry direction.  The direction flags keep their
+    // per-direction meaning used throughout the code: multi_d <=> x2 active (false
+    // here), three_d <=> x3 active (true here).  rz_d marks the mode for the few sites
+    // that need a 2D (x1,x3)-plane branch (corner EMF, shared-face EMF averaging, and
+    // with #247 the refinement tree and the (r,z) prolongation/restriction).
+    three_d = true;
+    rz_d = true;
+  } else if (mesh_indcs.nx3 > 1) {
     three_d = true;
     multi_d = true;
   } else if (mesh_indcs.nx2 > 1) {
@@ -218,11 +228,45 @@ Mesh::Mesh(ParameterInput *pin) :
         << "In <mesh> block nx2 and nx3 must both be >= 1" << std::endl;
     std::exit(EXIT_FAILURE);
   }
-  if (mesh_indcs.nx2 == 1 && mesh_indcs.nx3 > 1) {
-    std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
-        << "In <mesh> block in input file: nx2=1, nx3=" << mesh_indcs.nx3
-        << ", but 2D problems in x1-x3 plane not supported" << std::endl;
-    std::exit(EXIT_FAILURE);
+  // A 2D problem in the x1-x3 plane is supported only as the axisymmetric (r,z) mode of
+  // cylindrical coordinates (ADR-0016): x2=phi is then a true symmetry direction.  The
+  // Cartesian x1-x3 plane stays refused, as do the modules not audited for the (r,z)
+  // mode (relativity, particles, radiation transport, shearing box, z4c/adm).
+  if (rz_d) {
+    std::string csys = pin->GetOrAddString("coord","system","cartesian");
+    if (csys.compare("cylindrical") != 0) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+          << std::endl
+          << "In <mesh> block in input file: nx2=1, nx3=" << mesh_indcs.nx3
+          << ", but 2D problems in x1-x3 plane are supported only for the axisymmetric "
+          << "(r,z) mode of <coord> system = cylindrical" << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
+    const char *unsupported[] = {"particles", "radiation", "shearing_box", "z4c", "adm",
+                                 "ion-neutral", "turb_driving"};
+    for (const char *blk : unsupported) {
+      if (pin->DoesBlockExist(blk)) {
+        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+            << std::endl << "The 2D axisymmetric (r,z) mode does not support the <" << blk
+            << "> block" << std::endl;
+        std::exit(EXIT_FAILURE);
+      }
+    }
+    // the explicit (Cartesian-stencil) diffusion modules have not been audited for the
+    // (r,z) mode; the operator-split cylindrical operators (resb/acond/fld) have
+    const char *physblk[] = {"hydro", "mhd"};
+    const char *explicit_diff[] = {"viscosity", "ohmic_resistivity", "resistivity",
+                                   "conductivity", "tdep_conductivity"};
+    for (const char *blk : physblk) {
+      for (const char *par : explicit_diff) {
+        if (pin->DoesParameterExist(blk, par)) {
+          std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+              << std::endl << "The 2D axisymmetric (r,z) mode does not support the "
+              << "explicit <" << blk << "> " << par << " module" << std::endl;
+          std::exit(EXIT_FAILURE);
+        }
+      }
+    }
   }
 
   // error check number of ghost zones

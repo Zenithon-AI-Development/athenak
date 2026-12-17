@@ -112,6 +112,10 @@ class Mesh {
 
   bool one_d, two_d, three_d; // flags to indicate 1D or 2D or 3D calculations
   bool multi_d;               // flag to indicate 2D and 3D calculations
+  // NOTE: multi_d is true iff x2 is active, three_d iff x3 is active.  In the 2D
+  // axisymmetric (r,z) mode (ADR-0016) x2 is inactive and x3 active, so three_d=true,
+  // multi_d=false, one_d=two_d=false and rz_d=true.
+  bool rz_d;                  // 2D (x1,x3) plane: axisymmetric cylindrical (r,z) mode
   bool multilevel;            // true for SMR and AMR
   bool adaptive;              // true only for AMR
 

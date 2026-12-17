@@ -74,6 +74,8 @@ void MHD::CalculateFluxes(Driver *pdriver, int stage) {
   int jl,ju,kl,ku;
   if (pmy_pack->pmesh->one_d) {
     jl = js, ju = je, kl = ks, ku = ke;
+  } else if (pmy_pack->pmesh->rz_d) {  // 2D (r,z) mode (ADR-0016): x2 inactive
+    jl = js, ju = je, kl = ks-1, ku = ke+1;
   } else if (pmy_pack->pmesh->two_d) {
     jl = js-1, ju = je+1, kl = ks, ku = ke;
   } else {
@@ -295,11 +297,13 @@ void MHD::CalculateFluxes(Driver *pdriver, int stage) {
     auto &e23_ = e2x3;
     auto &e13_ = e1x3;
 
-    // set the loop limits
+    // set the loop limits (x2 has no ghost cells in the 2D (r,z) mode of ADR-0016)
     kl = ks-1, ku = ke+1;
     if (use_fofc) { kl = ks-2, ku = ke+2; }
+    jl = js-1, ju = je+1;
+    if (pmy_pack->pmesh->rz_d) { jl = js, ju = je; }
 
-    par_for_outer("mhd_flux3",DevExeSpace(), scr_size, scr_level, 0, nmb1, js-1, je+1,
+    par_for_outer("mhd_flux3",DevExeSpace(), scr_size, scr_level, 0, nmb1, jl, ju,
     KOKKOS_LAMBDA(TeamMember_t member, const int m, const int j) {
       ScrArray2D<Real> scr1(member.team_scratch(scr_level), nvars, ncells1);
       ScrArray2D<Real> scr2(member.team_scratch(scr_level), nvars, ncells1);

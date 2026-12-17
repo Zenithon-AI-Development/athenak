@@ -110,6 +110,35 @@ void CylFieldLoopDivBHistory(HistoryData *pdata, Mesh *pm) {
 
   pdata->hdata[0] = maxdivb;
   pdata->hdata[1] = static_cast<Real>(nmb);
+
+  // 2D (r,z) mode (ADR-0016): also the total mass sum(rho*V) with the cylindrical cell
+  // volume, a conservation probe of the (r,z) restriction and flux correction under AMR
+  // (summed over ranks by the history reduction).  Off in the (r,phi) runs (unchanged).
+  if (pm->rz_d) {
+    auto u0 = pmbp->pmhd->u0;
+    Real mass = 0.0;
+    Kokkos::parallel_reduce("cylfl_mass_hist",
+    Kokkos::RangePolicy<>(DevExeSpace(), 0, nmb*nkji),
+    KOKKOS_LAMBDA(const int idx, Real &lsum) {
+      int m = idx/nkji;
+      int kji = idx - m*nkji;
+      int k = kji/nji;
+      int ji = kji - k*nji;
+      int j = ji/ni;
+      int i = (ji - j*ni) + is;
+      j += js;
+      k += ks;
+      Real x1min = size.d_view(m).x1min;
+      Real x1max = size.d_view(m).x1max;
+      Real rm = LeftEdgeX(i  -is, nx1, x1min, x1max);
+      Real rp = LeftEdgeX(i+1-is, nx1, x1min, x1max);
+      lsum += u0(m,IDN,k,j,i)*CellVolume(csys, size.d_view(m).dx1, size.d_view(m).dx2,
+                                         size.d_view(m).dx3, rm, rp);
+    }, Kokkos::Sum<Real>(mass));
+    pdata->nhist = 3;
+    pdata->label[2] = "mass";
+    pdata->hdata[2] = mass;
+  }
   for (int n=pdata->nhist; n<NHISTORY_VARIABLES; ++n) { pdata->hdata[n] = 0.0; }
 }
 
@@ -159,6 +188,71 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   auto nmb = pmbp->nmb_thispack;
   auto &size = pmbp->pmb->mb_size;
   auto csys = pmbp->pcoord->coord_system;
+
+  // 2D axisymmetric (r,z) mode (ADR-0016, issues #246/#247): the loop is a circle in the
+  // (r,z) plane centred at (rc, zc), laid down from an AZIMUTHAL vector potential
+  // A_phi on the x2-directed cell edges (corners (r_f, z_f)).  The face fields are the
+  // cylindrical discrete curl (Stokes on each face), which the FV div(B) annihilates
+  // identically:
+  //   B_r (x1f) = -[A_phi(k+1) - A_phi(k)]/dz
+  //   B_z (x3f) = [r_p A_phi(i+1) - r_m A_phi(i)] / [1/2 (r_p^2 - r_m^2)]
+  // i.e. exactly the E_phi terms of the cylindrical CT update (mhd_ct.cpp).  The loop is
+  // advected axially at v_z = vz (default 0: a static loop).
+  if (pmy_mesh_->rz_d) {
+    Real zc = pin->GetOrAddReal("problem", "zc", 0.0);       // loop centre z
+    Real vz  = pin->GetOrAddReal("problem", "vz", 0.0);      // uniform axial velocity
+    DvceArray4D<Real> aphi;
+    int nc1 = indcs.nx1 + 2*indcs.ng;
+    int nc3 = indcs.nx3 + 2*indcs.ng;
+    Kokkos::realloc(aphi, nmb, nc3, 1, nc1);
+    par_for("cylfl_aphi", DevExeSpace(), 0,(nmb-1),ks,ke+1,is,ie+1,
+    KOKKOS_LAMBDA(int m, int k, int i) {
+      Real x1f = LeftEdgeX(i-is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
+      Real x3f = LeftEdgeX(k-ks, nx3, size.d_view(m).x3min, size.d_view(m).x3max);
+      Real dist = std::sqrt((x1f-rc)*(x1f-rc) + (x3f-zc)*(x3f-zc));
+      aphi(m,k,0,i) = (dist < rad) ? amp*(rad - dist) : 0.0;
+    });
+    auto &b0 = pmbp->pmhd->b0;
+    par_for("cylfl_b_rz", DevExeSpace(), 0,(nmb-1),ks,ke,is,ie,
+    KOKKOS_LAMBDA(int m, int k, int i) {
+      Real x1min = size.d_view(m).x1min, x1max = size.d_view(m).x1max;
+      Real dx3 = size.d_view(m).dx3;
+      Real rm = LeftEdgeX(i-is,   nx1, x1min, x1max);
+      Real rp = LeftEdgeX(i+1-is, nx1, x1min, x1max);
+      b0.x1f(m,k,js,i) = -(aphi(m,k+1,0,i) - aphi(m,k,0,i))/dx3;
+      b0.x2f(m,k,js,i) = 0.0;
+      b0.x2f(m,k,je+1,i) = 0.0;
+      b0.x3f(m,k,js,i) = (rp*aphi(m,k,0,i+1) - rm*aphi(m,k,0,i))/(0.5*(rp*rp - rm*rm));
+      if (i==ie) {
+        b0.x1f(m,k,js,i+1) = -(aphi(m,k+1,0,i+1) - aphi(m,k,0,i+1))/dx3;
+      }
+      if (k==ke) {
+        b0.x3f(m,k+1,js,i) = (rp*aphi(m,k+1,0,i+1) - rm*aphi(m,k+1,0,i))
+                             /(0.5*(rp*rp - rm*rm));
+      }
+    });
+    EOS_Data &eos = pmbp->pmhd->peos->eos_data;
+    Real gm1 = eos.gamma - 1.0;
+    bool is_ideal = eos.is_ideal;
+    auto &u0 = pmbp->pmhd->u0;
+    par_for("cylfl_cons_rz", DevExeSpace(), 0,(nmb-1),ks,ke,is,ie,
+    KOKKOS_LAMBDA(int m, int k, int i) {
+      Real x1v = CellCenterX(i-is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
+      Real bcc1 = 0.5*(b0.x1f(m,k,js,i) + b0.x1f(m,k,js,i+1));
+      Real bcc3 = 0.5*(b0.x3f(m,k,js,i) + b0.x3f(m,k+1,js,i));
+      u0(m,IDN,k,js,i) = d0;
+      u0(m,IM1,k,js,i) = 0.0;
+      u0(m,IM2,k,js,i) = d0*omega*x1v;   // rho * v_phi, v_phi = omega*r
+      u0(m,IM3,k,js,i) = d0*vz;
+      if (is_ideal) {
+        u0(m,IEN,k,js,i) = press/gm1
+                         + 0.5*(SQR(u0(m,IM1,k,js,i)) + SQR(u0(m,IM2,k,js,i))
+                                + SQR(u0(m,IM3,k,js,i)))/d0
+                         + 0.5*(bcc1*bcc1 + bcc3*bcc3);
+      }
+    });
+    return;
+  }
 
   // z-directed vector potential A_z at cell corners (x1f, x2f).
   DvceArray4D<Real> az;

@@ -200,6 +200,9 @@ void MeshBoundaryValues::InitializeBuffers(const int nvar) {
       }
     }
 
+    // x2x3 edges and corners exist only when x2 is active (not in the 2D (r,z) mode of
+    // ADR-0016, where three_d is true but multi_d is false)
+    if (pmy_pack->pmesh->multi_d) {
     // x2x3 edges; NeighborIndex = [40,...,47]
     for (int l=-1; l<=1; l+=2) {
       for (int m=-1; m<=1; m+=2) {
@@ -226,6 +229,7 @@ void MeshBoundaryValues::InitializeBuffers(const int nvar) {
         }
       }
     }
+    }  // end if (multi_d): x2x3 edges and corners
   }
 
   return;

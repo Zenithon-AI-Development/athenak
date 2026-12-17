@@ -51,10 +51,11 @@
 //! all circuit parameters are deck-driven (tabulated/analytic V_oc(t) + R/L/C elements +
 //! the r_loss loss-resistor hook the z3018 calibration [B5] will drive).
 //!
-//! Coordinate note: ADR-0004 ships 2-D (r,z) as the production MagLIF geometry, but
-//! AthenaK's mesh forbids the (nx2=1, nx3>1) topology ("2-D in the x1-x3 plane"), so an
-//! axially-resolved run uses the supported 3-D (r,phi,z) grid with a thin azimuthal
-//! extent (the IC is axisymmetric -> the phi direction simply replicates the r-z state).
+//! Coordinate note: ADR-0004 ships 2-D (r,z) as the production MagLIF geometry.  Since
+//! #246 (ADR-0016) an axially-resolved run can use the native 2-D (r,z) mesh (nx2 = 1,
+//! nx3 > 1); the older decks use a 3-D (r,phi,z) grid with a thin azimuthal extent (the
+//! IC is axisymmetric -> the phi direction simply replicates the r-z state), which the
+//! native mode reproduces to round-off (test_verify_maglif_b1_rz_wedge_cpu).
 //!
 //! USER pgen: build with -D PROBLEM=maglif (not part of the default suite binary).
 
