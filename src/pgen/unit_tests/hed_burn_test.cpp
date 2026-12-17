@@ -58,6 +58,7 @@
 
 namespace {
 Real g_e0 = 0.0;          //!< initial volume-integrated total energy
+Real g_ffuel = 1.0;       //!< fuel-tracer mass fraction (1 without a tracer, #285)
 
 Real GlobalSum(Real local) {
   Real global = local;
@@ -130,6 +131,29 @@ void CheckReactivityTable(unit_test::UnitTest *test) {
   test->CheckTrue(worst_nrl < 0.3, "Bosch-Hale <sigma v> within 30% of the NRL "
                                    "formulary (independent fit)");
   // range policy: zero below t_min, held at the 100 keV value above the fit range
+  // #285: 3He(d,p)4He vs the same table (UWFDM-1268 Table 6), and its 0.5-190 keV range
+  const Real dhe[7] = {3.05e-26, 1.40e-23, 6.36e-21, 2.12e-19, 3.48e-18, 5.55e-17,
+                       1.72e-16};
+  Real worst_dhe = 0.0;
+  for (int n = 0; n < 7; ++n) {
+    Real v = bosch_hale::Reactivity(Reaction::dhe3_p, tk[n]);
+    worst_dhe = std::fmax(worst_dhe, std::fabs(v/dhe[n] - 1.0));
+  }
+  test->CheckTrue(worst_dhe < 5.0e-3, "Bosch-Hale 3He(d,p)4He <sigma v> matches the "
+                                      "published table");
+  test->CheckTrue(bosch_hale::ClampedReactivityRange(Reaction::dhe3_p, 0.4,
+                  bosch_hale::kTminDHe3KeV, bosch_hale::kTmaxDHe3KeV) == 0.0,
+                  "no D-3He burn below its 0.5 keV fit range");
+  test->CheckTrue(bosch_hale::ClampedReactivityRange(Reaction::dhe3_p, 150.0,
+                  bosch_hale::kTminDHe3KeV, bosch_hale::kTmaxDHe3KeV) ==
+                  bosch_hale::Reactivity(Reaction::dhe3_p, 150.0) &&
+                  bosch_hale::Reactivity(Reaction::dhe3_p, 150.0) >
+                  1.2*bosch_hale::Reactivity(Reaction::dhe3_p, 100.0),
+                  "D-3He reactivity not held at 100 keV (150 keV is inside its fit)");
+  test->CheckTrue(bosch_hale::ClampedReactivityRange(Reaction::dhe3_p, 500.0,
+                  bosch_hale::kTminDHe3KeV, bosch_hale::kTmaxDHe3KeV) ==
+                  bosch_hale::Reactivity(Reaction::dhe3_p, 190.0),
+                  "D-3He reactivity held at 190 keV above its fit range");
   test->CheckTrue(bosch_hale::ClampedReactivity(Reaction::dt_n, 0.1, 0.2) == 0.0,
                   "no burn below t_min");
   test->CheckTrue(bosch_hale::ClampedReactivity(Reaction::dt_n, 300.0, 0.2) ==
@@ -154,6 +178,44 @@ void BurnFinalize(ParameterInput *pin, Mesh *pm) {
               << " dE_tot=" << (e_fin - g_e0) << " yield(mesh)=" << yield << std::endl;
   }
   test.CheckTrue(tally > 0.0 && yield > 0.0, "the hot fuel burns");
+
+  // #285 depletion bookkeeping: the species lost/gained must be exactly what the tallied
+  // reactions consumed/made.  Without the secondary reaction the three species changes
+  // fix the three reaction counts (D(d,n)3He = d3He; D(d,p)T and D-T from dD and dT),
+  // so the neutron yield (D-T + D(d,n)3He) and the deposited energy follow from the
+  // species alone.  With D(3He,p)4He the four counts are not fixed by the three species
+  // changes plus the yield (the system is singular), so only the D loss is checked.
+  const auto &bp = pmhd->phed->burn;
+  if (bp.deplete) {
+    const Real amu = 1.66053907e-24, mev = 1.602176634e-6;
+    const Real len3 = bp.len_cgs*bp.len_cgs*bp.len_cgs;
+    const Real to_n = bp.rho_cgs/amu*len3;                  // code species x vol -> ions
+    const Real nfuel = VolumeIntegral(pmbp, IDN)*g_ffuel*bp.rho_cgs*len3/bp.mass_per_ion;
+    const int isp = pmhd->nmhd + bp.species_scalar;
+    Real dsp[3];
+    const Real x0[3] = {bp.x_d, std::fmax(1.0 - bp.x_d - bp.x_he3, 0.0), bp.x_he3};
+    for (int s = 0; s < 3; ++s) {
+      dsp[s] = VolumeIntegral(pmbp, isp + s)*to_n - x0[s]*nfuel;
+    }
+    test.CheckTrue(dsp[0] < 0.0, "depletion: deuterium is consumed");
+    if (!bp.secondary) {
+      const Real c_ddn = dsp[2];
+      const Real c_ddp = (-dsp[0] - 2.0*dsp[2] + dsp[1])/3.0;
+      const Real c_dt = c_ddp - dsp[1];
+      const Real y_sp = c_dt + c_ddn;
+      const Real e_sp = (c_dt*3.52 + c_ddn*0.82 + c_ddp*4.03)*mev/(bp.prs_cgs*len3);
+      if (global_variable::my_rank == 0) {
+        std::cout << std::setprecision(15) << "### hed_burn_test #285: D burn-up "
+                  << -dsp[0]/(bp.x_d*nfuel) << ", yield from species " << y_sp
+                  << " (tally " << yield << "), edep from species " << e_sp
+                  << std::endl;
+      }
+      test.CheckNear(y_sp, yield, 1.0e-9, 0.0,
+                     "depletion: neutron yield == D-T + D(d,n)3He from the species");
+      test.CheckNear(e_sp, tally, 1.0e-9, 0.0,
+                     "depletion: deposited energy == reactions x Q from the species");
+    }
+  }
   test.CheckNear(e_fin - g_e0, tally, 1.0e-10, 1.0e-13*std::fabs(g_e0),
                  "total energy rises by exactly the deposited charged-product energy");
 
@@ -242,6 +304,7 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     if (fs >= 0) { u0(m,nmhd+fs,k,j,i) = ffuel*u0(m,IDN,k,j,i); }
   });
   g_e0 = VolumeIntegral(pmbp, IEN);
+  g_ffuel = (fs >= 0) ? ffuel : 1.0;
   user_hist_func = BurnHistory;
   pgen_final_func = BurnFinalize;
 }

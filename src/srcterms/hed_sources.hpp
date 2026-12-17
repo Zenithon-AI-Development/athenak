@@ -36,11 +36,33 @@
 //!    what neutron diagnostics weight by; the D-D share of a DT yield is ~0.3-0.5% at
 //!    2-10 keV).  All charged products deposit in the cell where they are made (alpha
 //!    transport is <alpha>, #240) with a constant electron fraction f_ele.  Fuel
-//!    depletion is NOT modelled (the burn-up fraction is ~1e-6 for B5; #285 for the B6
-//!    ignition legs).  The tallies are per run: they are not in restart files, so a
-//!    restarted run counts from zero (#285).  Tallies (rank-local, summed in the
-//!    history): neutron yield, deposited energy, and the Eq. 24 burn-weighted <T_i>,
-//!    <p>, <rho> numerators with the neutron production rate as weight.
+//!    depletion is off by default (the burn-up fraction is ~1e-6 for B5).  With
+//!    `depletion = true` (#285) three passive scalars from `species_scalar` carry the
+//!    D, T and 3He ion densities (rho X_s, X_s = n_s m_u / rho: advected with the gas);
+//!    each step they lose/gain what the reactions consume/make (D-T: -1 D, -1 T;
+//!    D(d,n)3He: -2 D, +1 3He; D(d,p)T: -2 D, +1 T; D(3He,p)4He: -1 D, -1 3He), with an
+//!    explicit midpoint (RK2) update at frozen T_i and a positivity limiter; the rates
+//!    then use those densities in place of x_d f rho/m_ion.  The first step seeds any
+//!    cell whose three species scalars are all zero from the fuel fraction f, x_d and
+//!    `he3_fraction` (so a fresh run needs no pgen support, and a restart keeps the
+//!    evolved composition).  `secondary = true` adds D(3He,p)4He (Bosch-Hale; Q = 18.3
+//!    MeV all charged: 4He 3.6 + p 14.7, NRL formulary).  T-T has no Bosch-Hale fit and
+//!    is still neglected, as is the in-flight burn of the D-D tritons; the ion count
+//!    used for T_i (mass_per_ion) and the EOS are not changed by the burn.  D(3He,p)4He
+//!    products (4He 3.6 MeV, p 14.7 MeV) deposit locally even with <alpha> on (only the
+//!    DT alpha is transported), although their range is longer.  The 3He(d,p) fit is
+//!    held at 190 keV (its validity limit), the other channels at 100 keV.  The limiter
+//!    scales every reaction of a cell together, so a species that is exactly zero and
+//!    net-consumed over the step stops the cell's burn for that step; ndot is the
+//!    start-of-step rate, the yield counts the limited reactions.  Seeding happens once,
+//!    on the first step (InitBurnSpecies), and only where all three species are zero: a
+//!    pgen that writes nonzero values there is taken as giving the composition.  There
+//!    is no burn time-step limit: T_i is frozen over a step, so at production CFL during
+//!    ignition the split error is ~10x the test's 0.8%.  The tallies are per run: they
+//!    are not in restart files, so a restarted run counts from zero.  Tallies
+//!    (rank-local, summed in the history): neutron yield, deposited energy, and the
+//!    Eq. 24 burn-weighted <T_i>, <p>, <rho> numerators with the neutron production
+//!    rate as weight.
 //!
 //!  * `<alpha>` (#240, Ellison sec. 2.1.1/3.6): alpha-particle energy transport.  With
 //!    the block on, the DT alpha energy (3.52 MeV per reaction) made by <burn> goes into
@@ -149,6 +171,12 @@ struct BurnParams {
   Real f_ele = 0.0;         //!< fraction of the charged-product energy to the electrons
   Real t_min_kev = 0.2;     //!< no burn below this ion temperature [keV]
   Real ideal_t_kev = 0.0;   //!< ideal EOS: T_i[keV] = ideal_t_kev*(gamma-1)*e_ion/rho
+  // #285 fuel depletion (opt-in): three passive scalars species_scalar + 0/1/2 carry
+  // rho X_s for s = D, T, 3He, with X_s = n_s m_u/rho the ions per atomic mass unit
+  bool deplete = false;     //!< evolve the D/T/3He densities with the reactions
+  bool secondary = false;   //!< add the D(3He,p)4He reaction (needs deplete)
+  int species_scalar = -1;  //!< first of the three species scalars
+  Real x_he3 = 0.0;         //!< initial 3He atom fraction of the fuel (deplete only)
   // unit conversions (set at construction from <units>)
   Real rho_cgs = 1.0;       //!< g/cc per code density
   Real len_cgs = 1.0;       //!< cm per code length
@@ -228,6 +256,7 @@ class HEDSources {
   // __host__ __device__ lambda inside a private/protected member function.
   void ApplyPreheat(Real t, Real dt);
   void ApplyBurn(Real dt);
+  void InitBurnSpecies();
   void AlphaCoefficients();
   void ApplyAlpha(Real dt, const parabolic::ParabolicIntegrator &integ);
 
@@ -238,6 +267,7 @@ class HEDSources {
   DvceArray5D<Real> alpha_tau_;   //!< cell energy deposition time tau_E [code]
   DvceArray5D<Real> alpha_e_;     //!< one-variable E_a work copy for the RKL2 step
   AlphaDiffusionOperator *palpha_op_ = nullptr;
+  bool species_seeded_ = false;   //!< #285: the first ApplyBurn seeds empty fuel cells
 };
 
 }  // namespace hed

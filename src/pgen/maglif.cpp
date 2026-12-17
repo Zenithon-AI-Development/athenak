@@ -562,6 +562,28 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     // the rod target (#119) tags the rod in the passive scalars; the fuel tracer must
     // not be the only free scalar or it would silently overwrite that tag.
     bool rod_chk = (pin->GetOrAddReal("problem", "r_rod", 0.0) > 0.0);
+    // #285: the rod tag is written into EVERY passive scalar (UserProblem), which would
+    // give the burn-depletion species a bogus composition in the rod
+    {
+      auto *phed_chk = pmbp->pmhd->phed;
+      if (rod_chk && phed_chk != nullptr && phed_chk->burn_on &&
+          phed_chk->burn.deplete) {
+        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                  << std::endl << "<burn> depletion is not supported with a rod target "
+                  << "(r_rod > 0): the rod tag is written into every passive scalar"
+                  << std::endl;
+        exit(EXIT_FAILURE);
+      }
+      // the maglif tracer (problem/fuel_scalar) must not sit in the species range
+      if (phed_chk != nullptr && phed_chk->burn_on && phed_chk->burn.deplete &&
+          fuel_scalar_ >= phed_chk->burn.species_scalar &&
+          fuel_scalar_ <= phed_chk->burn.species_scalar + 2) {
+        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                  << std::endl << "problem/fuel_scalar overlaps the <burn> species "
+                  << "scalars (species_scalar .. species_scalar+2)" << std::endl;
+        exit(EXIT_FAILURE);
+      }
+    }
     if (rod_chk && fuel_scalar_ >= 0 && nscal_chk < (tab ? 3 : 2)) {
       std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
                 << std::endl << "problem/fuel_scalar with a rod target (r_rod > 0) "
