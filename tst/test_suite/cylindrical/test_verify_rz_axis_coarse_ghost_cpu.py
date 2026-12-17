@@ -60,8 +60,9 @@ def _minmod_slope(dl, dr):
     return 0.125 * (np.sign(dl) + np.sign(dr)) * min(abs(dl), abs(dr))
 
 
-def _make_deck(src, run_dir, edits, r1):
-    """Copy of an existing deck with block-level edits, the refined region and output."""
+def _make_deck(src, run_dir, edits, r1, extra_problem=()):
+    """Copy of an existing deck with block-level edits, the refined region and output.
+    `extra_problem` lines are added to the <problem> block (keys absent from the deck)."""
     with open(os.path.join(INPUTS, src)) as f:
         lines = f.read().split("\n")
     out, blk = [], None
@@ -77,6 +78,8 @@ def _make_deck(src, run_dir, edits, r1):
         if (blk, key) in edits:
             ln = f"{key} = {edits[(blk, key)]}"
         out.append(ln)
+        if s == "<problem>":
+            out += list(extra_problem)
     path = os.path.join(run_dir, "axisghost.athinput")
     os.makedirs(run_dir, exist_ok=True)
     with open(path, "w") as f:
@@ -84,11 +87,11 @@ def _make_deck(src, run_dir, edits, r1):
     return path
 
 
-def _run(problem, src, edits, r1, base):
+def _run(problem, src, edits, r1, base, extra_problem=()):
     run_dir = testutils.pgen_run_dir(problem)
     for f in glob.glob(os.path.join(run_dir, "bin", f"{base}.*")):
         os.remove(f)
-    deck = _make_deck(src, run_dir, edits, r1)
+    deck = _make_deck(src, run_dir, edits, r1, extra_problem)
     ok = testutils.run_pgen(problem, deck, args=[f"job/basename={base}", "time/nlim=0"])
     assert ok, f"{problem} run failed"
     files = sorted(glob.glob(os.path.join(run_dir, "bin", f"{base}.*.bin")))
@@ -193,3 +196,69 @@ def test_verify_rz_axis_coarse_ghost_bphi():
         _check_fine_axis_bc(f, [("dens", +1), ("bcc2", -1)])
     finally:
         _cleanup(run_dir, deck, "axisghost_b")
+
+
+def _check_axis_bz_ghost(path):
+    """B_z (even, face-centred x3f) in the axis fine block's prolonged x3 ghosts.
+
+    With a z-uniform B_z(r) and B_r = 0, the coarse ghost cell below the fine block
+    (fine rows ks-2, ks-1) has bottom shared faces prolonged as c0 -/+ 2 d w_out/in
+    (ProlongFCSharedX3FaceRZ, flux-weighted), top faces = the fine block's own active
+    faces at ks, and the Balsara internal face = the mean of bottom and top (the x1
+    flux term vanishes for B_r = 0).  So the outer ghost row holds
+    bcc3(ks-2, a) = 0.75 * bottom_a + 0.25 * top_a, with top_a = bcc3(ks, a) for a
+    z-uniform field.  d = 0.125 (sgn dl + sgn dr) min(|dl|, |dr|) with dl = c0 - p c0,
+    p = +1 (even): the axis-parity value of the coarse ghost x3f (#309) that the x1
+    slope reads.  With odd parity dl = 2 c0 and the two fine values split."""
+    d = bin_convert.read_binary(path)
+    ml = np.asarray(d["mb_logical"])
+    ng = (int(d["nx1_out_mb"]) - int(d["nx1_mb"])) // 2
+    lev_max = ml[:, 3].max()
+    nz_root = (ml[ml[:, 3] == lev_max - 1, 2].max() + 1)
+    nchecked, worst = 0, 0.0
+    for nf in range(len(ml)):
+        if not (ml[nf, 0] == 0 and ml[nf, 3] == lev_max and ml[nf, 2] % 2 == 0):
+            continue
+        target = ((ml[nf, 2] // 2) - 1) % nz_root
+        nc = [n for n in range(len(ml)) if ml[n, 3] == lev_max - 1 and ml[n, 0] == 0
+              and ml[n, 2] == target]
+        if not nc:
+            continue
+        fine = np.asarray(d["mb_data"]["bcc3"][nf], dtype=float)[:, 0, :]
+        crs = np.asarray(d["mb_data"]["bcc3"][nc[0]], dtype=float)[:, 0, :]
+        ke_c = crs.shape[0] - ng - 1
+        c0, c1 = crs[ke_c, ng], crs[ke_c, ng + 1]
+        assert abs(c1 - c0) > 1e-3 * abs(c0), "B_z has no radial slope at the axis"
+        slope = _minmod_slope(c0 - c0, c1 - c0)          # even parity: dl = 0
+        r = np.array([0.0, 1.0, 2.0])                    # fine face radii / dr_fine
+        ain, aout = 0.5 * (r[1] ** 2 - r[0] ** 2), 0.5 * (r[2] ** 2 - r[1] ** 2)
+        win = ain / (ain + aout)
+        bottom = (c0 - 2.0 * slope * (1.0 - win), c0 + 2.0 * slope * win)
+        scale = max(np.abs(crs[ng:-ng, ng:-ng]).max(), 1e-30)
+        for a in (0, 1):
+            top = fine[ng, ng + a]                       # active row ks (z-uniform)
+            expect = 0.75 * bottom[a] + 0.25 * top
+            got = fine[0, ng + a]                        # outer ghost row ks-2
+            err = abs(got - expect) / scale
+            assert err < TOL, (
+                f"B_z ghost (column {a}) {got:.7g} != even-parity prolongation "
+                f"{expect:.7g} (rel {err:.2e})"
+            )
+            worst = max(worst, err)
+            nchecked += 1
+    assert nchecked > 0, "no axis block with a coarser x3 neighbour"
+    return worst
+
+
+def test_verify_rz_axis_coarse_ghost_bz():
+    """B_z (even x3f) via AxisParityCoarseFC into the axis block's x3 ghosts (#346)."""
+    edits = {("problem", "drho_dr"): "0.0", ("problem", "amp"): "0.0",
+             ("problem", "vr"): "0.0", ("problem", "omega"): "0.0"}
+    run_dir, deck, f = _run("cyl_field_loop", "cyl_field_loop_rz_amr.athinput", edits,
+                            0.4, "axisghost_bz",
+                            extra_problem=("bz0 = 1.0", "bz_r2 = 4.0"))
+    try:
+        worst = _check_axis_bz_ghost(f)
+        print(f"B_z axis ghost: worst rel err {worst:.2e}")
+    finally:
+        _cleanup(run_dir, deck, "axisghost_bz")

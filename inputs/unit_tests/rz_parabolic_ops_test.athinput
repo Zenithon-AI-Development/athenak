@@ -1,0 +1,74 @@
+# AthenaK input file for the (r,z) verification unit test of the grey FLD and the
+# anisotropic conduction operators (unit_tests/rz_parabolic_ops_test; #309 item 10, #346).
+#
+# Minimal harness driver: all checks run in ProblemGenerator::UserProblem and the program
+# exits before any time integration (nlim = tlim = 0).  A single physics block is required
+# by MeshBlockPack::AddPhysics; the (r,z) mode refuses <z4c>, so this carries a tiny ideal
+# <mhd> block (its gamma sets T = (gamma-1) e_int/rho for the conduction operator).  Both
+# operators run on their own arrays inside UserProblem and need no matter initial state.
+#
+# The mesh is the 2-D axisymmetric (r,z) mode (ADR-0016): cylindrical, nx2 = 1, nx3 > 1,
+# one MeshBlock.  r in [0, 1] with the axis at r = 0; z in [-0.75, 0.75] so dz = 1.5 dr
+# (a swapped dx1/dx3 is not hidden by a square cell).  The z boundaries must NOT be
+# periodic: on one MeshBlock a periodic face makes SyncParabolicGhosts overwrite the
+# operators' copy ghosts, and the conduction operator only zeroes the flux on insulating
+# faces.  The Python wrapper reruns this deck at nx1 = nx3 = 64 and 128.
+
+<comment>
+problem   = (r,z) Bessel-cosine verification of grey FLD + anisotropic conduction
+
+<job>
+basename  = rz_parabolic_ops_test   # problem ID: basename of output filenames
+
+<coord>
+system    = cylindrical  # (x1,x2,x3) = (r,phi,z)
+
+<problem>
+nz_mode   = 1          # axial mode number: kz = nz_mode*pi/L
+c_light   = 1.0        # FLD code-unit speed of light
+chi_thick = 1.0e3      # FLD extinction (thick: R << 1, lambda -> 1/3, LF term gated off)
+n_larsen  = 2.0        # Larsen exponent (FLD)
+eps_fld   = 1.0e-3     # FLD mode amplitude relative to E0 = 1
+eps_cond  = 1.0e-5     # conduction mode amplitude relative to T0 = 1
+b0        = 3.0e-6     # uniform |B| (code): kappa_par/kappa_perp ~ 34
+vfs       = 1.0        # conduction Larsen free-streaming speed (cap on, inactive)
+
+<mesh>
+nghost    = 2          # Number of ghost cells
+nx1       = 32         # radial zones
+x1min     = 0.0        # r_min = axis
+x1max     = 1.0        # r_max = R
+ix1_bc    = axis       # r = 0 axisymmetric boundary
+ox1_bc    = reflect    # outer radial wall
+
+nx2       = 1          # ignorable azimuth (axisymmetric (r,z) mode, ADR-0016)
+x2min     = -3.14159265358979  # phi_min
+x2max     =  3.14159265358979  # phi_max
+ix2_bc    = periodic   # (unused: x2 is inactive)
+ox2_bc    = periodic
+
+nx3       = 32         # axial zones
+x3min     = -0.75      # z0
+x3max     = 0.75       # z0 + L
+ix3_bc    = reflect    # non-periodic (see header)
+ox3_bc    = reflect
+
+<meshblock>
+nx1       = 32         # one MeshBlock
+nx2       = 1
+nx3       = 32
+
+<time>
+evolution            = dynamic   # dynamic/kinematic/static
+integrator           = rk2       # hyperbolic time integration algorithm
+parabolic_integrator = sts       # operator-split parabolic backend (RKL2 STS)
+cfl_number           = 0.3       # The Courant, Friedrichs, & Lewy (CFL) Number
+nlim                 = 0         # cycle limit (0: no integration, just run UserProblem)
+tlim                 = 0         # time limit
+ndiag                = 1         # cycles between diagnostic output
+
+<mhd>
+eos         = ideal
+reconstruct = plm
+rsolver     = hlld
+gamma       = 1.666666666666667

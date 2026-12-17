@@ -69,3 +69,5 @@ eta     = 0.01         # constant magnetic diffusivity (SIM-76 / #20 field, cons
 amp     = 1.0          # B_phi eigenmode amplitude
 n_super = 60           # number of RKL2 supersteps
 dt_fac  = 200.0        # superstep size in units of the explicit-stable dt
+kz_mode = 0            # (r,z) only: axial mode cos(kz (z - z_min)), kz = pi kz_mode/L_z
+                       #   (0 = z-uniform, the default)

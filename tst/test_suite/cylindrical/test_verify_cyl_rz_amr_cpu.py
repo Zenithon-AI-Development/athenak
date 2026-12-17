@@ -18,10 +18,16 @@ Asserts:
     the Cartesian internal-face prolongation leaves an O(B dr / r) residual),
   * total mass sum(rho V_cyl) is conserved to round-off across the refinement and the
     fine/coarse boundary (volume-weighted restriction, conservative refinement split,
-    area-weighted flux correction).
+    area-weighted flux correction),
+  * max|div(B)| < 1e-10 over the GHOST cells inside the domain on every row (#309
+    item 7, #346): at the fine/coarse boundary these are filled by the (r,z)
+    divergence-preserving ghost prolongation with its r-weights, which the active cells
+    cannot see.  Only one block is refined here, so no block is ever refined next to a
+    same-level fine block and the #363 shared-face defect cannot occur.
 
 Oracle: Layer 1 -- analytic.  The FV identity div(B) = 0 (cylindrical face areas) and
-exact mass conservation in the closed domain (|M/M0 - 1| < 1e-12).  The unit anchor is
+exact mass conservation in the closed domain (|M/M0 - 1| < 1e-12), in active and
+prolonged ghost cells (Toth & Roe 2002, JCP 180, 736).  The unit anchor is
 test_unit_rz_prolong_divb_cpu (prolongation operator on one cell).
 """
 
@@ -62,6 +68,11 @@ def check_rz_amr_history(hst_file):
     drift = float(np.abs(mass / mass[0] - 1.0).max())
     assert drift < MASS_TOL, (
         f"total mass not conserved across (r,z) refinement: drift {drift:g}"
+    )
+    ghost = float(np.asarray(hst["divb-ghost"], dtype=float).max())
+    print(f"(r,z) AMR: div(B) active {worst:.3e}, ghost {ghost:.3e}; mass {drift:.3e}")
+    assert ghost < DIVB_TOL, (
+        f"max|div(B)| in the prolonged ghost cells not at round-off: {ghost:g}"
     )
 
 

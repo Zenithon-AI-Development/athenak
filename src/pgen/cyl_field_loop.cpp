@@ -28,7 +28,9 @@
 //! USER pgen: build with -D PROBLEM=cyl_field_loop (not the default suite binary).
 
 #include <cmath>
+#include <cstdlib>   // std::exit
 #include <iostream>
+#include <string>
 
 #include "athena.hpp"
 #include "parameter_input.hpp"
@@ -138,6 +140,63 @@ void CylFieldLoopDivBHistory(HistoryData *pdata, Mesh *pm) {
     pdata->nhist = 3;
     pdata->label[2] = "mass";
     pdata->hdata[2] = mass;
+
+    // #309 item 8 (#346): in (r,z) the one azimuthal face is stored twice, b0.x2f(j=js)
+    // and b0.x2f(j = je+1) (the phi-periodic copy).  Max |difference| over the active
+    // cells: any regrid or update path that writes one copy and not the other shows up.
+    auto bx2f = b0.x2f;
+    Real bphi_copy = 0.0;
+    Kokkos::parallel_reduce("cylfl_bphi_copy",
+    Kokkos::RangePolicy<>(DevExeSpace(), 0, nmb*nkji),
+    KOKKOS_LAMBDA(const int idx, Real &lmax) {
+      int m = idx/nkji;
+      int kji = idx - m*nkji;
+      int k = kji/nji;
+      int ji = kji - k*nji;
+      int i = (ji - (ji/ni)*ni) + is;
+      k += ks;
+      lmax = fmax(lmax, fabs(bx2f(m,k,js,i) - bx2f(m,k,je+1,i)));
+    }, Kokkos::Max<Real>(bphi_copy));
+
+    // #309 item 7 (#346): max |div(B)| over the GHOST cells inside the domain (r_min <=
+    // r_-, r_+ <= r_max; z periodic: every z ghost is interior).  At a fine/coarse
+    // boundary these are filled by the (r,z) divergence-preserving prolongation
+    // (ProlongFC*RZ) with its r-weights; between same-level blocks by copies.  Either
+    // way the cylindrical FV div(B) of a ghost cell is zero to round-off (Toth & Roe
+    // 2002, JCP 180, 736, the property the prolongation is built to keep), so a wrong
+    // ghost weight shows up here even though the active-cell div(B) cannot see it.
+    const int ng = indcs.ng;
+    const int n1 = nx1 + 2*ng;
+    const int n3 = (ke - ks + 1) + 2*ng;
+    const Real rmin_mesh = pm->mesh_size.x1min, rmax_mesh = pm->mesh_size.x1max;
+    Real divb_ghost = 0.0;
+    Kokkos::parallel_reduce("cylfl_divb_ghost",
+    Kokkos::RangePolicy<>(DevExeSpace(), 0, nmb*n3*n1),
+    KOKKOS_LAMBDA(const int idx, Real &lmax) {
+      int m = idx/(n3*n1);
+      int k = (idx - m*n3*n1)/n1;
+      int i = idx - m*n3*n1 - k*n1;
+      const bool active = (i >= is && i <= ie && k >= ks && k <= ke);
+      Real dx1 = size.d_view(m).dx1;
+      Real x1min = size.d_view(m).x1min;
+      Real rm = x1min + static_cast<Real>(i - is)*dx1;
+      Real rp = rm + dx1;
+      const Real eps = 1.0e-12*dx1;
+      if (active || rm < rmin_mesh - eps || rp > rmax_mesh + eps) { return; }
+      Real dx2 = size.d_view(m).dx2;
+      Real dx3 = size.d_view(m).dx3;
+      Real vol = CellVolume(csys, dx1, dx2, dx3, rm, rp);
+      Real divb = (Face1Area(csys, dx2, dx3, rp)*b0.x1f(m,k,js,i+1)
+                 - Face1Area(csys, dx2, dx3, rm)*b0.x1f(m,k,js,i))/vol
+                + Face3Area(csys, dx1, dx2, rm, rp)
+                  *(b0.x3f(m,k+1,js,i) - b0.x3f(m,k,js,i))/vol;
+      lmax = fmax(lmax, fabs(divb));
+    }, Kokkos::Max<Real>(divb_ghost));
+    pdata->nhist = 5;
+    pdata->label[3] = "bphi-copy";
+    pdata->hdata[3] = bphi_copy;
+    pdata->label[4] = "divb-ghost";
+    pdata->hdata[4] = divb_ghost;
   }
   for (int n=pdata->nhist; n<NHISTORY_VARIABLES; ++n) { pdata->hdata[n] = 0.0; }
 }
@@ -166,6 +225,16 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   if (pin->GetOrAddBoolean("problem", "hist_divb", false)) {
     user_hist = true;
     user_hist_func = CylFieldLoopDivBHistory;
+    // the (r,z) divb-ghost column counts every z ghost as interior (periodic z only)
+    if (pmy_mesh_->rz_d &&
+        (pin->GetString("mesh", "ix3_bc") != "periodic" ||
+         pin->GetString("mesh", "ox3_bc") != "periodic")) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                << std::endl << "cyl_field_loop hist_divb in (r,z) needs periodic z "
+                << "(the divb-ghost column treats every z ghost as interior)"
+                << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
   }
 
   // problem parameters (<problem> block)
@@ -206,6 +275,17 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     // at the outer wall, so refinement/restriction see real radial slopes and r-weights
     Real drho_dr = pin->GetOrAddReal("problem", "drho_dr", 0.0);
     Real vr = pin->GetOrAddReal("problem", "vr", 0.0);
+    // optional density blob (default 0: none, #309 item 6, #346): a Gaussian of relative
+    // amplitude blob_amp and width blob_w centred on the loop, advected with it at vz, so
+    // a density-slope AMR criterion refines ahead of it and DE-refines behind it
+    Real blob_amp = pin->GetOrAddReal("problem", "blob_amp", 0.0);
+    Real blob_w = pin->GetOrAddReal("problem", "blob_w", 0.1);
+    // optional z-uniform axial field B_z(r) = bz0 (1 + bz_r2 r^2) (default 0: none,
+    // #346): even about the axis with a radial slope next to it, for the B_z axis-parity
+    // check of the coarse ghost prolongation.  Set via A_phi = bz0 (r/2 + bz_r2 r^3/4)
+    // on the same edges, so the face fields stay the discrete curl (div(B) = 0).
+    Real bz0 = pin->GetOrAddReal("problem", "bz0", 0.0);
+    Real bz_r2 = pin->GetOrAddReal("problem", "bz_r2", 0.0);
     Real rmax = pmy_mesh_->mesh_size.x1max;
     DvceArray4D<Real> aphi;
     int nc1 = indcs.nx1 + 2*indcs.ng;
@@ -217,6 +297,7 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
       Real x3f = LeftEdgeX(k-ks, nx3, size.d_view(m).x3min, size.d_view(m).x3max);
       Real dist = std::sqrt((x1f-rc)*(x1f-rc) + (x3f-zc)*(x3f-zc));
       aphi(m,k,0,i) = (dist < rad) ? amp*(rad - dist) : 0.0;
+      if (bz0 != 0.0) { aphi(m,k,0,i) += bz0*(0.5*x1f + 0.25*bz_r2*x1f*x1f*x1f); }
     });
     auto &b0 = pmbp->pmhd->b0;
     par_for("cylfl_b_rz", DevExeSpace(), 0,(nmb-1),ks,ke,is,ie,
@@ -247,6 +328,10 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
       Real bcc1 = 0.5*(b0.x1f(m,k,js,i) + b0.x1f(m,k,js,i+1));
       Real bcc3 = 0.5*(b0.x3f(m,k,js,i) + b0.x3f(m,k+1,js,i));
       Real rho = d0*(1.0 + drho_dr*x1v);
+      if (blob_amp != 0.0) {
+        Real x3v = CellCenterX(k-ks, nx3, size.d_view(m).x3min, size.d_view(m).x3max);
+        rho += d0*blob_amp*std::exp(-(SQR(x1v - rc) + SQR(x3v - zc))/SQR(blob_w));
+      }
       u0(m,IDN,k,js,i) = rho;
       u0(m,IM1,k,js,i) = rho*vr*std::sin(M_PI*x1v/rmax);
       u0(m,IM2,k,js,i) = rho*omega*x1v;   // rho * v_phi, v_phi = omega*r

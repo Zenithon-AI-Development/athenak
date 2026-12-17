@@ -157,9 +157,9 @@ void CoarsenedBinaryOutput::LoadOutputData(Mesh *pm) {
   // note that while ois,oie,etc. can be different on each MB, the number of cells output
   // on each MeshBlock, i.e. (ois-ois+1), etc. is the same.
   if (nout_mbs > 0) {
-    int nout1 = ((outmbs[0].oie - outmbs[0].ois + 1)/out_params.coarsen_factor);
-    int nout2 = ((outmbs[0].oje - outmbs[0].ojs + 1)/out_params.coarsen_factor);
-    int nout3 = ((outmbs[0].oke - outmbs[0].oks + 1)/out_params.coarsen_factor);
+    int nout1 = CoarsenedExtent(outmbs[0].oie - outmbs[0].ois + 1);
+    int nout2 = CoarsenedExtent(outmbs[0].oje - outmbs[0].ojs + 1);
+    int nout3 = CoarsenedExtent(outmbs[0].oke - outmbs[0].oks + 1);
     // NB: outarray stores all output data on Host
     // DBF: outarray is smaller by a factor of coarsen_factor in each dimension
     Kokkos::realloc(outarray, nout_vars_with_moments, nout_mbs, nout3, nout2, nout1);
@@ -186,9 +186,16 @@ void CoarsenedBinaryOutput::LoadOutputData(Mesh *pm) {
       int nout1 = (outmbs[0].oie - outmbs[0].ois + 1);
       int nout2 = (outmbs[0].oje - outmbs[0].ojs + 1);
       int nout3 = (outmbs[0].oke - outmbs[0].oks + 1);
-      int coarsened_nout1 = nout1/out_params.coarsen_factor;
-      int coarsened_nout2 = nout2/out_params.coarsen_factor;
-      int coarsened_nout3 = nout3/out_params.coarsen_factor;
+      // #346: coarsen only the ACTIVE directions (extent > 1).  A 2-D mesh (Cartesian
+      // nx3 = 1, or the native (r,z) mode with nx2 = 1) or a slice keeps its single cell
+      // in the inactive direction, so the block average runs over cf^(active dims)
+      // cells instead of aborting on the "not divisible" check.
+      const int cf1 = (nout1 > 1) ? out_params.coarsen_factor : 1;
+      const int cf2 = (nout2 > 1) ? out_params.coarsen_factor : 1;
+      const int cf3 = (nout3 > 1) ? out_params.coarsen_factor : 1;
+      int coarsened_nout1 = nout1/cf1;
+      int coarsened_nout2 = nout2/cf2;
+      int coarsened_nout3 = nout3/cf3;
 
       // copy output variable to new device View
       DvceArray3D<Real> d_output_var("d_out_var",nout3,nout2,nout1);
@@ -207,11 +214,10 @@ void CoarsenedBinaryOutput::LoadOutputData(Mesh *pm) {
 
       // Coarsen the d_slice and store the result in d_output_var
       // CoarsenVariable(d_output_var, d_output_var_coarsened, out_params.coarsen_factor);
-      int coarsen_factor = out_params.coarsen_factor;
-      int coarsen_factor_cubed = coarsen_factor * coarsen_factor * coarsen_factor;
+      // number of fine cells averaged into one coarsened cell (cf^3 in 3-D)
+      int coarsen_factor_cubed = cf1 * cf2 * cf3;
 
-      if (nout1 % coarsen_factor != 0 || nout2 % coarsen_factor != 0
-                                      || nout3 % coarsen_factor != 0) {
+      if (nout1 % cf1 != 0 || nout2 % cf2 != 0 || nout3 % cf3 != 0) {
           std::cout << "Error: Full data dimensions are not divisible by coarsen_factor"
           << std::endl;
           exit(EXIT_FAILURE);
@@ -230,16 +236,16 @@ void CoarsenedBinaryOutput::LoadOutputData(Mesh *pm) {
         int j_c = (idx / coarsened_nout1) % coarsened_nout2;
         int i_c = idx % coarsened_nout1;
 
-        // Calculate the offset within the coarsen_factor_cubed cube
+        // Calculate the offset within the cf1 x cf2 x cf3 cell block
         int offset = idx / total_coarsened_elements;
-        int kk = offset / (coarsen_factor * coarsen_factor);
-        int jj = (offset / coarsen_factor) % coarsen_factor;
-        int ii = offset % coarsen_factor;
+        int kk = offset / (cf2 * cf1);
+        int jj = (offset / cf1) % cf2;
+        int ii = offset % cf1;
 
         // Calculate the corresponding indices in the full data
-        int k = k_c * coarsen_factor + kk;
-        int j = j_c * coarsen_factor + jj;
-        int i = i_c * coarsen_factor + ii;
+        int k = k_c * cf3 + kk;
+        int j = j_c * cf2 + jj;
+        int i = i_c * cf1 + ii;
 
         // Perform the coarsening operation
         if(k < nout3 && j < nout2 && i < nout1) {
@@ -392,9 +398,9 @@ void CoarsenedBinaryOutput::WriteOutputFile(Mesh *pm, ParameterInput *pin) {
     nout_vars *= 4;
   }
   int nout_mbs = outmbs.size();
-  int nout1 = ((outmbs[0].oie - outmbs[0].ois + 1)/out_params.coarsen_factor);
-  int nout2 = ((outmbs[0].oje - outmbs[0].ojs + 1)/out_params.coarsen_factor);
-  int nout3 = ((outmbs[0].oke - outmbs[0].oks + 1)/out_params.coarsen_factor);
+  int nout1 = CoarsenedExtent(outmbs[0].oie - outmbs[0].ois + 1);
+  int nout2 = CoarsenedExtent(outmbs[0].oje - outmbs[0].ojs + 1);
+  int nout3 = CoarsenedExtent(outmbs[0].oke - outmbs[0].oks + 1);
   int cells = nout1*nout2*nout3;
 
 
