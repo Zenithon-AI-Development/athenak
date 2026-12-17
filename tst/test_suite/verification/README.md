@@ -170,8 +170,10 @@ mode e-folds (calibrated ~3× peak) then is crushed by deep convergence, it carr
 share of the interface structure at its peak, the synthetic radiograph limb modulates, and a
 `pert_amp=0` control stays exactly 1-D. As of #174 the IONMIX tabulated-3T EOS + SI drive
 calibration are wired (the faithful dimensional run); the paper-resolution amplitude(t) on the
-A100 reaches a seeded-mode peak ~0.04 mm over the Sinars window (1.88–69.9 ns) versus the
-experiment's ~0.9 mm — **out of band** (10/11 points), the documented under-growth ceiling. The
+A100 reaches a seeded-mode peak ~0.04 mm over the then-committed Sinars window versus the
+experiment's ~0.9 mm — **out of band**, the documented under-growth ceiling.  (#338: that
+window, "1.88–69.9 ns", was a mis-calibrated time axis; the experiment points are at
+0–83 ns, so the ~0.9 mm amplitude is reached at 83 ns, not 70 ns.) The
 quantitative *match* (AC#2) is **reported, not asserted**.
 
 Per **ADR-0011** the residual is **NOT** material strength (FLASH matched B1 strengthless); it is

@@ -28,11 +28,10 @@ branch:
 
 This test is the TDD red->green anchor for #192: it asserts what the runaway violated -- a
 PHYSICALLY BOUNDED, FINITE peak density AND a clean solenoidal constraint (max|div B| at
-machine
-precision) through the 70 ns experiment window, on ALL THREE grids (paper 288, refined
-432, 2x 576).  The seeded mode must still grow (not be over-damped).  Grid convergence of
-the implosion is now BINDING on the refined<->2x pair (#195 bracket) -- see the
-convergence block below.
+machine precision) through 70 ns (Sinars points to 67.7 ns; #338), on ALL THREE grids
+(paper 288, refined 432, 2x 576).  The seeded mode must still grow (not be over-damped).
+Grid convergence of the implosion is now BINDING on the refined<->2x pair (#195 bracket)
+-- see the convergence block below.
 
 RADIATION IS OFF in this gate (``mhd/fld_operator_split=false``,
 ``mhd/mrad_coupling=false``), and
@@ -156,7 +155,7 @@ COUPLED_ARGS = [
     "problem/ox1_inflow_guard=true",
 ]
 
-TLIM = 70.0          # ns; the Sinars experiment window (last committed datum 69.9 ns)
+TLIM = 70.0          # ns; Sinars points to 67.7 ns (#338: last two at 79, 83 ns)
 SNAP_MIN = 20        # >= 20 of the ~24 expected 3-ns snapshots (run reached tlim)
 RHO_MAX_CODE = 1.0e3  # bounded-density gate, code units (solid Al = 1.0); see docstring
 

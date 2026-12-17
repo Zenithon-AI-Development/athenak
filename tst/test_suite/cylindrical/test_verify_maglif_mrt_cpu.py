@@ -45,12 +45,13 @@ EXPERIMENT, via the committed ground-truth datum in
 ``verification/ground_truth/b1_single_mode_mrt_sinars_2011.json`` (D. B. Sinars et al.,
 Phys. Plasmas 18, 056301, 2011).  The seeded single-mode amplitude-growth history
 (``times``, ``a_outer``) is THE growth curve this benchmark reproduces; it is compared
-against the committed, now-digitized Sinars-2011 experimental growth curve (11 human-QC'd
-points) via the oracle's curve comparison (``GroundTruthOracle``) and the verdict is
-recorded in the suite scorecard, replacing the former self-anchored ``GROWTH_MIN`` (and
-the radiograph ``RAD_GROWTH``) bars.  Only cheap qualitative gates -- finiteness,
-convergence fraction, seeded-mode dominance, seed-amplitude sanity (and the front-inward /
-radiograph-grows sign checks) -- remain as fast pre-checks.
+against the committed, now-digitized Sinars-2011 experimental growth curve (9 points at
+the radiograph times, re-extracted in #338) via the oracle's curve comparison
+(``GroundTruthOracle``) and the verdict is recorded in the suite scorecard, replacing the
+former self-anchored ``GROWTH_MIN`` (and the radiograph ``RAD_GROWTH``) bars.  Only cheap
+qualitative gates -- finiteness, convergence fraction, seeded-mode dominance,
+seed-amplitude sanity (and the front-inward / radiograph-grows sign checks) -- remain as
+fast pre-checks.
 
 This reduced nondimensional ``_cpu`` surrogate emits the growth curve in CODE UNITS, while
 the Sinars curve is a physical amplitude-vs-time radiograph (mm vs ns): per the reduced-
