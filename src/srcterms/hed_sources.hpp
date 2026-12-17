@@ -251,6 +251,9 @@ class HEDSources {
   AlphaParams alpha;
   //! \brief Rank-LOCAL running total of the alpha energy deposited into the plasma.
   Real edep_alpha = 0.0;
+  //! \brief #293: rank-LOCAL running total of the alpha energy that left through
+  //! outflow boundaries (0 with the default insulated walls).
+  Real eout_alpha = 0.0;
 
   // The per-source kernels are public only because nvcc forbids an extended
   // __host__ __device__ lambda inside a private/protected member function.
@@ -259,6 +262,7 @@ class HEDSources {
   void InitBurnSpecies();
   void AlphaCoefficients();
   void ApplyAlpha(Real dt, const parabolic::ParabolicIntegrator &integ);
+  Real AlphaIntegral(const DvceArray5D<Real> &e);
 
  private:
   MeshBlockPack *pmy_pack;
@@ -268,6 +272,7 @@ class HEDSources {
   DvceArray5D<Real> alpha_e_;     //!< one-variable E_a work copy for the RKL2 step
   AlphaDiffusionOperator *palpha_op_ = nullptr;
   bool species_seeded_ = false;   //!< #285: the first ApplyBurn seeds empty fuel cells
+  bool alpha_outflow_ = false;    //!< #293: <alpha> boundary = outflow
 };
 
 }  // namespace hed

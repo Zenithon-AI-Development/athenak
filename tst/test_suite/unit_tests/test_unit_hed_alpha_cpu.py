@@ -261,3 +261,179 @@ def test_step_limiter():
     total = np.sum(lim)
     assert np.sum(lim[ahead]) < 1e-3 * total, "limited front ran ahead of v_a t"
     assert np.sum(free[ahead]) > 0.05 * np.sum(free), "unlimited D should spread far"
+
+
+# ---- #293: mesh refinement and outflow walls ------------------------------------------
+SMR_BLOCKS = """
+<mesh_refinement>
+refinement = static
+
+<refined_region1>
+level = 1
+x1min = 0.375
+x1max = 0.625
+x2min = 0.0
+x2max = 0.5
+x3min = 0.0
+x3max = 1.0
+"""
+
+AMR_BLOCKS = """
+<mesh_refinement>
+refinement          = adaptive
+num_levels          = 2
+refinement_interval = 2
+ncycle_check        = 1
+max_nmb_per_rank    = 256
+
+<amr_criterion1>
+method = user
+"""
+
+
+def refined_deck(tmp_path, blocks, name):
+    """The default deck with refinement blocks appended (the command line cannot add
+    blocks)."""
+    deck = os.path.join(testutils._repo_root(), "inputs", "unit_tests",
+                        NAME + ".athinput")
+    with open(deck) as f:
+        text = f.read()
+    path = tmp_path / name
+    path.write_text(text + blocks)
+    return str(path)
+
+
+def _run_deck(deck, args):
+    for f in ("hed_alpha_profile.txt", "hed_alpha_modes.txt", f"{NAME}.user.hst"):
+        path = os.path.join(_rundir(), f)
+        if os.path.exists(path):
+            os.remove(path)
+    assert testutils.run_unit_test(NAME, input_file=deck, args=args), (
+        f"{NAME} failed (see test log)"
+    )
+    return np.loadtxt(os.path.join(_rundir(), "hed_alpha_modes.txt"))
+
+
+def _sampled_mean(cells):
+    """Volume mean of the t=0 profile A + B cos(2 pi x) sampled at the cell centres of
+    a 1-D mesh given as (x_lo, x_hi, n) pieces.  On a mixed coarse/fine mesh the cos
+    part does not sum to zero (+4.8e-5 for the SMR mesh)."""
+    tot = 0.0
+    for lo, hi, n in cells:
+        dx = (hi - lo) / n
+        tot += sum(dx * (A + B * math.cos(2.0 * math.pi * (lo + (i + 0.5) * dx)))
+                   for i in range(n))
+    return tot
+
+
+def _check_refined_cos(mean, amp, t, label, mean0=A):
+    # diffusion conserves sum(E dV) only if the fine->coarse flux correction works, and
+    # the deposition is pointwise exact: the volume mean decays exactly as
+    # mean0 e^{-t/tau}, mean0 the volume mean of the sampled initial profile
+    assert abs(mean / (mean0 * math.exp(-t / TAU)) - 1.0) < 1e-12, f"{label}: mean decay"
+    # the mode follows the continuum decay (coarse cells dx = 1/64 set the error)
+    lam = D * (2.0 * math.pi) ** 2
+    rel = abs(amp / (B * math.exp(-(lam + 1 / TAU) * t)) - 1.0)
+    print(f"### #293 {label}: cos mode vs continuum rel err {rel:.2e}")
+    assert rel < 3e-3, f"{label}: cos mode off the continuum by {rel:.2e}"
+
+
+def test_cos_smr(tmp_path):
+    """#293 SMR: the cosine leg with a refined patch x1 in (0.375, 0.625) (4 root
+    MeshBlocks, the two central ones refined): exact mean decay and closed-box identity
+    through the coarse/fine faces, mode decay vs the continuum."""
+    deck = refined_deck(tmp_path, SMR_BLOCKS, "alpha_smr.athinput")
+    mean, amp = _run_deck(deck, ["meshblock/nx1=16", "time/tlim=0.5"])
+    # the root mesh is 64 cells; the two central root blocks are refined at t = 0
+    mean0 = _sampled_mean([(0.0, 0.25, 16), (0.25, 0.75, 64), (0.75, 1.0, 16)])
+    _check_refined_cos(mean, amp, 0.5, "SMR", mean0)
+
+
+def test_cos_amr(tmp_path):
+    """#293 AMR: the cosine leg on a dynamic mesh: a user criterion refines the blocks
+    in x1 in (0.25, 0.75) for the first 20 cycles and de-refines them after, so E_a goes
+    through prolongation and restriction; the pgen checks the mesh refined and the
+    closed-box identity."""
+    deck = refined_deck(tmp_path, AMR_BLOCKS, "alpha_amr.athinput")
+    mean, amp = _run_deck(deck, ["meshblock/nx1=16", "time/tlim=0.5",
+                                 "problem/amr_until=20"])
+    _check_refined_cos(mean, amp, 0.5, "AMR")
+
+
+def robin_mean(v, d, t, nterms=200):
+    """Mean over x in (-1/2, 1/2) of E(x, t) for dE/dt = d E'' with E(x, 0) = 1 and the
+    Marshak vacuum walls -d E'(+-1/2) = +-(v/2) E(+-1/2): the series over the symmetric
+    eigenmodes cos(k x), d k tan(k/2) = v/2 (roots by bisection)."""
+    g = v / (2.0 * d)
+    total = 0.0
+    for n in range(nterms):
+        lo, hi = 2.0 * n * math.pi + 1e-12, (2.0 * n + 1.0) * math.pi - 1e-12
+        for _ in range(200):
+            mid = 0.5 * (lo + hi)
+            if mid * math.tan(0.5 * mid) < g:
+                lo = mid
+            else:
+                hi = mid
+        k = 0.5 * (lo + hi)
+        s = math.sin(0.5 * k)
+        norm = 0.5 + math.sin(k) / (2.0 * k)
+        c = (2.0 * s / k) / norm
+        total += c * (2.0 * s / k) * math.exp(-d * k * k * t)
+    return total
+
+
+def _outflow_errs(d, t, nxs):
+    """Run the uniform slab with outflow walls at each nx; check the eout tally."""
+    v = V_ALPHA / 1.0e9
+    common = ["units/velocity_cgs=1.0e9", "problem/profile=uniform",
+              f"alpha/diff_coef={d}", "alpha/tau=1.0e30", "alpha/flux_limit=false",
+              "mesh/ix1_bc=outflow", "mesh/ox1_bc=outflow", "meshblock/nx1=16",
+              f"time/tlim={t}", "time/dt_max=0.002"]
+    exact = robin_mean(v, d, t)
+    errs = []
+    for nx in nxs:
+        _run(common + [f"mesh/nx1={nx}", "alpha/boundary=outflow"])
+        mean, _ = np.loadtxt(os.path.join(_rundir(), "hed_alpha_modes.txt"))
+        eout = float(np.loadtxt(os.path.join(_rundir(), "hed_alpha_eout.txt")))
+        errs.append(abs(mean / exact - 1.0))
+        print(f"### #293 outflow D={d} nx={nx}: mean {mean:.8f} exact {exact:.8f} "
+              f"eout {eout:.8e}")
+        # the tallied escape equals the energy lost from the box (volume 1 x 0.5 x 1)
+        assert abs(eout / ((1.0 - mean) * 0.5) - 1.0) < 1e-9, "eout_alpha tally"
+    return exact, errs, common
+
+
+def test_outflow_slab(tmp_path):
+    """#293 outflow: a uniform E_a in a slab with Marshak vacuum walls at both x1 ends
+    (no deposition, constant D, no interior limiter).  The wall flux is (v_a/2) E_w with
+    E_w from a half-cell diffusive link to the boundary cell (second order).  Weak wall
+    coupling (v/(2D) = 0.13) and strong coupling (v/(2D) = 2): the mean follows the
+    continuum Robin series, error falling ~4x from 32 to 64 zones.  The same slab on the
+    SMR mesh (coarse/fine faces inside, open walls outside) matches the series too, so
+    the operator conserves energy across refinement with open walls.  The tallied escape
+    equals the loss (bookkeeping), and the insulated default and reflect walls under
+    outflow keep the mean exactly."""
+    exact, errs, common = _outflow_errs(5.0, 0.2, (32, 64))
+    assert 1.0 - exact > 0.05, "the walls should remove a few % of the alpha energy"
+    assert errs[1] < 1e-3, f"outflow mean off the Robin solution by {errs[1]:.2e}"
+    assert errs[1] < 0.5 * errs[0], f"outflow error does not fall with resolution: {errs}"
+    exact, errs, _ = _outflow_errs(0.325, 0.2, (32, 64))
+    assert 1.0 - exact > 0.1, "strong coupling should remove > 10%"
+    assert errs[1] < 2e-3, f"strong-coupling mean off the Robin solution by {errs[1]:.2e}"
+    assert 3.0 < errs[0] / errs[1] < 5.0, f"wall error not second order: {errs}"
+    # SMR + outflow: walls in coarse cells (h = 1/64), refined patch in the middle
+    deck = refined_deck(tmp_path, SMR_BLOCKS, "alpha_smr_out.athinput")
+    smr = [c for c in common if not c.startswith("alpha/diff_coef")]
+    mean, _ = _run_deck(deck, smr + ["alpha/diff_coef=0.325", "mesh/nx1=64",
+                                     "alpha/boundary=outflow"])
+    err_smr = abs(mean / exact - 1.0)
+    print(f"### #293 outflow SMR D=0.325: mean {mean:.8f} exact {exact:.8f}")
+    assert err_smr < 2e-3, f"SMR outflow mean off the Robin solution by {err_smr:.2e}"
+    _run(common + ["mesh/nx1=64"])
+    mean, _ = np.loadtxt(os.path.join(_rundir(), "hed_alpha_modes.txt"))
+    assert abs(mean - 1.0) < 1e-12, "insulated walls must keep the alpha energy"
+    refl = [c for c in common if "_bc=" not in c]
+    _run(refl + ["mesh/nx1=64", "mesh/ix1_bc=reflect", "mesh/ox1_bc=reflect",
+                 "alpha/boundary=outflow"])
+    mean, _ = np.loadtxt(os.path.join(_rundir(), "hed_alpha_modes.txt"))
+    assert abs(mean - 1.0) < 1e-12, "reflect walls stay insulated under outflow"

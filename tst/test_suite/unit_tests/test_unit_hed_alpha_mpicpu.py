@@ -30,10 +30,11 @@ NAME = "hed_alpha_test"
 NRANKS = 4
 
 
-def _build_and_run(args):
+def _build_and_run(args, input_file=None):
     repo_root = testutils._repo_root()
     build_dir = testutils.unit_build_dir(NAME + "_mpi")
-    input_file = os.path.join(repo_root, "inputs", "unit_tests", NAME + ".athinput")
+    if input_file is None:
+        input_file = os.path.join(repo_root, "inputs", "unit_tests", NAME + ".athinput")
     hst = os.path.join(build_dir, "src", f"{NAME}.user.hst")
     original_dir = os.getcwd()
     try:
@@ -94,3 +95,17 @@ def test_burn_alpha_mpi():
         rel = np.max(np.abs(h[c][1:] / ref[1:, k] - 1.0))
         assert rel < 2e-3, f"{c} off the burn ODE by {rel:.2e} on {NRANKS} ranks"
     assert math.isfinite(h["bw_p"][-1]) and abs(h["bw_rho"][-1] - 1.0) < 1e-12
+
+
+def test_alpha_amr_mpi(tmp_path):
+    """#293: the cosine leg on a dynamic mesh over 4 ranks: refining the central blocks
+    adds MeshBlocks to ranks mid-run (the alpha work arrays and exchange buffers must
+    cover them); the pgen checks the global closed-box identity and that the mesh
+    refined, and the global mean must still decay exactly as A e^{-t/tau}."""
+    from test_suite.unit_tests import test_unit_hed_alpha_cpu as alpha
+    deck = alpha.refined_deck(tmp_path, alpha.AMR_BLOCKS, "alpha_amr_mpi.athinput")
+    h = _build_and_run(["meshblock/nx1=16", "problem/amr_until=20"], input_file=deck)
+    vol = 1.0 * 0.5 * 1.0
+    expect = 1.0 * vol * np.exp(-h["time"] / 0.4)
+    rel = np.max(np.abs(h["E_alpha"] / expect - 1.0))
+    assert rel < 1e-12, f"AMR E_alpha history off the exact mean decay by {rel:.2e}"

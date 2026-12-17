@@ -80,6 +80,7 @@ coulomb_log  = 7.0
 diff_model   = constant
 diff_coef    = 0.05
 flux_limit   = true
+boundary     = insulated   # #293 legs: outflow (free-streaming walls)
 
 <problem>
 user_hist = true
@@ -89,6 +90,9 @@ fele0     = 0.0
 profile   = cos
 a_mean    = 1.0
 a_amp     = 0.5
+amr_until = 0          # #293 AMR leg: refine x1 in (amr_xlo, amr_xhi) up to this cycle
+amr_xlo   = 0.25
+amr_xhi   = 0.75
 
 <output1>
 file_type   = hst

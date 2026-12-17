@@ -336,6 +336,18 @@ HEDSources::HEDSources(MeshBlockPack *pp, mhd::MHD *pmhd, ParameterInput *pin) :
     const Real v_cgs = std::sqrt(2.0*3.52*1.602176634e-6/m_alpha);
     alpha.v_alpha = v_cgs*burn.time_s/burn.len_cgs;
     bool limit = pin->GetOrAddBoolean("alpha", "flux_limit", true);
+    // #293: physical boundaries insulated (default) or outflow (free streaming); read
+    // only when present so the default deck's parameter echo is unchanged
+    std::string bnd = pin->DoesParameterExist("alpha", "boundary")
+                      ? pin->GetString("alpha", "boundary") : std::string("insulated");
+    if (bnd != "insulated" && bnd != "outflow") {
+      HedFatal(__LINE__, "<alpha> boundary must be insulated|outflow");
+    }
+    alpha_outflow_ = (bnd == "outflow");
+    if (alpha_outflow_ && dm == "none") {
+      HedFatal(__LINE__, "<alpha> boundary = outflow needs transport (diff_model is "
+                         "none: the alphas never reach a wall)");
+    }
     auto &msz = pp->pmesh->mesh_size;
     Real lmax = fmax(msz.x1max - msz.x1min, msz.x3max - msz.x3min);
     if (pp->pcoord->coord_system != CoordSystem::cylindrical) {
@@ -361,7 +373,8 @@ HEDSources::HEDSources(MeshBlockPack *pp, mhd::MHD *pmhd, ParameterInput *pin) :
       Kokkos::realloc(alpha_e_, nmbm, 1, ncells3, ncells2, ncells1);
       palpha_op_ = new AlphaDiffusionOperator(pp, pin, alpha_e_, 0, alpha_d_,
                                               limit ? alpha.v_alpha : 0.0, axisym,
-                                              max_stages);
+                                              max_stages,
+                                              alpha_outflow_ ? alpha.v_alpha : 0.0);
     }
   }
 }
@@ -865,12 +878,50 @@ void HEDSources::AlphaCoefficients() {
 }
 
 //----------------------------------------------------------------------------------------
+//! \fn HEDSources::AlphaIntegral
+//! \brief #293: rank-local volume integral of component 0 of a one-variable work array
+//!  over the active cells (code energy).
+
+Real HEDSources::AlphaIntegral(const DvceArray5D<Real> &e) {
+  auto &indcs = pmy_pack->pmesh->mb_indcs;
+  const int is = indcs.is, ie = indcs.ie;
+  const int js = indcs.js, je = indcs.je;
+  const int ks = indcs.ks, ke = indcs.ke;
+  const int nx1 = indcs.nx1;
+  const int nmb = pmy_pack->nmb_thispack;
+  auto &size = pmy_pack->pmb->mb_size;
+  auto csys = pmy_pack->pcoord->coord_system;
+  const int ni   = (ie - is + 1);
+  const int nji  = (je - js + 1)*ni;
+  const int nkji = (ke - ks + 1)*nji;
+  Real sum = 0.0;
+  Kokkos::parallel_reduce("hed_alpha_int",
+  Kokkos::RangePolicy<>(DevExeSpace(), 0, nmb*nkji),
+  KOKKOS_LAMBDA(const int idx, Real &ls) {
+    int m = idx/nkji;
+    int kji = idx - m*nkji;
+    int k = kji/nji;
+    int ji = kji - k*nji;
+    int j = ji/ni;
+    int i = (ji - j*ni) + is;
+    j += js;
+    k += ks;
+    Real rm = LeftEdgeX(i  -is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
+    Real rp = LeftEdgeX(i+1-is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
+    ls += e(m,0,k,j,i)*CellVolume(csys, size.d_view(m).dx1, size.d_view(m).dx2,
+                                  size.d_view(m).dx3, rm, rp);
+  }, Kokkos::Sum<Real>(sum));
+  return sum;
+}
+
+//----------------------------------------------------------------------------------------
 //! \fn HEDSources::ApplyAlpha
 //! \brief Advance the alpha energy over dt: (1) diffusion by the RKL2 operator (D
 //!  frozen);
 //!  (2) exact exponential deposition E_a -> E_a exp(-dt/tau), the released energy going
 //!  to the plasma (IEN; f_ele of it also to e_ele).  Both steps are exact or
-//!  conservative, so sum(IEN + E_a) dV is unchanged to round-off (insulated box).
+//!  conservative, so sum(IEN + E_a) dV is unchanged to round-off (insulated box); with
+//!  outflow walls (#293) it drops by the energy that left, tallied in eout_alpha.
 
 void HEDSources::ApplyAlpha(Real dt, const parabolic::ParabolicIntegrator &integ) {
   auto *pmhd = pmy_pack->pmhd;
@@ -886,7 +937,11 @@ void HEDSources::ApplyAlpha(Real dt, const parabolic::ParabolicIntegrator &integ
     KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
       ea(m,0,k,j,i) = u0(m,iac,k,j,i);
     });
+    // #293: with outflow walls the diffusion step is not conservative: tally what
+    // leaves as the drop of the active-cell integral of E_a over the step
+    const Real ea_before = alpha_outflow_ ? AlphaIntegral(ea) : 0.0;
     parabolic::OperatorSplitStep(integ, *palpha_op_, ea, dt);
+    if (alpha_outflow_) { eout_alpha += ea_before - AlphaIntegral(ea); }
     auto &ind = pmy_pack->pmesh->mb_indcs;
     par_for("alpha_copy_out", DevExeSpace(), 0, nmb1, ind.ks, ind.ke, ind.js, ind.je,
             ind.is, ind.ie,

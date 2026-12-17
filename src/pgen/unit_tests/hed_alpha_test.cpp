@@ -23,10 +23,19 @@
 //  hed_alpha_modes.txt (any rank count) for the Python wrapper, which compares them with
 //  the analytic diffusion + exponential-deposition solution.
 //
+//  #293: with <alpha> boundary = outflow the identity becomes  d sum(IEN + E_a) dV =
+//  burn - (alpha energy out through the walls, HEDSources::eout_alpha); problem/
+//  amr_until > 0 (with a <mesh_refinement> adaptive deck and a user criterion) refines
+//  the blocks in x1 in (amr_xlo, amr_xhi) up to cycle amr_until and de-refines them
+//  after, so the alpha operator runs through prolongation / restriction and its
+//  fine->coarse flux correction; the finalize then also checks that the mesh refined.
+//  The modes file always carries the global mean of E_a (amplitude 0 unless cos/cos2).
+//
 //  ORACLE (ADR-0008): manufactured analytic modes of dE/dt = D lap E - E/tau.
 //  Built/run by tst/test_suite/unit_tests/test_unit_hed_alpha_cpu.py.
 
 #include <cmath>
+#include <algorithm>
 #include <cstdio>
 #include <iomanip>
 #include <iostream>
@@ -37,6 +46,7 @@
 #include "parameter_input.hpp"
 #include "mesh/mesh.hpp"
 #include "mesh/meshblock_pack.hpp"
+#include "mesh/mesh_refinement.hpp"
 #include "coordinates/coordinates.hpp"
 #include "coordinates/coord_geometry.hpp"
 #include "coordinates/cell_locations.hpp"
@@ -54,6 +64,10 @@
 namespace {
 Real g_etot0 = 0.0;   //!< initial sum (IEN + E_a) dV
 Real g_ien0 = 0.0;    //!< initial sum IEN dV
+int g_amr_until = 0;  //!< #293: refine until this cycle, then de-refine (0: no AMR hook)
+Real g_amr_xlo = 0.0, g_amr_xhi = 0.0;
+int g_nmb0 = 0, g_peak_nmb = 0;
+int g_rank_nmb0 = 0, g_rank_peak = 0;   //!< this rank's MeshBlocks: start, peak
 
 Real GlobalSum(Real local) {
   Real global = local;
@@ -99,6 +113,32 @@ void AlphaHistory(HistoryData *pdata, Mesh *pm) {
   pm->pmb_pack->pmhd->phed->AppendBurnHistory(pdata);
 }
 
+//! \brief #293 user refinement hook: refine the blocks centred in (amr_xlo, amr_xhi) up
+//! to cycle amr_until, de-refine every refined block afterwards.
+void AlphaRefine(MeshBlockPack *pmbp) {
+  auto &refine_flag = pmbp->pmesh->pmr->refine_flag;
+  int mbs = pmbp->pmesh->gids_eachrank[global_variable::my_rank];
+  int nmb = pmbp->nmb_thispack;
+  auto &size = pmbp->pmb->mb_size;
+  const bool refine_phase = (pmbp->pmesh->ncycle <= g_amr_until);
+  g_peak_nmb = std::max(g_peak_nmb, pmbp->pmesh->nmb_total);
+  g_rank_peak = std::max(g_rank_peak, nmb);
+  for (int m = 0; m < nmb; ++m) {
+    int level = pmbp->pmesh->lloc_eachmb[m+mbs].level;
+    Real xc = 0.5*(size.h_view(m).x1min + size.h_view(m).x1max);
+    bool central = (xc > g_amr_xlo && xc < g_amr_xhi);
+    int flag = 0;
+    if (refine_phase) {
+      if (central && level < pmbp->pmesh->max_level) { flag = 1; }
+    } else if (level > pmbp->pmesh->root_level) {
+      flag = -1;
+    }
+    refine_flag.h_view(m+mbs) = flag;
+  }
+  refine_flag.template modify<HostMemSpace>();
+  refine_flag.template sync<DevExeSpace>();
+}
+
 void AlphaFinalize(ParameterInput *pin, Mesh *pm) {
   unit_test::UnitTest test("hed_alpha_test");
   MeshBlockPack *pmbp = pm->pmb_pack;
@@ -111,13 +151,35 @@ void AlphaFinalize(ParameterInput *pin, Mesh *pm) {
   const Real dien = VolumeIntegral(pmbp, IEN) - g_ien0;
   const Real burn = GlobalSum(phed->burn_tally.edep);
   const Real dep = GlobalSum(phed->edep_alpha);
+  const Real eout = GlobalSum(phed->eout_alpha);
   if (global_variable::my_rank == 0) {
     std::cout << std::setprecision(15) << "### hed_alpha_test: d(IEN+E_a)="
               << (etot - g_etot0) << " burn=" << burn << " edep_alpha=" << dep
-              << " dIEN=" << dien << std::endl;
+              << " dIEN=" << dien << " eout_alpha=" << eout << std::endl;
   }
-  test.CheckNear(etot - g_etot0, burn, 1.0e-9, 1.0e-12*std::fabs(g_etot0),
-                 "sum(IEN + E_a) changes only by the burn's charged-product energy");
+  test.CheckNear(etot - g_etot0, burn - eout, 1.0e-9, 1.0e-12*std::fabs(g_etot0),
+                 "sum(IEN + E_a) changes only by the burn energy minus the alpha "
+                 "energy out through outflow walls");
+  if (global_variable::my_rank == 0) {   // #293: for the wrapper's outflow check
+    FILE *fo = std::fopen("hed_alpha_eout.txt", "w");
+    std::fprintf(fo, "%.17e\n", eout);
+    std::fclose(fo);
+  }
+  if (g_amr_until > 0) {
+    if (global_variable::my_rank == 0) {
+      std::cout << "### hed_alpha_test AMR: MeshBlocks " << g_nmb0 << " -> peak "
+                << g_peak_nmb << " -> final " << pm->nmb_total << std::endl;
+    }
+    test.CheckTrue(g_peak_nmb > g_nmb0, "AMR leg: the mesh refined during the run");
+    test.CheckTrue(pm->nmb_total == g_nmb0, "AMR leg: the mesh de-refined back to the "
+                                            "root blocks");
+    // some rank must have gained MeshBlocks (its work arrays must cover them)
+    int gain = g_rank_peak - g_rank_nmb0;
+#if MPI_PARALLEL_ENABLED
+    MPI_Allreduce(MPI_IN_PLACE, &gain, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+#endif
+    test.CheckTrue(gain > 0, "AMR leg: a rank gained MeshBlocks in the regrid");
+  }
   if (burn == 0.0) {
     test.CheckNear(dep, dien, 1.0e-10, 1.0e-13*std::fabs(g_ien0),
                    "deposited-alpha tally == plasma energy gain (no burn)");
@@ -139,8 +201,9 @@ void AlphaFinalize(ParameterInput *pin, Mesh *pm) {
   // global cos-mode projection (profiles cos / cos2), MPI-reduced, written by rank 0:
   // mean = <E_a>, amp = 2 <(E_a - mean) cos(k s)>, volume-weighted (uniform Cartesian)
   const std::string prof = pin->GetOrAddString("problem", "profile", "uniform");
-  if (prof == "cos" || prof == "cos2") {
+  {
     const bool ydir = (prof == "cos2");
+    const bool cosmode = (prof == "cos" || prof == "cos2");
     const Real smin = ydir ? pm->mesh_size.x2min : pm->mesh_size.x1min;
     const Real ls = ydir ? (pm->mesh_size.x2max - smin) : (pm->mesh_size.x1max - smin);
     const int nx1 = indcs.nx1, nx2 = indcs.nx2;
@@ -155,7 +218,7 @@ void AlphaFinalize(ParameterInput *pin, Mesh *pm) {
         Real v = sz.d_view(m).dx1*sz.d_view(m).dx2*sz.d_view(m).dx3;
         l0 += v;
         l1 += v*u0(m,ia,k,j,i);
-        l2 += v*u0(m,ia,k,j,i)*cos(2.0*M_PI*(x - smin)/ls);
+        l2 += cosmode ? v*u0(m,ia,k,j,i)*cos(2.0*M_PI*(x - smin)/ls) : 0.0;
       }, Kokkos::Sum<Real>(sums[0]), Kokkos::Sum<Real>(sums[1]),
          Kokkos::Sum<Real>(sums[2]));
 #if MPI_PARALLEL_ENABLED
@@ -206,6 +269,10 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     std::exit(EXIT_FAILURE);
   }
   auto *pmhd = pmbp->pmhd;
+  g_amr_until = pin->GetOrAddInteger("problem", "amr_until", 0);
+  g_amr_xlo = pin->GetOrAddReal("problem", "amr_xlo", 0.25);
+  g_amr_xhi = pin->GetOrAddReal("problem", "amr_xhi", 0.75);
+  if (g_amr_until > 0) { user_ref_func = AlphaRefine; }
   auto &indcs = pmy_mesh_->mb_indcs;
   const int is = indcs.is, ie = indcs.ie, js = indcs.js, je = indcs.je;
   const int ks = indcs.ks, ke = indcs.ke, nx1 = indcs.nx1;
@@ -257,6 +324,10 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   });
   g_ien0 = VolumeIntegral(pmbp, IEN);
   g_etot0 = g_ien0 + VolumeIntegral(pmbp, ia);
+  g_nmb0 = pmy_mesh_->nmb_total;
+  g_peak_nmb = g_nmb0;
+  g_rank_nmb0 = pmbp->nmb_thispack;
+  g_rank_peak = g_rank_nmb0;
   user_hist_func = AlphaHistory;
   pgen_final_func = AlphaFinalize;
 }
