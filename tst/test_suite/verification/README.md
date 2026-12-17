@@ -212,7 +212,8 @@ is strictly **report-only** (it never asserts, so it cannot fail the test):
 * `mcbride_b2_anchor.py` holds the pure reductions: `bulk_spike_bubble` (#263: McBride's
   bulk definitions -- R_bubble = dominant-bubble edge, R_spike = centre of mass of the
   material beyond it; the compared value), `outer_surface_extrema` (band-limited
-  max/min, #229; now a printed diagnostic only), `growth_fraction(R_spike,R_bubble,R0)`,
+  max/min, #229; not McBride's statistic (#353) -- used only by the component tests), `grid_convergence_index` (three-grid Richardson/GCI, Celik et al.
+  2008), `growth_fraction(R_spike,R_bubble,R0)`,
   `convergence_x(R_bubble,R0)`, and `linear_law`/`fit_laws` for the McBride printed fits.
 * `growth_fraction = (R_spike-R_bubble)/(R0-R_bubble)` at deepest convergence is compared
   via the scalar oracle against the committed McBride band **[0.05, 0.15]** (datum

@@ -510,3 +510,43 @@ def test_b2_bubble_edge_ignores_grid_zigzag_cpu():
     for sgn in (1.0, -1.0):
         zz = clean + sgn * 0.01 * np.where(i % 2 == 0, 1.0, -1.0)
         assert mb2.dominant_bubble_radius(zz, k_max=53) == pytest.approx(ref, abs=1.0e-9)
+
+
+# ---------------------------------------------------------------------------------------
+# #353: the three-grid Richardson / GCI helper used for the B2 grid study (the study
+# itself is a recorded decision in docs/verification.md, not a test), checked on
+# manufactured sequences (analytic oracle) and on its edge cases.
+# ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("p_true", [1.0, 2.0])
+def test_gci_manufactured_sequence_cpu(p_true):
+    """f(h) = f0 + C h^p on h = 4, 2, 1: the helper returns p, f0 and the Celik GCI."""
+    f0, c = 0.08, -0.004
+    fc, fm, ff = (f0 + c * h ** p_true for h in (4.0, 2.0, 1.0))
+    g = mb2.grid_convergence_index(fc, fm, ff, r=2.0)
+    assert g["kind"] == "monotone"
+    assert g["p"] == pytest.approx(p_true, rel=1e-12)
+    assert g["f_ext"] == pytest.approx(f0, rel=1e-12)
+    # Celik et al. 2008 Eq. 6: GCI = 1.25 |(f2 - f1)/f1| / (r^p - 1)
+    assert g["gci"] == pytest.approx(1.25 * abs((fm - ff) / ff) / (2.0 ** p_true - 1.0))
+
+
+def test_gci_classifies_oscillatory_and_divergent_cpu():
+    """R = e21/e32 < 0 is oscillatory, R >= 1 divergent; neither yields an order."""
+    osc = mb2.grid_convergence_index(0.10, 0.12, 0.11)
+    assert osc["kind"] == "oscillatory" and math.isnan(osc["p"])
+    div = mb2.grid_convergence_index(0.27, 0.31, 0.40)   # growing increments
+    assert div["kind"] == "divergent" and math.isnan(div["f_ext"])
+
+
+def test_gci_edge_cases_cpu():
+    """Equal solutions are indeterminate; bad input raises instead of classifying."""
+    for triple in ((0.1, 0.1, 0.1), (0.2, 0.1, 0.1), (0.1, 0.1, 0.2)):
+        g = mb2.grid_convergence_index(*triple)
+        assert g["kind"] == "indeterminate" and math.isnan(g["gci"])
+    with pytest.raises(ValueError):
+        mb2.grid_convergence_index(0.1, float("nan"), 0.2)
+    with pytest.raises(ValueError):
+        mb2.grid_convergence_index(0.1, 0.2, 0.25, r=1.0)
+    assert math.isnan(mb2.grid_convergence_index(0.3, 0.1, 0.0)["gci"])  # f_fine = 0

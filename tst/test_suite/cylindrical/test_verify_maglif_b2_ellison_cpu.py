@@ -19,20 +19,25 @@ largest mode, and general qualitative agreement in the macroscopic multimode beh
 Stage 1 (this test) is that qualitative morphology gate; the soft *quantitative* anchor to
 the McBride fit laws is Stage 2 (#155 [B2-S2]).
 
-#315: the seed is grid-independent in r and z.  The deck draws the Eq.16 temperature on a
+#315: the seed is grid-independent in r and z. The deck draws the Eq.16 temperature on a
 fixed 12.5 um (r,z) lattice (``problem/pert_cell``, Ellison's zone size; T0 beyond the
-outer liner radius) and gives each zone its exact cell average, so every grid samples
-the same function T(r,z) (phi keeps the mesh index).  At the paper resolution each liner
-zone takes the same Gaussian draw as the old per-zone seed (values equal to round-off).
-On this gate's 56x33 um mesh each zone averages about 12 lattice cells (4.5 x 2.7), so the
+outer liner radius) and gives each zone its exact cell average, so every grid samples the
+same function T(r,z) (phi keeps the mesh index). At the paper resolution each liner zone
+takes the same Gaussian draw as the old per-zone seed (values equal to round-off). On this
+gate's 56x33 um mesh each zone averages about 12 lattice cells (4.5 x 2.7), so the
 per-zone seed scatter at full envelope drops from ~100 K to ~29 K (1/sqrt(12)); the
-baseline was recaptured with it (#315).  The three-grid check of #315 (64x48 / 128x96 /
-256x192, three PRNG seeds, a 100 um lattice resolved on every grid, not the deck's
-12.5 um) gave bulk growth fraction means at x = 0.10 of 0.052, 0.068, 0.076: the increment
-halves, consistent with first-order convergence (Richardson ~0.084), but the last
-increment is comparable to the 3-seed spread (0.073-0.079), so it is not resolved above
-the seed noise.  The extrema statistic still rises (0.266, 0.313, 0.396).  B2 growth
-numbers are not converged at any grid run so far (#353).
+baseline was recaptured with it (#315). The three-grid check of #315 (64x48 / 128x96 /
+256x192, three PRNG seeds, a 100 um lattice resolved on every grid, not the deck's 12.5
+um) gave bulk growth fraction means at x = 0.10 of 0.052, 0.068, 0.075 (paired per-seed
+increments 0.016 +- 0.003 and 0.0078 +- 0.0014, both resolved). #353 decided the
+publishable statistic by definition: the bulk one is McBride's own (bubble = steep
+gradient of the dominant bubbles, spike = centre of mass of the trailing spike structure,
+PRL 109, 135004 p. 4); the max/min extrema are not, and they are no longer reduced here.
+Neither statistic is shown grid-converged at the convergence this gate reaches: at x =
+0.10 the bulk means converge monotonically (Celik et al. 2008: apparent order 1.03,
+extrapolated 0.083; per seed the order spans 0.2-2.0), but at x = 0.05 and 0.15 the bulk
+triple is oscillatory; the k <= 53 extrema diverge at x = 0.10 (0.266, 0.312, 0.396)
+(reference/b2_grid_study_353.json).
 
 The temperature seed lays down a random ELECTRON+ION temperature (a pressure
 factor at FIXED density, so it is mass-conserving and the density interface starts EXACTLY
@@ -226,13 +231,14 @@ def _trajectory(files):
 
     Also returns, per snapshot, the McBride-faithful BULK spike/bubble radii (#263:
     R_bubble = dominant-bubble edge, R_spike = centre of mass of the material beyond
-    it) -- the inputs to the McBride soft quantitative anchor (#155 [B2-S2]) -- and,
-    as a diagnostic, the instrument-band-limited raw extrema (max/min of the outer
-    interface, #229) they replace.  None of these enter the regression baseline.
+    it) -- the inputs to the McBride soft quantitative anchor (#155 [B2-S2]).  The raw
+    max/min extrema (#229) are no longer reduced: they are not McBride's statistic and
+    do not converge with the grid (#353, ``mcbride_b2_anchor.outer_surface_extrema``).
+    None of these enter the regression baseline.
     """
     z = None
     times, r_liner, rms_outer, rms_inner, kdom, npart = [], [], [], [], [], []
-    r_spike, r_bubble, x_spike, x_bubble = [], [], [], []
+    r_spike, r_bubble = [], []
     for fp in files:
         d = bin_convert.read_binary_as_athdf(fp)
         if z is None:
@@ -249,13 +255,9 @@ def _trajectory(files):
             np.asarray(d["dens"], dtype=float).mean(axis=1), r_out, k_max=K_MAX_BAND)
         r_spike.append(sp)
         r_bubble.append(bu)
-        sp, bu = mb2.outer_surface_extrema(r_out, k_max=K_MAX_BAND)
-        x_spike.append(sp)
-        x_bubble.append(bu)
     return (z, np.array(times), np.array(r_liner), np.array(rms_outer),
             np.array(rms_inner), np.array(kdom, dtype=float), np.array(npart),
-            np.array(r_spike), np.array(r_bubble), np.array(x_spike),
-            np.array(x_bubble))
+            np.array(r_spike), np.array(r_bubble))
 
 
 def _report_mcbride_anchor(times, r_spike, r_bubble, kdom):
@@ -400,7 +402,7 @@ def test_verify_maglif_b2_ellison():
         # --- faithful run (delta_T = 100 K, the Ellison B2 seed) ---
         files = _run("maglif_b2_ellison", 100.0)
         (z, times, r_liner, rms_outer, rms_inner,
-         kdom, npart, r_spike, r_bubble, x_spike, x_bubble) = _trajectory(files)
+         kdom, npart, r_spike, r_bubble) = _trajectory(files)
 
         # Final snapshot is finite (the implosion ran in cleanly, no blow-up).
         fin = bin_convert.read_binary_as_athdf(files[-1])
@@ -468,7 +470,7 @@ def test_verify_maglif_b2_ellison():
         # (axisymmetric, NO axial structure) -- proving the morphology comes from
         # the Ellison temperature seed, not the numerics.  This is the binding control.
         cfiles = _run("maglif_b2_ellison_ctl", 0.0)
-        _, ctimes, cr_liner, crms_outer, _, _, _, _, _, _, _ = _trajectory(cfiles)
+        _, ctimes, cr_liner, crms_outer, _, _, _, _, _ = _trajectory(cfiles)
         assert crms_outer.max() < FLAT_TOL, (
             f"delta_T=0 control developed axial structure (max rms_outer="
             f"{crms_outer.max():.3e} >= {FLAT_TOL}); not 1-D without the seed"
@@ -489,12 +491,6 @@ def test_verify_maglif_b2_ellison():
         print(f"[B2-S2] McBride soft anchor: growth_fraction={gf_final:.4f} "
               f"at convergence x={x_final:.4f} (band [0.05, 0.15], report-only; "
               f"bulk spike-CoM / dominant-bubble reduction, #263)")
-        # Diagnostic only (#263): the band-limited raw extrema the bulk measure replaced.
-        # Their gap to the bulk value is the extreme-value inflation (#229).
-        x0 = 0.5 * (float(x_spike[0]) + float(x_bubble[0]))
-        print(f"[B2-S2] diagnostic: band-limited extrema growth_fraction="
-              f"{mb2.growth_fraction(x_spike[-1], x_bubble[-1], x0):.4f} at x="
-              f"{mb2.convergence_x(x_bubble[-1], x0):.4f} (not compared)")
 
         # Regression baseline: the faithful-run trajectory (captured on first run).
         harness.verify(
