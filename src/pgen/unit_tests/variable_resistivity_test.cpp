@@ -166,10 +166,11 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
 
   // (8) #311: Z = 3 with the opt-in Z coefficients (alpha0_z + perp_z, what
   //     <mhd> resist_braginskii_z sets).  Oracle: Braginskii (1965) Table II rows at Z=3
-  //     typed here (alpha0 = 0.3965 as printed, the #277 value; alpha1' = 5.226,
-  //     delta0 = 0.5814, delta1 = 9.618, alpha0' = 0.3515; the code uses
-  //     alpha0' = (1 - alpha0) delta0 = 0.3509 so that eta_perp -> eta_par as x -> 0,
-  //     a 1e-5 difference at x ~ 2).  perp_z without alpha0_z keeps the Z=1 fit.
+  //     typed here (alpha1' = 5.226, delta0 = 0.5814, delta1 = 9.618, alpha0' = 0.3515,
+  //     and alpha0 = 0.3954: the printed 0.3965 is a misprint, Hunana et al. 2022,
+  //     ApJS 260, 26, Sec. 3.3; #329).  Tolerance: 1.5 units of the
+  //     last printed digit (0.3954 +- 1.5e-4) for eta_par; 3e-4 for the four-entry fit.
+  //     perp_z without alpha0_z keeps the Z=1 fit.
   {
     resistivity::VarResistivityParams p3 = p;
     p3.zbar = 3.0;
@@ -201,12 +202,12 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     Real eta0_code = bt::MagneticDiffusivity(bt::kElectronMass
                      /(ne3*SQR(bt::kElementaryCharge)*tau3))*p.eta_si;
     Real x3 = bt::ElectronGyroFrequency(bmag3*p.bmag_si)*tau3, xx = x3*x3;
-    const Real a0 = 0.3965, a1p = 5.226, d0 = 0.5814, d1 = 9.618, a0p = 0.3515;
+    const Real a0 = 0.3954, a1p = 5.226, d0 = 0.5814, d1 = 9.618, a0p = 0.3515;
     Real perp_coef = 1.0 - (a1p*xx + a0p)/(xx*xx + d1*xx + d0);
     std::cout << "### #311 Z=3: x_e=" << x3 << " eta_perp/eta0=" << h_z3(1)/eta0_code
               << " (Table II " << perp_coef << ")" << std::endl;
-    test.CheckNear(h_z3(0), a0*eta0_code, 1.0e-4, 0.0,
-                   "Z=3 opt-in eta_par == 0.3965 eta0 (Table II)");
+    test.CheckNear(h_z3(0), a0*eta0_code, 0.0, 1.5e-4*eta0_code,
+                   "Z=3 opt-in eta_par == 0.3954 eta0 (Table II, corrected)");
     test.CheckNear(h_z3(1), perp_coef*eta0_code, 3.0e-4, 0.0,
                    "Z=3 opt-in eta_perp == Table II perpendicular fit");
     test.CheckTrue(x3 > 1.0 && x3 < 10.0,

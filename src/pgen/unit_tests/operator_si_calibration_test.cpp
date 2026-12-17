@@ -132,16 +132,18 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
                  "calibrated resb_eta == eta/mu0 / (length_cgs*velocity_cgs*1e-4)");
 
   // #277 opt-in alpha0(Z): the calibrated resb_eta scales by alpha0(Z)/alpha0(1).
-  // Oracle: Braginskii (1965) Table 2, alpha0(Z=3) = 0.3965 vs 0.5129, typed
-  // independently.
+  // Oracle: Braginskii (1965) Table II, alpha0(Z=3) = 0.3954 vs 0.5129, typed
+  // independently (printed 0.3965 is a misprint: Hunana et al. 2022, Sec. 3.3; #329).
+  // Tolerance: half a unit of the last digit of each entry (1.3e-4 + 1.0e-4), carried
+  // through the ratio.
   {
     oc::OperatorReferenceState s3 = s;
     s3.z_bar = 3.0;
     oc::OperatorSiCoefficients c1 = oc::CalibrateSiOperators(L, D, V, s3);
     s3.alpha0_z = true;
     oc::OperatorSiCoefficients c3 = oc::CalibrateSiOperators(L, D, V, s3);
-    test.CheckNear(c3.resb_eta, c1.resb_eta*0.3965/0.5129, 1.0e-4, 0.0,
-                   "si_calib_alpha0_z: resb_eta(Z=3) == Z=1 value x 0.3965/0.5129");
+    test.CheckNear(c3.resb_eta, c1.resb_eta*0.3954/0.5129, 2.3e-4, 0.0,
+                   "si_calib_alpha0_z: resb_eta(Z=3) == Z=1 value x 0.3954/0.5129");
     test.CheckNear(c3.fld_chi, c1.fld_chi, 0.0, 0.0,
                    "si_calib_alpha0_z changes resb_eta only");
   }

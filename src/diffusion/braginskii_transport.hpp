@@ -62,9 +62,14 @@ constexpr Real kDelta0e  = 3.7703;   // denominator constant
 constexpr Real kDelta1e  = 14.79;    // denominator x^2 coefficient
 // Electron resistivity: eta = coeff(x) * eta0, eta0 = m_e/(n_e e^2 tau_e),
 //   coeff(x) = 1 - (alpha1p x^2 + alpha0p)/(x^4 + delta1 x^2 + delta0); ->alpha0 at x=0.
+// Braginskii (1965) Table II, Z = 1 column: alpha0 = 0.5129, alpha0' = 1.837,
+// alpha1' = 6.416 (Hunana et al. 2022, ApJS 260, 26, Eq. 58: 6.4157).
+// #328: alpha1' was 0.7796 before, which is Braginskii's alpha0'' (the constant of the
+// cross/Hall term alpha_wedge = x(alpha1'' x^2 + alpha0'')/Delta), not alpha1'; that made
+// eta_perp up to 1.5x too high at x ~ 1 and gave the wrong strong-field asymptote.
 constexpr Real kAlpha0e  = 0.5129;   // parallel resistivity coefficient
 constexpr Real kAlpha0pe = 1.837;    // perpendicular numerator (x^2 term absent)
-constexpr Real kAlpha1pe = 0.7796;   // perpendicular numerator (x^2 coefficient)
+constexpr Real kAlpha1pe = 6.416;    // perpendicular numerator (x^2 coefficient)
 // Ion thermal conduction (Z-independent like-particle coefficients).
 constexpr Real kGamma0i  = 3.906;    // parallel ion conduction coefficient
 constexpr Real kGamma0pi = 2.645;    // perpendicular numerator (x^2 term absent)
@@ -182,28 +187,6 @@ Real ConductivityPerpIon(Real n_i, Real T_i, Real tau_i, Real m_i, Real x_i) {
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn Real Alpha0Electron
-//! \brief Z-dependent parallel resistivity coefficient alpha0(Z) (#277), so that
-//!  eta_par = alpha0(Z) eta0.  Braginskii (1965), Table 2 (Rev. Plasma Phys. 1, p. 251):
-//!  alpha0 = 0.5129 (Z=1), 0.4408 (Z=2), 0.3965 (Z=3), 0.3752 (Z=4), 0.2949 (Z->inf).
-//!  Between the tabulated charges it is interpolated linearly in 1/Z (the variable the
-//!  table converges in; Z->inf is 1/Z = 0).  alpha0 is concave in 1/Z, so between
-//!  Z = 4 and infinity this sits ~1% below finer tabulations.  Z < 1 is clamped to
-//!  Z = 1.  kAlpha0e is the Z = 1 value and stays the default everywhere; callers
-//!  opt in to this function.
-KOKKOS_INLINE_FUNCTION
-Real Alpha0Electron(Real Z) {
-  const Real x = (Z > 1.0) ? 1.0/Z : 1.0;   // 1/Z in (0, 1]
-  if (x <= 0.25) {
-    return 0.2949 + (0.3752 - 0.2949)*(x/0.25);
-  } else if (x <= 1.0/3.0) {
-    return 0.3752 + (0.3965 - 0.3752)*((x - 0.25)/(1.0/3.0 - 0.25));
-  } else if (x <= 0.5) {
-    return 0.3965 + (0.4408 - 0.3965)*((x - 1.0/3.0)/(0.5 - 1.0/3.0));
-  }
-  return 0.4408 + (0.5129 - 0.4408)*((x - 0.5)/0.5);
-}
-
 //----------------------------------------------------------------------------------------
 //! \struct ElectronCoeffs
 //! \brief Z-dependent dimensionless Braginskii electron coefficients (#311; opt-in).
@@ -220,15 +203,14 @@ struct ElectronCoeffs {
 //! \fn ElectronCoeffs ElectronCoefficientsZ
 //! \brief The electron coefficients for a general mean charge Z (#311), from the closed
 //!  forms of Braginskii's 21-moment (two-Laguerre) solution given by Hunana et al.
-//!  (2022, J. Plasma Phys. 88, 905880610; arXiv:2201.11561, Eqs. 56-60).  At Z = 1, 2, 3,
+//!  (2022, ApJS 260, 26; arXiv:2201.11561, Eqs. 56-60).  At Z = 1, 2, 3,
 //!  4, inf they reproduce Braginskii (1965) Table II to its printed digits (Hunana et
 //!  al. checked the whole table), e.g. gamma0 = 3.1616, 4.890, 6.064, 6.920, 12.471 and
 //!  gamma1p = 13/4 + sqrt(2)/Z = 4.664 ... 3.25, delta1 = 14.79 ... 7.482.  They satisfy
 //!  gamma0p/delta0 = gamma0 and 1 - alpha0p/delta0 = alpha0 exactly, so the perpendicular
 //!  multipliers tend to the parallel values as x -> 0 for every Z.  The one exception to
 //!  "Table II" is alpha0 at Z = 2, 3, which Braginskii misprinted (0.4408, 0.3965; the
-//!  closed form gives 0.4309, 0.3954) -- the #277 Alpha0Electron() table keeps the
-//!  printed values, see ResistivityCoeffPerpElectronZ for how the two are reconciled.
+//!  closed form gives 0.4309, 0.3954; Hunana et al. 2022 Sec. 3.3), see Alpha0Electron.
 //!  These are still Braginskii's two-Laguerre approximations: at Z -> inf gamma0 = 12.47
 //!  against the exact Lorentz-gas 128/(3 pi) = 13.58 (8% low; Epperlein & Haines 1986
 //!  are more accurate).
@@ -252,6 +234,26 @@ ElectronCoeffs ElectronCoefficientsZ(Real Z) {
   return c;
 }
 
+//----------------------------------------------------------------------------------------
+//! \fn Real Alpha0Electron
+//! \brief Z-dependent parallel resistivity coefficient alpha0(Z) (#277), so that
+//!  eta_par = alpha0(Z) eta0.  #329: this is the closed form of ElectronCoefficientsZ
+//!  (Hunana et al. 2022, Eq. 56), alpha0 = 4(16Z^2 + 61 sqrt(2) Z + 72)/(217Z^2 +
+//!  604 sqrt(2) Z + 288), one source of truth for the parallel and perpendicular paths.
+//!  It gives 0.5129, 0.4309, 0.3954, 0.3751, 0.2949 at Z = 1, 2, 3, 4, inf.  Braginskii's
+//!  printed Table II has 0.4408 and 0.3965 at Z = 2, 3; Hunana et al. (2022, Sec. 3.3,
+//!  after Eq. 60) checked the whole table and identify these two entries as wrong (they
+//!  also contradict the same table's 1 - alpha0'/delta0).  The exact Spitzer & Haerm
+//!  (1953) value (3 pi/32)/gamma_E(Z=2) = 0.4310 confirms 0.4309.  Earlier (#277) this
+//!  function linearly interpolated the printed table in 1/Z.  kAlpha0e = 0.5129 is the
+//!  printed Z = 1 value and stays the default everywhere (the closed form at Z = 1 is
+//!  0.512857, so the opt-in at Z <= 1 differs from the default by 8e-5); callers opt in
+//!  to this function.
+KOKKOS_INLINE_FUNCTION
+Real Alpha0Electron(Real Z) {
+  return ElectronCoefficientsZ(Z).alpha0;
+}
+
 //! Z-dependent perpendicular electron conduction multiplier (#311; -> gamma0(Z) at x=0).
 KOKKOS_INLINE_FUNCTION
 Real ConductionCoeffPerpElectronZ(Real x, Real Z) {
@@ -260,17 +262,14 @@ Real ConductionCoeffPerpElectronZ(Real x, Real Z) {
   return (c.gamma1p * x2 + c.gamma0p) / (SQR(x2) + c.delta1 * x2 + c.delta0);
 }
 
-//! Z-dependent perpendicular resistivity multiplier (#311).  alpha1p, delta0, delta1 are
-//! the closed forms above; alpha0p is set to (1 - Alpha0Electron(Z)) delta0 so that the
-//! x -> 0 limit equals the opt-in PARALLEL coefficient Alpha0Electron(Z) of #277 exactly
-//! (at Z = 1, 4, inf this is the Table II alpha0p; at Z = 2, 3 it inherits the #277 table
-//! value of alpha0, ~2% above the closed form).
+//! Z-dependent perpendicular resistivity multiplier (#311), all closed forms (#329).
+//! Since 1 - alpha0p/delta0 = alpha0 exactly, the x -> 0 limit is Alpha0Electron(Z), the
+//! opt-in PARALLEL coefficient, to round-off.
 KOKKOS_INLINE_FUNCTION
 Real ResistivityCoeffPerpElectronZ(Real x, Real Z) {
   const ElectronCoeffs c = ElectronCoefficientsZ(Z);
-  const Real alpha0p = (1.0 - Alpha0Electron(Z))*c.delta0;
   Real x2 = SQR(x);
-  return 1.0 - (c.alpha1p * x2 + alpha0p) / (SQR(x2) + c.delta1 * x2 + c.delta0);
+  return 1.0 - (c.alpha1p * x2 + c.alpha0p) / (SQR(x2) + c.delta1 * x2 + c.delta0);
 }
 
 //! Z-dependent electron thermal conductivities [W m^-1 K^-1] (#311; opt-in).
