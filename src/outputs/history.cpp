@@ -24,6 +24,22 @@
 #include "coordinates/adm.hpp"
 #include "outputs.hpp"
 
+namespace {
+//----------------------------------------------------------------------------------------
+//! #348: the built-in histories sum their columns in one array_sum::GlobalSum, which
+//! holds NREDUCTION_VARIABLES entries (NHISTORY_VARIABLES may be larger, for user
+//! histories).
+void CheckReductionColumns(int nhist) {
+  if (nhist > NREDUCTION_VARIABLES) {
+    std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+              << std::endl << "history: " << nhist << " built-in columns (too many "
+              << "passive scalars) exceed NREDUCTION_VARIABLES = " << NREDUCTION_VARIABLES
+              << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
+}
+}  // namespace
+
 //----------------------------------------------------------------------------------------
 // Constructor: also calls BaseTypeOutput base class constructor
 
@@ -89,6 +105,7 @@ void HistoryOutput::LoadHydroHistoryData(HistoryData *pdata, Mesh *pm) {
   if (nscalars_>0) {
     pdata->nhist += nscalars_;
   }
+  CheckReductionColumns(pdata->nhist);
   pdata->label[IDN] = "mass";
   pdata->label[IM1] = "1-mom";
   pdata->label[IM2] = "2-mom";
@@ -151,8 +168,8 @@ void HistoryOutput::LoadHydroHistoryData(HistoryData *pdata, Mesh *pm) {
       hvars.the_array[nhydro_+3+s] = vol*u0_(m,nhydro_+s,k,j,i);
     }
 
-    // fill rest of the_array with zeros, if nhist < NHISTORY_VARIABLES
-    for (int n=nhist_; n<NHISTORY_VARIABLES; ++n) {
+    // fill rest of the_array with zeros, if nhist < NREDUCTION_VARIABLES
+    for (int n=nhist_; n<NREDUCTION_VARIABLES; ++n) {
       hvars.the_array[n] = 0.0;
     }
 
@@ -247,8 +264,8 @@ void HistoryOutput::LoadZ4cHistoryData(HistoryData *pdata, Mesh *pm) {
       hvars.the_array[8] = 0;
     }
 
-    // fill rest of the_array with zeros, if nhist < NHISTORY_VARIABLES
-    for (int n=nhist_; n<NHISTORY_VARIABLES; ++n) {
+    // fill rest of the_array with zeros, if nhist < NREDUCTION_VARIABLES
+    for (int n=nhist_; n<NREDUCTION_VARIABLES; ++n) {
       hvars.the_array[n] = 0.0;
     }
 
@@ -283,6 +300,7 @@ void HistoryOutput::LoadMHDHistoryData(HistoryData *pdata, Mesh *pm) {
   if (nscalars_>0) {
     pdata->nhist += nscalars_;
   }
+  CheckReductionColumns(pdata->nhist);
   pdata->label[IDN] = "mass";
   pdata->label[IM1] = "1-mom";
   pdata->label[IM2] = "2-mom";
@@ -357,8 +375,8 @@ void HistoryOutput::LoadMHDHistoryData(HistoryData *pdata, Mesh *pm) {
       hvars.the_array[nmhd_+6+s] = vol*u0_(m,nmhd_+s,k,j,i);
     }
 
-    // fill rest of the_array with zeros, if nhist < NHISTORY_VARIABLES
-    for (int n=nhist_; n<NHISTORY_VARIABLES; ++n) {
+    // fill rest of the_array with zeros, if nhist < NREDUCTION_VARIABLES
+    for (int n=nhist_; n<NREDUCTION_VARIABLES; ++n) {
       hvars.the_array[n] = 0.0;
     }
 

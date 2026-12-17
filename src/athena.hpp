@@ -549,7 +549,9 @@ struct array_type {
     }
   }
 };
-// Number of reductions templated by (NHISTORY_VARIABLES)
+// Number of reductions templated by (NREDUCTION_VARIABLES).  NHISTORY_VARIABLES may be
+// larger (#348): code that reduces history columns through GlobalSum must keep its
+// column count <= NREDUCTION_VARIABLES (history.cpp checks its built-in columns).
 typedef array_type<Real,(NREDUCTION_VARIABLES)> GlobalSum;  // simplifies code below
 } // namespace array_sum
 

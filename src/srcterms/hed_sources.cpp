@@ -741,11 +741,7 @@ void HEDSources::AppendBurnHistory(HistoryData *pdata) {
     scale = (dphi > 0.0) ? 2.0*M_PI/dphi : 1.0;
   }
   Real w = glb[0];
-  int n0 = pdata->nhist;
-  if (n0 + 6 > NHISTORY_VARIABLES) {
-    HedFatal(__LINE__, "burn history: too many history columns (NHISTORY_VARIABLES)");
-  }
-  pdata->nhist = n0 + 6;
+  int n0 = pdata->AppendColumns(6, "burn");
   pdata->label[n0+0] = "yield_n";
   pdata->label[n0+1] = "ndot";
   pdata->label[n0+2] = "edep_tn";
@@ -783,11 +779,7 @@ void HEDSources::AppendBurnHistory(HistoryData *pdata) {
     Real loca[2] = {ea, edep_alpha};
     MPI_Allreduce(loca, glba, 2, MPI_ATHENA_REAL, MPI_SUM, MPI_COMM_WORLD);
 #endif
-    int na = pdata->nhist;
-    if (na + 2 > NHISTORY_VARIABLES) {
-      HedFatal(__LINE__, "alpha history: too many history columns (NHISTORY_VARIABLES)");
-    }
-    pdata->nhist = na + 2;
+    int na = pdata->AppendColumns(2, "alpha");
     pdata->label[na+0] = "E_alpha";
     pdata->label[na+1] = "edep_a";
     pdata->hdata[na+0] = root ? scale*glba[0] : 0.0;

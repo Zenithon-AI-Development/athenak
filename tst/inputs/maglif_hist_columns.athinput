@@ -1,0 +1,113 @@
+# AthenaK input: every maglif history block on at once (#348), for
+# test_verify_maglif_hist_columns_cpu.py.  The #239 burn-history deck
+# (tst/inputs/maglif_burn_hist.athinput: premagnetized liner, fuel tracer in scalar 0,
+# DT burn in the fuel) plus the voltage-driven circuit (#236, 4 columns), the mass-
+# coordinate BR columns (#286, problem/br_mass) and <alpha> transport (#293, 2 columns),
+# so the user history has 7 + 4 + 4 + 6 + 2 = 23 columns: more than the old
+# NHISTORY_VARIABLES = 20.  The circuit drive is a weak pure-RL voltage source so the
+# first steps are the same quiet liner as the burn-history deck.
+
+<comment>
+problem   = maglif history with every block on (#348)
+
+<job>
+basename  = maglif_hist_columns
+
+<mesh>
+nghost    = 2
+nx1       = 256
+x1min     = 0.0        # r = 0 axis
+x1max     = 1.0        # outer radius (code: 1 mm)
+ix1_bc    = axis
+ox1_bc    = user       # driven B_phi boundary
+
+nx2       = 1
+x2min     = 0.0
+x2max     = 1.0
+ix2_bc    = periodic
+ox2_bc    = periodic
+
+nx3       = 1
+x3min     = 0.0
+x3max     = 1.0
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<meshblock>
+nx1       = 256
+nx2       = 1
+nx3       = 1
+
+<coord>
+system    = cylindrical
+
+<units>
+length_cgs   = 0.1     # 1 code length = 1 mm
+density_cgs  = 1.0     # 1 code density = 1 g/cc
+velocity_cgs = 1.0e6   # 1 code velocity = 10 km/s  (1 code pressure = 1e12 dyn/cm^2)
+
+<time>
+evolution  = dynamic
+integrator = rk2
+cfl_number = 0.3
+nlim       = 200000
+tlim       = 0.6
+ndiag      = 1000
+
+<mhd>
+eos         = ideal
+reconstruct = plm
+rsolver     = hlld
+gamma       = 1.6666666666666667
+dfloor      = 1.0e-6
+pfloor      = 1.0e-8
+nscalars    = 2        # scalar 0 = fuel mass-fraction tracer, 1 = alpha energy
+
+<problem>
+current_mode     = voltage_rlc  # #236 circuit (4 history columns); the subset leg
+voltage_waveform = constant     #   of the test keeps it
+v_oc             = 1.0          # open-circuit voltage (code units)
+circuit_L        = 1.0          # series inductance (pure RL: circuit_C <= 0)
+circuit_C        = 0.0
+circuit_Z0       = 0.0
+mu0              = 1.0
+r_fuel           = 0.04         # [cm] fuel/liner interface (0.4 mm)
+r_liner          = 0.06         # [cm] liner/vacuum interface
+d_fuel           = 0.01         # [g/cc]
+d_liner          = 1.85         # [g/cc]
+d_vac            = 0.001        # [g/cc]
+p0               = 1.0e11       # [dyn/cm^2] (0.1 Mbar)
+bz0_tesla        = 35.0         # axial premagnetization [T] (= 0.0987 code)
+fuel_scalar      = 0            # passive scalar 0 tags the fuel
+br_hist          = true         # append R_fuel, BR history columns
+br_mass          = true         # #286: and R_fuel_m, BR_m
+user_hist        = true         # the 7 cons / div(B) columns
+perturbation     = none         # (the 3-D wedge leg overrides: single_mode)
+pert_amp         = 0.0          # [cm] seeded interface amplitude (wedge leg only)
+pert_mode        = 1            # axial mode number (wedge leg only)
+
+<burn>
+fuel        = dt
+d_fraction  = 0.5
+fuel_scalar = 0        # burn only in the fuel (the #237 tracer)
+ideal_t_kev = 0.5      # T_i[keV] = ideal_t_kev*(gamma-1)*e_int/rho: 5 keV in the fuel
+t_min_kev   = 0.2
+
+<alpha>
+alpha_scalar = 1         # passive scalar 1 carries the alpha energy
+tau_model    = constant
+tau          = 1.0e-3    # [code time] slowing-down time
+diff_model   = none      # local deposition only
+
+<output1>
+file_type   = bin
+variable    = mhd_w_bcc
+id          = prim
+dt          = 0.1
+
+<output2>
+file_type      = hst
+variable       = mhd
+user_hist_only = true
+data_format    = %.15e   # full precision: the test checks BR(0) = B_z0*R_0 to 1e-10
+dt             = 0.02

@@ -381,8 +381,7 @@ namespace {
 //! values on the root rank.
 
 void MagLIFAppendCircuitHistory(HistoryData *pdata, Mesh *pm) {
-  int n0 = pdata->nhist;
-  pdata->nhist = n0 + 4;
+  int n0 = pdata->AppendColumns(4, "maglif circuit");
   pdata->label[n0+0] = "I_circuit";
   pdata->label[n0+1] = "V_cap";
   pdata->label[n0+2] = "V_load";
@@ -408,8 +407,7 @@ void MagLIFAppendCircuitHistory(HistoryData *pdata, Mesh *pm) {
 //! mass coordinate (enclosed mass = fuel mass per axial column).
 
 void MagLIFAppendBRHistory(HistoryData *pdata, Mesh *pm) {
-  int n0 = pdata->nhist;
-  pdata->nhist = n0 + 2;
+  int n0 = pdata->AppendColumns(2, "maglif BR (problem/br_hist)");
   pdata->label[n0+0] = "R_fuel";
   pdata->label[n0+1] = "BR";
   maglif_mag::FuelMagnetization fm =
@@ -420,7 +418,7 @@ void MagLIFAppendBRHistory(HistoryData *pdata, Mesh *pm) {
   // #286 (problem/br_mass): the mass-coordinate radius R_fuel_m (enclosed mass = fuel
   // mass, per axial column) and BR_m = Phi(R_fuel_m)/(pi R_fuel_m), appended after BR
   if (br_mass_) {
-    pdata->nhist = n0 + 4;
+    pdata->AppendColumns(2, "maglif BR_m (problem/br_mass)");
     pdata->label[n0+2] = "R_fuel_m";
     pdata->label[n0+3] = "BR_m";
     maglif_mag::FuelMagnetization fmm =
