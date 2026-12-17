@@ -172,6 +172,8 @@ Directories: `unit_tests/`, `cylindrical/`.
 | `test_verify_coupled_liner_cpu.py` | 1 | analytic | Binding: flux conservation L·I+Φ=V_oc·t (residual < 2%); Faraday V_load=dΦ/dt; thin-shell trajectory from the measured I(t); stagnation voltage spike. Baseline is a regression guard | closed form (flux conservation); arXiv:2504.10760 | self |
 | `test_verify_maglif_circuit_cpu.py` | 1 | analytic | Maglif-path drive modes B/C (#236): mode B I(t), V_C(t) vs a fine-step RK4 reference of the same RLC ODE; mode C flux conservation L·I+Φ=V_oc·t and Faraday tally | closed form + ODE reference; arXiv:2504.10760 §2.2.1/§3.5 | self |
 | `test_verify_maglif_circuit_mpicpu.py` | 1 | analytic | Mode-C flux conservation on 2 MPI ranks (reduction MPI-safety) | closed form (flux conservation) | self |
+| `test_verify_maglif_bz_flux_cpu.py` | 1 | analytic | B5/B6 axial premagnetization (#237): `bz0_tesla` SI init, ideal-MHD flux freezing B_z/ρ = B_z0/ρ_0 in the fuel at >10× compression, BR (Ellison Eq. 17) history column vs profile re-integration, converging flux conservation BR·R = B_z0·R_0² (contact-mixing loss 29/19/12% at 256/512/1024 zones, CR≈5: the f-weighted BR is biased low and needs paper-like resolution at B5 stagnation), wedge max\|div B\| at round-off | flux freezing + SI calibration + Eq. 17; arXiv:2504.10760 §3.5 | self |
+| `test_verify_maglif_bz_flux_mpicpu.py` | 1 | analytic | BR / R_fuel history on 4 MPI ranks vs profile re-integration (global-reduction MPI safety, #237) | Eq. 17 re-integration | self |
 
 ## Geometry, integrators, and scaffolding
 

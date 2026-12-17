@@ -82,6 +82,7 @@
 #include "circuit/faraday_voltage.hpp"
 #include "circuit/lumped_circuit.hpp"
 #include "pgen/maglif_temperature_seed.hpp"
+#include "pgen/maglif_magnetization.hpp"
 #include "pgen.hpp"
 
 // Forward declaration (defined below): the cons/div(B) history filler, reused by the
@@ -110,6 +111,13 @@ Real r_loss_ = 0.0;                  // loss resistor R_loss (constant; z3018 ho
 bool ox1_inflow_guard_ = false;
 Real ox1_vac_dn_ = 0.0;    // vacuum ghost density (code units)
 Real ox1_vac_ei_ = 0.0;    // vacuum ghost internal-energy density (code units)
+
+// #237 fuel-magnetization diagnostic state: the passive scalar carrying the fuel mass
+// fraction (-1 = no fuel tracer), whether the BR history columns are appended, and
+// whether the conservation block is on (problem/user_hist).
+int fuel_scalar_ = -1;
+bool br_hist_ = false;
+bool cons_hist_ = false;
 
 //----------------------------------------------------------------------------------------
 //! \fn MagLIFBCs
@@ -387,24 +395,40 @@ void MagLIFAppendCircuitHistory(HistoryData *pdata, Mesh *pm) {
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn void MagLIFCircuitHistory()
-//! \brief User history for the circuit-driven modes B/C: the circuit waveforms only --
-//! the observables the circuit verification (#236) baselines.
+//! \fn MagLIFAppendBRHistory
+//! \brief #237: append the fuel-magnetization columns (Ellison 2025 Eq. 17):
+//!   R_fuel = sqrt(A/pi)                              fuel radius (tracer-weighted area)
+//!   BR     = Phi_z/(pi R) = (2/R) int_0^R r B_z dr   (code B x code length)
+//! Both are axial means over the mesh (maglif_magnetization.hpp).  They are NONLINEAR in
+//! the per-rank partial sums, so the helper reduces globally (MPI_Allreduce) and only
+//! rank 0 writes the value (others 0): the history's cross-rank SUM is then exact.
 
-void MagLIFCircuitHistory(HistoryData *pdata, Mesh *pm) {
-  pdata->nhist = 0;
-  MagLIFAppendCircuitHistory(pdata, pm);
+void MagLIFAppendBRHistory(HistoryData *pdata, Mesh *pm) {
+  int n0 = pdata->nhist;
+  pdata->nhist = n0 + 2;
+  pdata->label[n0+0] = "R_fuel";
+  pdata->label[n0+1] = "BR";
+  maglif_mag::FuelMagnetization fm =
+      maglif_mag::ComputeFuelMagnetization(pm, fuel_scalar_);
+  bool root = (global_variable::my_rank == 0);
+  pdata->hdata[n0+0] = root ? fm.radius : 0.0;
+  pdata->hdata[n0+1] = root ? fm.br     : 0.0;
+  for (int n=pdata->nhist; n<NHISTORY_VARIABLES; ++n) { pdata->hdata[n] = 0.0; }
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn void MagLIFConsCircuitHistory()
-//! \brief Combined user history for a circuit-driven run that also asks for the
-//! conservation/div(B) diagnostics (problem/user_hist=true): the MagLIFConsHistory
-//! columns first, then the four circuit columns.
+//! \fn MagLIFHistory
+//! \brief The single enrolled user history.  Appends, in a FIXED order, the conservation
+//! / div(B) block (problem/user_hist), the circuit block (modes B/C, #236: I_circuit,
+//! V_cap, V_load, Bphi_flux) and the fuel-magnetization block (problem/br_hist, #237).
+//! With br_hist off the column layout is exactly the pre-#237 one (circuit-only,
+//! cons-only, or cons then circuit).
 
-void MagLIFConsCircuitHistory(HistoryData *pdata, Mesh *pm) {
-  MagLIFConsHistory(pdata, pm);
-  MagLIFAppendCircuitHistory(pdata, pm);
+void MagLIFHistory(HistoryData *pdata, Mesh *pm) {
+  pdata->nhist = 0;
+  if (cons_hist_) { MagLIFConsHistory(pdata, pm); }
+  if (circuit_mode_) { MagLIFAppendCircuitHistory(pdata, pm); }
+  if (br_hist_) { MagLIFAppendBRHistory(pdata, pm); }
 }
 }  // namespace
 
@@ -508,13 +532,57 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   // The circuit-driven modes B/C (#236) ALWAYS expose the circuit waveforms (I, V_C,
   // V_load, Phi) -- the verification observables; with user_hist=true the cons columns
   // come first and the circuit columns are appended.
-  bool cons_hist = pin->GetOrAddBoolean("problem", "user_hist", false);
-  if (circuit_mode_) {
+  cons_hist_ = pin->GetOrAddBoolean("problem", "user_hist", false);
+  // #237 fuel tracer + BR diagnostic (both opt-in; read only when present so a deck
+  // without them is unchanged).  The tracer is a passive scalar holding the fuel mass
+  // fraction; in the tabulated 3T path scalar 0 is e_ele, so the tracer must be another.
+  fuel_scalar_ = pin->DoesParameterExist("problem", "fuel_scalar")
+                 ? pin->GetInteger("problem", "fuel_scalar") : -1;
+  br_hist_ = pin->DoesParameterExist("problem", "br_hist")
+             ? pin->GetBoolean("problem", "br_hist") : false;
+  {
+    int nscal_chk = pmbp->pmhd->nscalars;
+    bool tab = pmbp->pmhd->peos->eos_data.is_tabulated;
+    if (fuel_scalar_ >= nscal_chk || (fuel_scalar_ == 0 && tab) || fuel_scalar_ < -1) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                << std::endl << "problem/fuel_scalar=" << fuel_scalar_ << " is not a "
+                << "free passive scalar (nscalars=" << nscal_chk << ")"
+                << (tab ? "; scalar 0 is e_ele under eos=tabulated_3t" : "")
+                << std::endl;
+      exit(EXIT_FAILURE);
+    }
+    // the rod target (#119) tags the rod in the passive scalars; the fuel tracer must
+    // not be the only free scalar or it would silently overwrite that tag.
+    bool rod_chk = (pin->GetOrAddReal("problem", "r_rod", 0.0) > 0.0);
+    if (rod_chk && fuel_scalar_ >= 0 && nscal_chk < (tab ? 3 : 2)) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                << std::endl << "problem/fuel_scalar with a rod target (r_rod > 0) "
+                << "needs one more passive scalar to keep the rod tag" << std::endl;
+      exit(EXIT_FAILURE);
+    }
+    if (br_hist_ && restart && global_variable::my_rank == 0) {
+      std::cout << "### WARNING: problem/br_hist on a restart: the fuel tracer is "
+                << "only seeded by the initial condition; BR is meaningful only if the "
+                << "restarted run already carried problem/fuel_scalar" << std::endl;
+    }
+    if (br_hist_ && global_variable::my_rank == 0) {
+      Real ulen = pin->GetOrAddReal("units", "length_cgs", 1.0);
+      Real urho = pin->GetOrAddReal("units", "density_cgs", 1.0);
+      Real uvel = pin->GetOrAddReal("units", "velocity_cgs", 1.0);
+      std::cout << "### maglif BR history: columns R_fuel [code length] and BR [code "
+                << "B x code length]; 1 code BR = "
+                << ulen/maglif_mag::TeslaToCode(urho, uvel) << " T cm" << std::endl;
+    }
+    if (br_hist_ && fuel_scalar_ < 0) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                << std::endl << "problem/br_hist=true needs a fuel tracer: set "
+                << "problem/fuel_scalar to a free passive scalar index" << std::endl;
+      exit(EXIT_FAILURE);
+    }
+  }
+  if (circuit_mode_ || cons_hist_ || br_hist_) {
     user_hist = true;
-    user_hist_func = cons_hist ? MagLIFConsCircuitHistory : MagLIFCircuitHistory;
-  } else if (cons_hist) {
-    user_hist = true;
-    user_hist_func = MagLIFConsHistory;
+    user_hist_func = MagLIFHistory;
   }
 
   if (restart) return;
@@ -565,6 +633,19 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   Real d_vac   = pin->GetOrAddReal("problem", "d_vac", 0.01) / u_rho;
   Real p0      = pin->GetOrAddReal("problem", "p0", 1.0e-3) / u_prs;
   Real bz0     = pin->GetOrAddReal("problem", "bz0", 0.0);   // axial premag field (code)
+  // #237: the premag field may instead be given in tesla (B5: 10 T; B6: 14 T x
+  // (I/20 MA)^0.647), converted with the same magnetic-pressure calibration as the SI
+  // current drive.  Read only when present (decks without it are unchanged).
+  if (pin->DoesParameterExist("problem", "bz0_tesla")) {
+    if (bz0 != 0.0) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                << std::endl << "set only one of problem/bz0 (code) and problem/"
+                << "bz0_tesla (SI)" << std::endl;
+      exit(EXIT_FAILURE);
+    }
+    bz0 = pin->GetReal("problem", "bz0_tesla")*maglif_mag::TeslaToCode(u_rho, u_vel);
+  }
+  int fuel_n = fuel_scalar_;   // kernel copy of the fuel-tracer scalar index (-1 = off)
   bool rod_target = (r_rod > 0.0);
   // Modes B/C (#236) start from the circuit's rest state (I=0 -> no IC drive field).
   Real i_init  = circuit_mode_ ? circuit_.Current() : drive_source_.Current(0.0);
@@ -745,6 +826,11 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     // the flow, so the rod/working-fluid interface is the s=0.5 contour at all times.
     Real s_rod = (rod_target && x1v < rr) ? 1.0 : 0.0;
     for (int n = 0; n < nscal; ++n) { u0(m, nmhd+n, k, j, i) = s_rod*dens; }
+    // #237 fuel tracer: mass fraction 1 in the fuel annulus (not the rod), 0 elsewhere
+    if (fuel_n >= 0) {
+      bool in_fuel = (x1v < rf) && !(rod_target && x1v < rr);
+      u0(m, nmhd+fuel_n, k, j, i) = in_fuel ? dens : 0.0;
+    }
 
     // B_z premag (x3-face, uniform); B_r=0; driven B_phi (x2-face) only in the vacuum
     // OUTSIDE the (perturbed) liner -- the load current is enclosed by the liner.
