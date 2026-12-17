@@ -20,6 +20,28 @@
 //!    internal-energy scalar e_ele (scalar 0, ADR-0002); the rest lands on the ions by
 //!    the e_ion = E - KE - B^2/2 - e_ele subtraction.
 //!
+//!  * `<burn>` (#239, Ellison sec. 2.1.1, 3.5/3.6): hydrogenic thermonuclear burn with
+//!    the Bosch & Hale (1992) reactivities (srcterms/bosch_hale.hpp) evaluated on the ion
+//!    temperature T_i.  The fuel is hydrogenic D/T with deuterium atom fraction x_d
+//!    (`fuel` = dd -> x_d = 1 for B5, dt -> x_d = 1/2 for B6; `d_fraction` overrides).
+//!    Per cell the fuel ion density is n = f rho / m_ion, f the fuel mass fraction (a
+//!    passive-scalar tracer, or 1 everywhere), and the volumetric reaction rates are
+//!        T(d,n)4He:  R_dt  = x_d (1 - x_d) n^2 <sv>_dt
+//!        D(d,n)3He:  R_ddn = (x_d n)^2 / 2 <sv>_ddn
+//!        D(d,p)T:    R_ddp = (x_d n)^2 / 2 <sv>_ddp          (T-T is neglected)
+//!    The CHARGED products deposit locally (DT: alpha 3.52 MeV; DD: 3He 0.82 MeV and
+//!    T + p 4.03 MeV) with fraction f_ele to the electrons, the rest to the ions; the
+//!    neutrons (DT 14.07 MeV, DD 2.45 MeV) escape and are tallied as the YIELD.  Fuel
+//!    The burn weight of Eq. 24 is the NEUTRON production rate (D-T plus D(d,n)3He:
+//!    what neutron diagnostics weight by; the D-D share of a DT yield is ~0.3-0.5% at
+//!    2-10 keV).  All charged products deposit in the cell where they are made (alpha
+//!    transport is <alpha>, #240) with a constant electron fraction f_ele.  Fuel
+//!    depletion is NOT modelled (the burn-up fraction is ~1e-6 for B5; #285 for the B6
+//!    ignition legs).  The tallies are per run: they are not in restart files, so a
+//!    restarted run counts from zero (#285).  Tallies (rank-local, summed in the
+//!    history): neutron yield, deposited energy, and the Eq. 24 burn-weighted <T_i>,
+//!    <p>, <rho> numerators with the neutron production rate as weight.
+//!
 //!  DISCRETISATION.  Each cell receives q times its exact VOLUME-overlap fraction with
 //!  the cylinder (radial overlap in r^2 measure, axial overlap in z) times the exact
 //!  TIME-overlap of the step [t, t+dt] with the window.  Hence the deposited energy is
@@ -47,6 +69,7 @@
 // forward declarations
 class MeshBlockPack;
 class ParameterInput;
+struct HistoryData;
 namespace mhd {
 class MHD;
 }
@@ -98,6 +121,35 @@ struct PreheatParams {
 };
 
 //----------------------------------------------------------------------------------------
+//! \struct BurnParams
+//! \brief Parameters of the thermonuclear burn source (#239).
+struct BurnParams {
+  Real x_d = 1.0;           //!< deuterium atom fraction of the fuel (1: pure D)
+  Real mass_per_ion = 0.0;  //!< mean fuel ion mass [g]
+  int fuel_scalar = -1;     //!< passive scalar carrying the fuel mass fraction (-1: f=1)
+  Real f_ele = 0.0;         //!< fraction of the charged-product energy to the electrons
+  Real t_min_kev = 0.2;     //!< no burn below this ion temperature [keV]
+  Real ideal_t_kev = 0.0;   //!< ideal EOS: T_i[keV] = ideal_t_kev*(gamma-1)*e_ion/rho
+  // unit conversions (set at construction from <units>)
+  Real rho_cgs = 1.0;       //!< g/cc per code density
+  Real len_cgs = 1.0;       //!< cm per code length
+  Real time_s = 1.0;        //!< s per code time
+  Real prs_cgs = 1.0;       //!< erg/cc per code energy density
+};
+
+//----------------------------------------------------------------------------------------
+//! \struct BurnTally
+//! \brief Rank-local running burn tallies (sum over ranks for global values).
+struct BurnTally {
+  Real yield_n = 0.0;   //!< neutrons produced (count, over this mesh's phi extent)
+  Real edep = 0.0;      //!< charged-product energy deposited [code energy]
+  Real w_ti = 0.0;      //!< sum R_n T_i dV dt  [count keV]
+  Real w_p = 0.0;       //!< sum R_n p_gas dV dt  [count x code pressure]
+  Real w_rho = 0.0;     //!< sum R_n rho dV dt  [count x code density]
+  Real ndot = 0.0;      //!< neutron production rate at the last step [1/s]
+};
+
+//----------------------------------------------------------------------------------------
 //! \class HEDSources
 //! \brief Owner of the gated operator-split HED energy sources.  See the file comment.
 class HEDSources {
@@ -113,6 +165,9 @@ class HEDSources {
   //! \brief Apply every enabled source over the step [t, t+dt] to the active cells.
   void Apply(Real t, Real dt);
 
+  //! \brief Append the burn history columns (#239); collective over MPI ranks.
+  void AppendBurnHistory(HistoryData *pdata);
+
   bool preheat_on = false;
   PreheatParams preheat;
 
@@ -121,12 +176,18 @@ class HEDSources {
   //! for the global value.
   Real edep_preheat = 0.0;
 
+  bool burn_on = false;
+  BurnParams burn;
+  BurnTally burn_tally;
+
   // The per-source kernels are public only because nvcc forbids an extended
   // __host__ __device__ lambda inside a private/protected member function.
   void ApplyPreheat(Real t, Real dt);
+  void ApplyBurn(Real dt);
 
  private:
   MeshBlockPack *pmy_pack;
+  bool has_ele_ = false;   //!< scalar 0 is the 3T electron energy e_ele
 };
 
 }  // namespace hed

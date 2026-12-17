@@ -106,7 +106,8 @@ void ParameterInput::CheckBlockNames() {
     "time", "problem", "output", "units",
     "hydro", "mhd", "ion-neutral", "radiation", "z4c", "z4c_amr", "cce",
     "rad_srcterms", "hydro_srcterms", "mhd_srcterms", "particles", "turb_driving",
-    "preheat"   // HED laser preheat deposition (#235, srcterms/hed_sources.hpp)
+    "preheat",  // HED laser preheat deposition (#235, srcterms/hed_sources.hpp)
+    "burn"      // HED thermonuclear burn (#239, srcterms/hed_sources.hpp)
     };
 
   for (auto it1 = block.begin(); it1 != block.end(); ++it1) {
