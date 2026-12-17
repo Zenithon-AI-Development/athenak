@@ -35,12 +35,16 @@
 // b_j / w_1 helpers below).  All coefficient helpers are KOKKOS_INLINE_FUNCTION so the
 // integrator and any device recursion share a single definition.
 
+#include <cmath>
+#include <cstdint>
 #include <cstdlib>     // exit, EXIT_FAILURE
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
 #include "athena.hpp"            // Real, DvceArray1D, par_for, DevExeSpace, Kokkos
+#include "globals.hpp"           // global_variable::my_rank
 #include "parameter_input.hpp"   // ParameterInput
 #include "driver/parabolic_operator.hpp"  // ParabolicOperator (operator-split task body)
 
@@ -486,6 +490,28 @@ struct OperatorActionFunctor {
 };
 
 //----------------------------------------------------------------------------------------
+//! \fn GlobalMaximumPrincipleBounds
+//! \brief Rank-global per-component bounds of `u` from the operator's
+//! MaximumPrincipleBounds (#255); false if the operator claims no maximum principle.
+inline bool GlobalMaximumPrincipleBounds(ParabolicOperator &op,
+                                         const DvceArray5D<Real> &u,
+                                         bool with_bc, std::vector<Real> &lo,
+                                         std::vector<Real> &hi) {
+  lo.clear(); hi.clear();
+  if (!op.MaximumPrincipleBounds(u, with_bc, lo, hi)) { return false; }
+#if MPI_PARALLEL_ENABLED
+  const int n = static_cast<int>(lo.size());
+  MPI_Allreduce(MPI_IN_PLACE, lo.data(), n, MPI_ATHENA_REAL, MPI_MIN, MPI_COMM_WORLD);
+  MPI_Allreduce(MPI_IN_PLACE, hi.data(), n, MPI_ATHENA_REAL, MPI_MAX, MPI_COMM_WORLD);
+#endif
+  return true;
+}
+
+//! Deepest halving of a rejected super-step (2^10 = 1024 sub-steps) before the guard
+//! accepts the result and warns: a stop for pathological cases, not a tuning knob.
+constexpr int kMaxPrincipleDepth = 10;
+
+//----------------------------------------------------------------------------------------
 //! \fn OperatorSplitStep
 //! \brief Advance one ParabolicOperator's `field` over the operator-split step `dt` with
 //! a single adaptive RKL2 superstep.  This is the BODY of the operator-split task
@@ -493,10 +519,35 @@ struct OperatorActionFunctor {
 //! before every RKL2 stage evaluation, so each M(.) sees a boundary-consistent stencil.
 //! The production task (Hydro::OperatorSplitConduction) and the unit test call this same
 //! function, so the wired path is exactly what the test exercises.
-//! `ybar` (optional, #280): see SuperstepStages -- returns the stage-weighted mean state.
-inline void OperatorSplitStep(const ParabolicIntegrator &integ, ParabolicOperator &op,
-                              DvceArray5D<Real> field, Real dt,
-                              DvceArray5D<Real> *ybar = nullptr) {
+//!
+//! Maximum-principle guard (#255).  RKL2's stability theory (Meyer, Balsara & Aslam 2014)
+//! is for a LINEAR operator with a real spectrum; a nonlinear operator such as
+//! flux-limited diffusion re-evaluates its coefficients at every internal stage, and at
+//! large stage counts (s >~ 250 in the #255 study) the super-step can leave the bounds
+//! a diffusion solution must keep (overshoots ~100x at s = 386) although the linearised
+//! spectrum at the start of the step is real and inside the RKL2 interval.  For an
+//! operator that declares a maximum principle (every face flux has the form
+//! D_eff (E_j - E_i), D_eff >= 0, so the semi-discrete solution keeps the bounds of its
+//! data and boundary values), the step is checked: the result must stay within the
+//! rank-global pre-step bounds (widened by the operator's boundary values).
+//! Tolerance: s^2 eps relative to the bound magnitude.  This is a round-off allowance,
+//! not a physics threshold: the internal round-off of an s-stage Chebyshev/Legendre
+//! recursion grows at most ~ s^2 (Verwer, Hundsdorfer & Sommeijer 1990, Numer. Math. 57,
+//! 157, internal stability of RKC; RKL2 has the same three-term structure, Meyer et al.
+//! 2014).  Measured margin (#255 study): accepted steps sit at 1e-21..1e-13 relative,
+//! rejected ones at 1e-2..0.4, so any tolerance from ~1e-10 to ~1e-3 acts the same.
+//! A violating or non-finite step is undone and redone as two half steps, recursively
+//! (each half needs ~1/sqrt(2) of the stages).  At kMaxPrincipleDepth a bound violation
+//! is accepted with a counted warning, and a non-finite result is fatal (halving further
+//! cannot cure it).  Operators that declare nothing take the single super-step unchanged
+//! (byte-identical).
+//! `ybar` (optional, #280): see SuperstepStages -- returns the stage-weighted mean state
+//! of the single super-step; the guard is off when it is requested (a halved step has no
+//! single stage-weighted mean).
+inline void OperatorSplitStepGuarded(const ParabolicIntegrator &integ,
+                                     ParabolicOperator &op, DvceArray5D<Real> field,
+                                     Real dt, int depth,
+                                     DvceArray5D<Real> *ybar = nullptr) {
   op.ApplyBoundary(field);
   Real dt_exp = op.ExplicitStableDt();
 #if MPI_PARALLEL_ENABLED
@@ -506,10 +557,70 @@ inline void OperatorSplitStep(const ParabolicIntegrator &integ, ParabolicOperato
   // every Lie-path operator task, which call this with a single operator.
   MPI_Allreduce(MPI_IN_PLACE, &dt_exp, 1, MPI_ATHENA_REAL, MPI_MIN, MPI_COMM_WORLD);
 #endif
+  std::vector<Real> lo0, hi0;
+  const bool guard = (ybar == nullptr) &&
+                     GlobalMaximumPrincipleBounds(op, field, true, lo0, hi0);
+  const bool can_halve = guard && (depth < kMaxPrincipleDepth);
+  DvceArray5D<Real> u_old;
+  if (can_halve) {
+    u_old = DvceArray5D<Real>(Kokkos::view_alloc("mp_u_old", Kokkos::WithoutInitializing),
+                              field.extent_int(0), field.extent_int(1),
+                              field.extent_int(2), field.extent_int(3),
+                              field.extent_int(4));
+    Kokkos::deep_copy(u_old, field);
+  }
   OperatorActionFunctor opfunc{&op};
-  integ.Superstep(field, dt, dt_exp, opfunc, ybar);
+  const int s = integ.NumStages(dt, dt_exp);
+  integ.SuperstepStages(field, dt, s, opfunc, ybar);
+  if (guard) {
+    // check BEFORE the projection, so a rejected step leaves no trace (the projection
+    // books the energy its floor injects)
+    std::vector<Real> lo1, hi1;
+    GlobalMaximumPrincipleBounds(op, field, false, lo1, hi1);
+    const Real tol = static_cast<Real>(s)*static_cast<Real>(s)*
+                     std::numeric_limits<Real>::epsilon();
+    bool ok = true, finite = true;
+    for (std::size_t n = 0; n < lo0.size(); ++n) {
+      const Real scale = std::fmax(std::fabs(lo0[n]), std::fabs(hi0[n]));
+      if (!std::isfinite(lo1[n]) || !std::isfinite(hi1[n])) { finite = false; }
+      if (!(lo1[n] >= lo0[n] - tol*scale) || !(hi1[n] <= hi0[n] + tol*scale)) {
+        ok = false;
+      }
+    }
+    if (!ok && can_halve) {
+      Kokkos::deep_copy(field, u_old);
+      OperatorSplitStepGuarded(integ, op, field, 0.5*dt, depth + 1);
+      OperatorSplitStepGuarded(integ, op, field, 0.5*dt, depth + 1);
+      return;
+    }
+    if (!finite) {
+      if (global_variable::my_rank == 0) {
+        std::cout << "### FATAL ERROR: parabolic super-step gave a non-finite field "
+                  << "after " << kMaxPrincipleDepth << " halvings by the "
+                  << "maximum-principle guard (#255)" << std::endl;
+      }
+      std::exit(EXIT_FAILURE);
+    }
+    if (!ok) {
+      // every rank sees the same Allreduced bounds, so the count agrees across ranks
+      static int64_t n_unchecked = 0;
+      ++n_unchecked;
+      if (global_variable::my_rank == 0 && (n_unchecked & (n_unchecked - 1)) == 0) {
+        std::cout << "### WARNING: parabolic super-step still leaves the "
+                  << "maximum-principle bounds after " << kMaxPrincipleDepth
+                  << " halvings; accepted (" << n_unchecked
+                  << " such sub-steps so far, reported at powers of 2)." << std::endl;
+      }
+    }
+  }
   // positivity / invariant projection after the full super-step (#194); no-op by default.
   op.PostSuperstepProject(field);
+}
+
+inline void OperatorSplitStep(const ParabolicIntegrator &integ, ParabolicOperator &op,
+                              DvceArray5D<Real> field, Real dt,
+                              DvceArray5D<Real> *ybar = nullptr) {
+  OperatorSplitStepGuarded(integ, op, field, dt, 0, ybar);
 }
 
 }  // namespace parabolic

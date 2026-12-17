@@ -9,7 +9,9 @@
 //! (issue [8a]/#17, ADR-0001).  See fld_grey_operator.hpp for the model and contract.
 
 #include <float.h>
+#include <cmath>
 #include <limits>
+#include <vector>
 
 #include "athena.hpp"
 #include "parameter_input.hpp"
@@ -409,4 +411,44 @@ void FLDGreyOperator::PostSuperstepProject(DvceArray5D<Real> &u) {
     }
   }, Kokkos::Sum<Real>(injected));
   injected_energy_ += injected;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn bool FLDGreyOperator::MaximumPrincipleBounds()
+//! \brief Bounds of E_r for the #255 maximum-principle guard of OperatorSplitStep.
+
+bool FLDGreyOperator::MaximumPrincipleBounds(const DvceArray5D<Real> &u, bool with_bc,
+    std::vector<Real> &lo, std::vector<Real> &hi) {
+  auto &indcs = pmy_pack->pmesh->mb_indcs;
+  const int is = indcs.is, nx1 = indcs.nx1;
+  const int js = indcs.js, nx2 = indcs.nx2;
+  const int ks = indcs.ks, nx3 = indcs.nx3;
+  const int nmkji = (pmy_pack->nmb_thispack)*nx3*nx2*nx1;
+  const int nkji = nx3*nx2*nx1;
+  const int nji  = nx2*nx1;
+  const int irad = irad_;
+  const Real kinf = std::numeric_limits<Real>::infinity();
+  Real emin = std::numeric_limits<Real>::max();
+  Real emax = -std::numeric_limits<Real>::max();
+  Kokkos::parallel_reduce("fld_op_mpbounds",
+  Kokkos::RangePolicy<>(DevExeSpace(), 0, nmkji),
+  KOKKOS_LAMBDA(const int &idx, Real &lmin, Real &lmax) {
+    int m = idx/nkji;
+    int k = (idx - m*nkji)/nji;
+    int j = (idx - m*nkji - k*nji)/nx1;
+    int i = (idx - m*nkji - k*nji - j*nx1) + is;
+    const Real e = u(m,irad,k+ks,j+js,i);
+    // a non-finite cell maps to -/+infinity: fmin/fmax and the Min/Max reducers skip
+    // NaN, so without this a NaN step could pass the guard
+    const bool fin = Kokkos::isfinite(e);
+    lmin = Kokkos::fmin(lmin, fin ? e : -kinf);
+    lmax = Kokkos::fmax(lmax, fin ? e : kinf);
+  }, Kokkos::Min<Real>(emin), Kokkos::Max<Real>(emax));
+  if (with_bc && esrc_ >= 0.0) {
+    emin = std::fmin(emin, esrc_);
+    emax = std::fmax(emax, esrc_);
+  }
+  lo.push_back(emin);
+  hi.push_back(emax);
+  return true;
 }

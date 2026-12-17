@@ -21,13 +21,15 @@ measured, and what is asserted here per the #221 acceptance criteria:
      8.8e-2 / 9.0e-2 / 7.9e-2 / 4.7e-2 for successive doublings 256->4096 -- flat
      through the pre-asymptotic window, then halving (observed order 0.74, climbing
      toward 1) once the front structure is resolved.
-  3. The BARE CENTERED scheme (``mgfld_upwind = 0``) has NO stable refinement limit on
-     this deck: it runs away (E_g2 -> 1e58..NaN) at 4096 cells with n_super = 320, and
-     already at 2048 cells at the committed n_super = 40 -- the #194 imaginary-mode
-     runaway reappearing as refinement steepens the front foot.  The AC-3 separation
-     leg therefore ends by demonstrating the LF term is what gives the multigroup path
-     a continuum limit at all; the gate does NOT need re-deriving -- the plateau the
-     issue feared is the pre-asymptotic window, not the gate.
+  3. The BARE CENTERED scheme (``mgfld_upwind = 0``).  Before #255 it ran away
+     (E_g2 -> 1e58..NaN) at 4096 cells with n_super = 320, and at 2048 cells with
+     n_super = 40; #221 read that as the #194 imaginary-mode runaway.  With the #255
+     maximum-principle guard of ``parabolic::OperatorSplitStep`` the same legs are
+     healthy (Planck-lock deviation 9.5e-5 at 4096), so that runaway was at least
+     partly the RKL2 large-stage-count failure the guard now rejects.  AC-3 therefore
+     takes its branch (a): the LF-off leg is healthy and the LF-on leg sits within a
+     factor 2 of its analytic-reference deviation (measured 9.47e-5 vs 9.52e-5).
+     Whether the LF term is still needed for stability is re-assessed in #344.
   4. Every healthy leg stays inside the committed analytic Planck-lock oracle
      ``E_g(x) = a T_e(x)^4 [F(x_{g+1}) - F(x_g)]`` (independent quadrature, tolerance
      5e-3; measured <= 9.5e-5 on the study legs) -- the analytic reference of AC 1.
@@ -35,9 +37,18 @@ measured, and what is asserted here per the #221 acceptance criteria:
 The study legs run with ``n_super = 320`` (dt_super = 0.0625): at the committed
 ``n_super = 40`` the RKL2 stage count at fine dx grows so large that BOTH gates
 degrade at 4096 (even LF-on overshoots to E_g2 ~ 84) -- a super-step-size limit of
-RKL2 at extreme stage counts, reported on #221 as follow-up, distinct from the LF
-question studied here.  The temporal error of n_super = 320 is <= 3e-3 on E_g2
-(measured by n_super doubling), subdominant to every spatial signal asserted.  The
+RKL2 at extreme stage counts, reported on #221 as follow-up (#255), distinct from the
+LF question studied here.  #255 fixed it with the maximum-principle guard of
+``parabolic::OperatorSplitStep``; the last block of this test checks the 4096-cell LF-on
+leg at n_super = 40 and 80 against the n_super = 320 leg.  CAUTION (found in #256):
+n_super = 320 is NOT converged in dt_super.  dt_super = 0.0625 is ~30x the
+thermalisation time 1/(c chi_P,g) ~ 2e-3 of the non-Planck groups the white Dirichlet
+wall injects, and against an independent method-of-lines solution of the same
+equations the 1024-cell E_g2 window L1 is 1.6e-1 at n_super = 320, 9.9e-2 at 2560 and
+1.9e-2 at 20480.  The "<= 3e-3 by n_super doubling" estimate #221 quoted here measured
+a doubling difference in that slow regime, not the error.  The spatial ordering
+asserts below compare legs at the SAME dt_super, so they stand; the absolute front
+position is moved to the resolved regime by #256.  The
 knob-liveness pair runs at the committed deck (256 cells, n_super = 40) where the
 12.6 % shift of #221 is reproduced exactly.  Fixed dt_super means that within every
 LF-on/LF-off pair the ONLY difference is the LF term.  Total runtime ~4 minutes,
@@ -236,6 +247,10 @@ def test_verify_multigroup_lf_convergence():
         for nx1 in RESOLUTIONS:
             for upwind in (1, 0):
                 legs[(nx1, upwind)] = _run_front_leg(nx1, upwind, N_SUPER_STUDY)
+        # #255: the finest production leg at the committed super-step and at twice
+        # as many super-steps (the n_super = 320 leg above is the reference).
+        for n_super in (N_SUPER_COMMITTED, 2 * N_SUPER_COMMITTED):
+            legs[("dt", n_super)] = _run_front_leg(RESOLUTIONS[-1], 1, n_super)
     finally:
         testutils.cleanup()
 
@@ -335,11 +350,11 @@ def test_verify_multigroup_lf_convergence():
     # ---- (AC 3) LF-off separation leg at the finest resolution.  Two admissible
     #      outcomes, both reported: (a) the centered leg is healthy -> its analytic-
     #      reference deviation bounds the underlying discretization error and the
-    #      LF-on leg must sit within a factor 2 of it; (b) the centered leg runs away
-    #      (the measured outcome: E_g2 -> 1e58..NaN at 4096) -- the #194
-    #      imaginary-mode runaway on this very deck: the underlying discretization has
-    #      NO stable refinement limit and the LF term is what provides one.  Either
-    #      way the LF error is separated from the underlying discretization error.
+    #      LF-on leg must sit within a factor 2 of it (the measured outcome since the
+    #      #255 guard: 9.47e-5 vs 9.52e-5 at 4096); (b) the centered leg runs away
+    #      (the outcome before #255: E_g2 -> 1e58..NaN at 4096, at least partly the
+    #      RKL2 large-stage-count failure #255 fixed).  Either way the LF error is
+    #      separated from the underlying discretization error.
     fin = RESOLUTIONS[-1]
     lock_on = max(_lock_deviation(legs[(fin, 1)]))
     leg_off_fin = legs[(fin, 0)]
@@ -356,3 +371,34 @@ def test_verify_multigroup_lf_convergence():
               f"leg ran away -- the #194/#215 streaming instability on this deck; "
               f"the underlying discretization has no stable refinement limit, the "
               f"LF term provides it (LF-on Planck-lock dev {lock_on:.3e})")
+
+    # ---- (#255) the committed super-step at the finest grid.  Before the
+    #      maximum-principle guard of parabolic::OperatorSplitStep this leg overshot
+    #      to E_g2 ~ 84 (RKL2 with s = 386 stages on a nonlinear operator).  Now it
+    #      must be healthy and hold the analytic Planck lock (the binding oracle of this
+    #      file); without the guard it fails _healthy (max E ~ 28).  Its distance to the
+    #      n_super = 320 leg must also shrink from n_super = 40 to 80: a health-plus-
+    #      ordering check only.  No order is asserted: every dt_super here is far above
+    #      the thermalisation time 1/(c chi_P,g) ~ 2e-3, so the splitting error is not
+    #      in its asymptotic first-order regime (Strang 1968, SIAM J. Numer. Anal. 5,
+    #      506, is an asymptotic statement for dt -> 0), and n_super = 320 is itself not
+    #      dt-converged (see the module docstring and #256).  Measured ratio 1.36.
+    ref = legs[(fin, 1)]
+    errs = {}
+    for n_super in (N_SUPER_COMMITTED, 2 * N_SUPER_COMMITTED):
+        leg = legs[("dt", n_super)]
+        assert _healthy(leg), (
+            f"nx1={fin} n_super={n_super}: unphysical (the #255 RKL2 overshoot)")
+        dev = max(_lock_deviation(leg))
+        errs[n_super] = _window_l1(ref[0], leg[1][:, g2], ref[1][:, g2])
+        print(f"  #255 nx1={fin} n_super={n_super}: Planck-lock dev {dev:.3e}, "
+              f"E_g2 window-L1 vs n_super={N_SUPER_STUDY}: {errs[n_super]:.3e}")
+        assert dev < LOCK_TOL, (
+            f"nx1={fin} n_super={n_super}: Planck-lock deviation {dev:.3e} outside "
+            f"{LOCK_TOL:g}")
+    ratio = errs[N_SUPER_COMMITTED] / errs[2 * N_SUPER_COMMITTED]
+    print(f"  #255 dt_super error ratio n_super 40/80: {ratio:.2f} (ordering only)")
+    assert ratio > 1.0, (
+        f"nx1={fin}: the dt_super error does not shrink from n_super=40 to 80 "
+        f"(ratio {ratio:.2f}); the committed super-step does not converge toward the "
+        f"small-step reference (#255)")

@@ -8,6 +8,7 @@
 //! min-dt MPI all-reduce) -- issue [B1]/#114, ADR-0009.  See the header for the contract.
 
 #include <limits>
+#include <vector>
 
 #include "athena.hpp"
 #include "driver/composite_parabolic_operator.hpp"
@@ -110,6 +111,22 @@ void CompositeParabolicOperator::PostSuperstepProject(DvceArray5D<Real> &u) {
   for (auto *op : ops_) {
     op->PostSuperstepProject(u);
   }
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn bool CompositeParabolicOperator::MaximumPrincipleBounds()
+//! \brief Concatenate the sub-operators' maximum-principle bounds (#255).
+
+bool CompositeParabolicOperator::MaximumPrincipleBounds(const DvceArray5D<Real> &u,
+    bool with_bc, std::vector<Real> &lo, std::vector<Real> &hi) {
+  if (ops_.empty()) { return false; }
+  for (auto *op : ops_) {
+    if (!op->MaximumPrincipleBounds(u, with_bc, lo, hi)) {
+      lo.clear(); hi.clear();
+      return false;
+    }
+  }
+  return true;
 }
 
 }  // namespace parabolic

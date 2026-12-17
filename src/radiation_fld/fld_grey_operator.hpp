@@ -56,6 +56,8 @@
 // MPI rank, and under block-AMR (the radiation FLD wiring of #110/[A3]).  On a single
 // block with no neighbors the exchange is a no-op and the behaviour is the original fill.
 
+#include <vector>
+
 #include "athena.hpp"
 #include "driver/parabolic_operator.hpp"
 
@@ -141,6 +143,12 @@ class FLDGreyOperator : public parabolic::ParabolicOperator {
   //! \brief Post-superstep positivity projection (#194): floor the committed radiation
   //! energy to efloor_ over active cells and accumulate the injected (floored-in) energy.
   void PostSuperstepProject(DvceArray5D<Real> &u) override;
+
+  //! \brief Maximum principle of flux-limited diffusion (#255): min/max of E_r over this
+  //! rank's active cells, widened by the Dirichlet source value when `with_bc` (and the
+  //! source is on).  FLD is a diffusion equation with D = c lambda/chi >= 0.
+  bool MaximumPrincipleBounds(const DvceArray5D<Real> &u, bool with_bc,
+                              std::vector<Real> &lo, std::vector<Real> &hi) override;
 
   //! \brief Switch the operator to a PER-CELL extinction field chi(m,0,k,j,i) (#204):
   //! the flux kernels and the stability dt read the face-averaged local chi in place of
