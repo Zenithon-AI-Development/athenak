@@ -54,7 +54,9 @@ GPU-only (``_gpu`` suffix): built+run with CUDA; auto-collected by ``run_test_su
 Oracle: Layer 2 -- self-snapshot. Binding: the harness.verify baseline plus the
 qualitative single-mode signature (finite state, convergence, front inward, seed
 amplitude, a_outer growth > GROWTH_MIN = 1.5x, seeded-mode dominance, radiograph
-modulation grows, pert_amp = 0 control stays 1-D). The Sinars-2011 curve comparison
+modulation grows, pert_amp = 0 control stays 1-D) and total-mass conservation to
+MASS_RTOL = 1% over t <= T_VERIFY_MAX on both runs (#291; oracle: the initial mass, a
+conserved-quantity identity, so this gate is Layer 1). The Sinars-2011 curve comparison
 (Phys. Plasmas 18, 056301) is REPORTED only (binding=False). Method-correctness anchors:
 test_unit_maglif_si_calibration_cpu and test_verify_driven_liner_cpu. TODO(#120): flip
 the Sinars curve verdict to a binding assert.
@@ -122,6 +124,7 @@ T_VERIFY_MAX = 115.0   # ns: baseline window end -- keeps the 114 ns sample, sto
 #                        the inner face reaches the axis (~117 ns); see harness.verify
 GROWTH_MIN = 1.5       # seeded-mode amplitude grows >= 1.5x at peak (MRT feed)
 FLAT_TOL = 1.0e-6      # pert_amp=0 control seeded-mode amplitude stays below
+MASS_RTOL = 1.0e-2     # #291: total mass conserved to 1% over t <= T_VERIFY_MAX
 
 # GPU build flags (athenakdev / A100); overridable for other runners (#123 generalizes).
 GPU_ARCH = os.environ.get("ATHENAK_GPU_ARCH", "Kokkos_ARCH_AMPERE80")
@@ -172,6 +175,11 @@ def _run(basename, pert_amp=None):
     pert_amp=0.0 (an athinput-units CGS value) to suppress the seed; the geometry, drive,
     resolution and EOS stay the committed faithful values either way.
     """
+    # AthenaK history output APPENDS across runs: drop a stale history file so the mass
+    # gate (#291) reads this run only.
+    hst = _hst_path(basename)
+    if os.path.exists(hst):
+        os.remove(hst)
     args = [
         f"problem/current_file={trace_file}",
         f"job/basename={basename}",
@@ -184,6 +192,34 @@ def _run(basename, pert_amp=None):
     files = sorted(glob.glob(os.path.join(bin_dir, f"{basename}.prim.*.bin")))
     assert len(files) > 8, f"too few snapshots for {basename}: {len(files)}"
     return files
+
+
+def _hst_path(basename):
+    """The maglif user history (mass, etot, ...; problem/user_hist) of a run."""
+    return os.path.join(testutils.pgen_run_dir("maglif"), f"{basename}.user.hst")
+
+
+def _mass_history(basename):
+    """(time, total mass) from the run's user history.  The columns are found by their
+    header labels ("[n]=mass"), so a later extra column cannot shift them."""
+    path = _hst_path(basename)
+    labels = {}
+    with open(path) as f:
+        for line in f:
+            if line.startswith("#") and "[1]=" in line:
+                for tok in line[1:].split():
+                    if "]=" in tok:
+                        idx, name = tok.split("]=")
+                        labels[name] = int(idx.lstrip("[")) - 1
+    data = np.atleast_2d(np.loadtxt(path))
+    return data[:, labels["time"]], data[:, labels["mass"]]
+
+
+def _mass_drift(basename, t_max):
+    """max |M(t) - M(0)| / M(0) over the history samples with t <= t_max."""
+    t, m = _mass_history(basename)
+    win = t <= t_max
+    return float(np.max(np.abs(m[win] - m[0])) / m[0]), t[win], m[win]
 
 
 def _cross(r, p, i, j, level=HALF):
@@ -453,6 +489,20 @@ def test_verify_maglif_b1_sinars_gpu():
             assert np.all(np.isfinite(np.asarray(fin[v]))), f"{v} non-finite (unstable)"
         assert np.all(np.asarray(fin["s_00"]) >= 0.0), "negative electron energy s_00"
 
+        # (0) #291 MASS CONSERVATION.  The domain is closed except for the driven outer
+        # radius, so total mass may change only by what crosses ox1.  With the
+        # zero-gradient ox1 ghosts (ox1_inflow_guard off) the inward vacuum-gap wind was
+        # fed by the ghosts: +11% mass by 114 ns, 2.6x by 130 ns.  The deck now pins
+        # inflowing columns (ox1_inflow_guard = true, ADR-0015).  The oracle is the
+        # initial mass itself (a conserved-quantity identity, not a captured number).
+        drift, mt, mm = _mass_drift("maglif_b1_sinars", T_VERIFY_MAX)
+        print(f"[B1] total mass drift over t <= {T_VERIFY_MAX:g} ns: {drift:.3e} "
+              f"(M0 {mm[0]:.6f}, M({mt[-1]:.1f} ns) {mm[-1]:.6f})")
+        assert drift < MASS_RTOL, (
+            f"total mass not conserved over the run-in: max |dM|/M0 = {drift:.3e} >= "
+            f"{MASS_RTOL} (ghost-fed inflow through ox1? #291)"
+        )
+
         # (1) The liner actually converges (bulk implosion, not a static/expanding shell).
         assert r_liner[-1] < CONV_FRAC * r_liner[0], (
             f"liner did not converge: R0={r_liner[0]:.4f} -> R={r_liner[-1]:.4f}"
@@ -514,6 +564,10 @@ def test_verify_maglif_b1_sinars_gpu():
         )
         assert cr_liner[-1] < CONV_FRAC * cr_liner[0], (
             f"control liner did not converge: {cr_liner[0]:.4f} -> {cr_liner[-1]:.4f}"
+        )
+        cdrift = _mass_drift("maglif_b1_sinars_ctl", T_VERIFY_MAX)[0]
+        assert cdrift < MASS_RTOL, (
+            f"control run total mass not conserved: max |dM|/M0 = {cdrift:.3e} (#291)"
         )
 
         _plot_snapshot(files, z)
@@ -615,4 +669,7 @@ def test_verify_maglif_b1_sinars_gpu():
         for pat in ("maglif_b1_sinars.*", "maglif_b1_sinars_ctl.*"):
             for f in glob.glob(os.path.join(bin_dir, pat)):
                 os.remove(f)
+        for name in ("maglif_b1_sinars", "maglif_b1_sinars_ctl"):
+            if os.path.exists(_hst_path(name)):
+                os.remove(_hst_path(name))
         shutil.rmtree(bin_dir, ignore_errors=True)
