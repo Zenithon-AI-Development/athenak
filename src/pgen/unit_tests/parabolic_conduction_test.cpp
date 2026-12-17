@@ -36,6 +36,7 @@
 //   (E) Conservation: the insulated operator conserves total energy to machine precision.
 //   (F) STS stability beyond the explicit limit (dt_super = 256 dt_exp, many substages).
 //   (G) Selector: <time> parabolic_integrator parses to sts.
+//   (H,I) Cylindrical legs (#284, <coord> system = cylindrical): see CylindricalBattery.
 //
 //  Built/run by
 //    cmake -D PROBLEM=unit_tests/parabolic_conduction_test -B build_unit
@@ -44,6 +45,7 @@
 
 #include <cstdlib>   // std::exit, EXIT_SUCCESS
 #include <cmath>     // std::cos, std::exp, std::log2, std::fabs, std::acos
+#include <algorithm>
 #include <iostream>
 #include <string>
 
@@ -55,8 +57,239 @@
 #include "diffusion/conduction.hpp"
 #include "diffusion/conduction_operator.hpp"
 #include "driver/parabolic_integrator.hpp"
+#include "coordinates/coordinates.hpp"
 #include "pgen/pgen.hpp"
 #include "pgen/unit_tests/unit_test.hpp"
+
+namespace {
+//----------------------------------------------------------------------------------------
+//! \fn Real BesselJ0()
+//! \brief J0(x) by its power series sum_k (-1)^k (x/2)^{2k}/(k!)^2 (independent of the
+//! code under test; converges to machine precision for the x <= 4 used here).
+Real BesselJ0(Real x) {
+  Real term = 1.0, sum = 1.0, q = 0.25*x*x;
+  for (int k = 1; k < 40; ++k) {
+    term *= -q/(static_cast<Real>(k)*static_cast<Real>(k));
+    sum += term;
+  }
+  return sum;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn void CylindricalBattery()
+//! \brief #284: ConductionOperator in cylindrical (r,phi) coordinates.
+//!  (H) 2D annulus, E = E0 + A cos(n phi) (no r dependence).  The radial heat flux is
+//!      zero and cos(n phi_j) is an exact eigenvector of the 3-point phi Laplacian, so
+//!      M(u) = -(2 D/(r_i dphi)^2)(1 - cos(n dphi)) A cos(n phi_j) to machine precision
+//!      (pins the arc-length gradient width r*dphi and the 1/r phi divergence).  The
+//!      explicit dt must be fac*rho*min_i(r_i dphi)^2/(kappa (gamma-1)).
+//!  (I) 1D radial disk r in [0,R], E = E0 + A J0(k r), k = j_{1,1}/R (J0'(kR) = 0:
+//!      insulated wall).  Continuous eigenvalue lambda = -D k^2.  Checks: M(u) finite
+//!      (the 0/0 of the bug); the Rayleigh quotient <phi,M phi>/<phi,phi> (volume
+//!      weights r dr) = lambda to O(dx^2); STS-advanced mode amplitude decays as
+//!      exp(lambda T); the volume integral sum r_i dr E_i is conserved to round-off.
+void CylindricalBattery(unit_test::UnitTest &test, MeshBlockPack *pmbp, Mesh *pm,
+                        ParameterInput *pin, hydro::Hydro *phydro,
+                        parabolic::ParabolicIntegrator &integ) {
+  auto &indcs = pm->mb_indcs;
+  const int is = indcs.is, ie = indcs.ie, js = indcs.js, je = indcs.je;
+  const Real gamma = phydro->peos->eos_data.gamma;
+  const Real gm1 = gamma - 1.0;
+  const Real kappa = phydro->pcond->kappa;
+  const Real rho0 = 1.0, E0 = 1.0, amp = 1.0e-2;
+  const Real D = kappa*gm1/rho0;
+  // per-MeshBlock geometry (host view): blocks may split the mesh in r and phi.
+  auto size = pmbp->pmb->mb_size;
+  const Real x1min_mesh = pin->GetReal("mesh", "x1min");
+  const Real R = pin->GetReal("mesh", "x1max") - x1min_mesh;
+  const Real dr = size.h_view(0).dx1;
+  const Real dphi = size.h_view(0).dx2;
+  const bool annulus = !pm->one_d;
+  auto rc = [&](int m, int i) -> Real {
+    return size.h_view(m).x1min + (static_cast<Real>(i - is) + 0.5)*dr;
+  };
+  auto pc = [&](int m, int j) -> Real {
+    return size.h_view(m).x2min + (static_cast<Real>(j - js) + 0.5)*dphi;
+  };
+  const int n_mode = 3;
+  const Real kr = 3.8317059702075123/R;   // first zero of J1 over the disk radius
+  auto mode = [&](int m, int i, int j) -> Real {
+    return annulus ? std::cos(n_mode*pc(m, j)) : BesselJ0(kr*rc(m, i));
+  };
+
+  const int nmb  = phydro->u0.extent_int(0);
+  const int nvar = phydro->u0.extent_int(1);
+  const int n3   = phydro->u0.extent_int(2);
+  const int n2   = phydro->u0.extent_int(3);
+  const int n1   = phydro->u0.extent_int(4);
+  DvceArray5D<Real> u_ic("u_ic", nmb, nvar, n3, n2, n1);
+  DvceArray5D<Real> u_work("u_work", nmb, nvar, n3, n2, n1);
+  DvceArray5D<Real> rhs("rhs", nmb, nvar, n3, n2, n1);
+  auto h_ic = Kokkos::create_mirror_view(u_ic);
+  for (int m = 0; m < nmb; ++m) {
+    for (int k = 0; k < n3; ++k) {
+      for (int j = 0; j < n2; ++j) {
+        for (int i = 0; i < n1; ++i) {
+          h_ic(m, IDN, k, j, i) = rho0;
+          h_ic(m, IM1, k, j, i) = 0.0;
+          h_ic(m, IM2, k, j, i) = 0.0;
+          h_ic(m, IM3, k, j, i) = 0.0;
+          // ghosts carry a valid state too; ApplyBoundary overwrites them
+          int ii = std::min(std::max(i, is), ie), jj = std::min(std::max(j, js), je);
+          h_ic(m, IEN, k, j, i) = E0 + amp*mode(m, ii, jj);
+        }
+      }
+    }
+  }
+  Kokkos::deep_copy(u_ic, h_ic);
+  Kokkos::deep_copy(phydro->u0, u_ic);
+
+  ConductionOperator op(pmbp, pin, u_ic, kappa, gamma);
+  Kokkos::deep_copy(u_work, u_ic);
+  op.ApplyBoundary(u_work);
+  op.OperatorAction(u_work, rhs);
+  auto h_rhs = Kokkos::create_mirror_view(rhs);
+  Kokkos::deep_copy(h_rhs, rhs);
+
+  bool finite = true;
+  for (int m = 0; m < nmb; ++m) {
+    for (int j = js; j <= je; ++j) {
+      for (int i = is; i <= ie; ++i) {
+        if (!(std::fabs(h_rhs(m, IEN, 0, j, i)) < 1.0e30)) { finite = false; }
+      }
+    }
+  }
+  test.CheckTrue(finite, "cylindrical M(u) is finite (no 0/0 in the radial divergence)");
+
+  const Real dt_exp = op.ExplicitStableDt();
+  if (annulus) {
+    // ===== (H) exact azimuthal eigenmode =====
+    Real maxerr = 0.0, scale = 0.0, rmin = 1.0e300;
+    for (int m = 0; m < nmb; ++m) {
+      for (int j = js; j <= je; ++j) {
+        for (int i = is; i <= ie; ++i) {
+          Real w = rc(m, i)*dphi;
+          Real expected = -(2.0*D/(w*w))*(1.0 - std::cos(n_mode*dphi))*amp*mode(m, i, j);
+          maxerr = std::fmax(maxerr, std::fabs(h_rhs(m, IEN, 0, j, i) - expected));
+          scale = std::fmax(scale, std::fabs(expected));
+          rmin = std::fmin(rmin, rc(m, i));
+        }
+      }
+    }
+    test.CheckNear(maxerr, 0.0, 0.0, 1.0e-10*scale,
+                   "cyl M(u) == -(2D/(r dphi)^2)(1-cos(n dphi)) A cos(n phi)");
+    const Real wmin = rmin*dphi;
+    const Real dt_expect = 0.25*std::fmin(dr*dr, wmin*wmin)*rho0/(kappa*gm1);
+    // the deck puts r_min*dphi below dr (and below dx2), so only the arc width passes
+    test.CheckTrue(wmin < dr && wmin < dphi,
+                   "annulus deck makes the inner arc width the binding dt width");
+    test.CheckNear(dt_exp, dt_expect, 1.0e-12, 0.0,
+                   "cyl explicit dt uses the arc width r*dphi near the inner radius");
+    // STS super-steps far beyond dt_exp: must stay bounded, decay the mode and conserve
+    // the volume integral sum r dr dphi E (insulated radial walls, periodic phi).
+    auto energy_peak = [&](DvceArray5D<Real> u, Real &peak) -> Real {
+      auto hu = Kokkos::create_mirror_view(u);
+      Kokkos::deep_copy(hu, u);
+      Real e = 0.0;
+      peak = 0.0;
+      for (int m = 0; m < nmb; ++m) {
+        for (int j = js; j <= je; ++j) {
+          for (int i = is; i <= ie; ++i) {
+            Real v = hu(m, IEN, 0, j, i);
+            if (!(std::fabs(v) < 1.0e30)) { peak = 1.0e300; }
+            e += rc(m, i)*dr*dphi*v;
+            peak = std::fmax(peak, std::fabs(v - E0));
+          }
+        }
+      }
+      return e;
+    };
+    Real peak0, peak1;
+    const Real e0 = energy_peak(u_ic, peak0);
+    Kokkos::deep_copy(u_work, u_ic);
+    const Real dt_big = 64.0*dt_exp;
+    for (int n = 0; n < 4; ++n) {
+      parabolic::OperatorSplitStep(integ, op, u_work, dt_big);
+    }
+    const Real e1 = energy_peak(u_work, peak1);
+    test.CheckTrue(peak1 < peak0, "cyl annulus STS (64 dt_exp) stays bounded and decays");
+    test.CheckNear(e1, e0, 1.0e-12, 0.0,
+                   "cyl annulus STS conserves sum r dr dphi E");
+    return;
+  }
+
+  // the J0 mode below is an eigenmode only of the full disk (insulated wall at R, axis)
+  test.CheckTrue(x1min_mesh == 0.0, "disk leg runs on r in [0,R]");
+
+  // ===== (I) radial J0 mode on a disk =====
+  const Real lambda = -D*kr*kr;
+  auto vol = [&](int m, int i) -> Real { return rc(m, i)*dr; };   // = 1/2(rp^2-rm^2)
+  Real num = 0.0, den = 0.0;
+  for (int m = 0; m < nmb; ++m) {
+    for (int i = is; i <= ie; ++i) {
+      Real phi = amp*mode(m, i, js);
+      num += vol(m, i)*phi*h_rhs(m, IEN, 0, js, i);
+      den += vol(m, i)*phi*phi;
+    }
+  }
+  const Real rq = num/den;
+  // pointwise: the axis cell and every cell where the mode is not near a node
+  Real maxrel = 0.0, axisrel = 0.0;
+  for (int m = 0; m < nmb; ++m) {
+    for (int i = is; i <= ie; ++i) {
+      Real phi = amp*mode(m, i, js);
+      if (std::fabs(phi) < 0.2*amp) { continue; }
+      Real rel = std::fabs(h_rhs(m, IEN, 0, js, i)/(lambda*phi) - 1.0);
+      maxrel = std::fmax(maxrel, rel);
+      if (size.h_view(m).x1min == 0.0 && i == is) { axisrel = rel; }
+    }
+  }
+  std::cout << "### cyl disk pointwise: axis rel err=" << axisrel << " max rel err="
+            << maxrel << std::endl;
+  test.CheckNear(axisrel, 0.0, 0.0, 0.25*SQR(kr*dr),
+                 "cyl axis cell M(phi) == -D k^2 phi to O(dr^2)");
+  test.CheckNear(maxrel, 0.0, 0.0, 1.0*SQR(kr*dr),
+                 "cyl M(phi) == -D k^2 phi pointwise to O(dr^2) away from nodes");
+  test.CheckNear(rq, lambda, 0.25*SQR(kr*dr), 0.0,
+                 "cyl Rayleigh quotient <phi,M phi>/<phi,phi> == -D k^2 (O(dr^2))");
+
+  auto project = [&](DvceArray5D<Real> u, Real &etot) -> Real {
+    auto hu = Kokkos::create_mirror_view(u);
+    Kokkos::deep_copy(hu, u);
+    Real a = 0.0, nrm = 0.0;
+    etot = 0.0;
+    for (int m = 0; m < nmb; ++m) {
+      for (int i = is; i <= ie; ++i) {
+        Real phi = mode(m, i, js);
+        a += vol(m, i)*(hu(m, IEN, 0, js, i) - E0)*phi;
+        nrm += vol(m, i)*phi*phi;
+        etot += vol(m, i)*hu(m, IEN, 0, js, i);
+      }
+    }
+    return a/nrm;
+  };
+  Real etot0, etot1;
+  const Real a0 = project(u_ic, etot0);
+  const Real Tfinal = 0.7/std::fabs(lambda);
+  const int nsuper = 8;
+  const Real dt_super = Tfinal/static_cast<Real>(nsuper);
+  test.CheckTrue(integ.NumStages(dt_super, dt_exp) > 2,
+                 "cyl STS superstep uses >2 RKL2 substages");
+  Kokkos::deep_copy(u_work, u_ic);
+  for (int n = 0; n < nsuper; ++n) {
+    parabolic::OperatorSplitStep(integ, op, u_work, dt_super);
+  }
+  const Real a1 = project(u_work, etot1);
+  const Real decay = std::exp(lambda*Tfinal);
+  std::cout << "### cyl disk: (kr dr)^2=" << SQR(kr*dr) << " rel err Rayleigh="
+            << std::fabs(rq/lambda - 1.0) << " rel err decay="
+            << std::fabs(a1/a0/decay - 1.0) << std::endl;
+  test.CheckNear(a1/a0, decay, 2.0e-3, 0.0,
+                 "cyl STS J0-mode amplitude decays as exp(-D k^2 T)");
+  test.CheckNear(etot1, etot0, 1.0e-12, 0.0,
+                 "cyl STS conserves the volume integral sum r dr E (insulated disk)");
+}
+}  // namespace
 
 //----------------------------------------------------------------------------------------
 //! \fn ProblemGenerator::UserProblem()
@@ -81,6 +314,13 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   integ.SetFromInput(pin);
   test.CheckTrue(integ.method() == parabolic::ParabolicMethod::sts,
                  "<time> parabolic_integrator selector parsed as sts");
+
+  // #284: the cylindrical legs (selected by <coord> system) run their own battery.
+  if (pmbp->pcoord->coord_system == CoordSystem::cylindrical) {
+    CylindricalBattery(test, pmbp, pmy_mesh_, pin, phydro, integ);
+    test.Finish();
+    std::exit(EXIT_SUCCESS);
+  }
 
   // ---- problem constants ----
   auto &indcs = pmy_mesh_->mb_indcs;
