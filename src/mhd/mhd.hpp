@@ -202,6 +202,21 @@ class MHD {
   DvceArray5D<Real> erad_mg;
   FLDMultigroupOperator *pmg_op = nullptr;
 
+  // #217: per-cell per-group chi_g(rho,Te) for multigroup FLD (the multigroup analog of
+  // #204).  `<mhd> mgfld_opacity_local=true` (requires eos=tabulated_3t) keeps the
+  // multigroup table, allocates the erad_mg-shaped `mgfld_chi_cell` and registers it
+  // with the operator (EnableLocalChi -> harmonic face mean); RefreshMgfldLocalChi()
+  // re-fills it from the live u0 once per super-step.  Default off -> byte-identical.
+  bool mgfld_opacity_local = false;
+  DvceArray5D<Real> mgfld_chi_cell;
+  DvceArray5D<Real> mgfld_chi_coarse;               // coarse scratch (SMR/AMR exchange)
+  MeshBoundaryValuesCC *pbval_mgfld_chi = nullptr;  // chi_g ghost exchange (ngroups)
+  opacity::MultigroupOpacity mgfld_opac_tbl;
+  Real mgfld_opac_dens_cgs = 1.0;   // code density -> table density [g/cc]
+  Real mgfld_opac_len_cgs = 1.0;    // cm per code length (chi cgs -> 1/code-length)
+  Real mgfld_chi_floor = 0.0;       // positive floor for the refreshed chi_g
+  void RefreshMgfldLocalChi();
+
   // Anisotropic (magnetized) Braginskii electron+ion thermal conduction, advanced
   // operator-split (RKL2 STS) in the MHD step (#112/[A5], ADR-0006/ADR-0001).
   // Unlike the FLD operators it diffuses the LIVE conserved energy (u0 IEN) field-aligned

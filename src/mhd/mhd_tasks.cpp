@@ -229,6 +229,8 @@ TaskStatus MHD::OperatorSplitFLD(Driver *pdrive, int stage) {
 
 TaskStatus MHD::OperatorSplitMultigroupFLD(Driver *pdrive, int stage) {
   if (pmg_op == nullptr) { return TaskStatus::complete; }
+  // #217: refresh the per-cell per-group chi_g(rho,Te) once per super-step.
+  if (mgfld_opacity_local) { RefreshMgfldLocalChi(); }
   parabolic::OperatorSplitStep(pdrive->pparabolic, *pmg_op, erad_mg,
                                pmy_pack->pmesh->dt);
   return TaskStatus::complete;
@@ -440,6 +442,10 @@ TaskStatus MHD::StrangParabolicHalf(Driver *pdrive, int stage) {
       if (strang_field_ids[n] == SF_ERAD && fld_opacity_local) { RefreshFldLocalChi(); }
       // #207: refresh the per-cell resb eta(rho,Te) once per Strang half super-step.
       if (strang_field_ids[n] == SF_BPHI && resb_eta_local) { RefreshResbEtaLocal(); }
+      // #217: refresh the per-cell multigroup chi_g(rho,Te) once per Strang half.
+      if (strang_field_ids[n] == SF_ERADMG && mgfld_opacity_local) {
+        RefreshMgfldLocalChi();
+      }
       parabolic::OperatorSplitStep(pdrive->pparabolic, *strang_comps[n], *field, half_dt);
       if (couple) { CoupleResbBphiToB0(); }
     }

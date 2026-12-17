@@ -24,6 +24,7 @@
 #include "radiation_fld/fld_grey_operator.hpp"    // radiationfld::FaceDeff (#215)
 #include "radiation_fld/fld_multigroup_operator.hpp"
 
+
 using radiationfld::FaceDeff;
 using radiationfld::LarsenLimiter;
 
@@ -50,6 +51,7 @@ FLDMultigroupOperator::FLDMultigroupOperator(MeshBlockPack *pp, ParameterInput *
   injected_energy_(0.0),
   ngroups_(table.ngroups),
   chi_("fld_mg_chi", table.ngroups),
+  chi_c_("fld_mg_chi_cell", 1, 1, 1, 1, 1),
   rflx_("fld_mg_rflx", erad.extent_int(0), erad.extent_int(1),
         erad.extent_int(2), erad.extent_int(3), erad.extent_int(4)),
   pbval_flux_(nullptr),
@@ -126,6 +128,8 @@ void FLDMultigroupOperator::OperatorAction(const DvceArray5D<Real> &u_in,
   auto size = pmy_pack->pmb->mb_size;
   auto csys = pmy_pack->pcoord->coord_system;
   auto chi = chi_;
+  auto chic = chi_c_;
+  const bool lchi = local_chi_;
   Real cc = c_, nl = nlarsen_, efloor = efloor_, upwind = upwind_;
   int nx1 = indcs.nx1;
   auto &flx1 = rflx_.x1f;
@@ -141,7 +145,10 @@ void FLDMultigroupOperator::OperatorAction(const DvceArray5D<Real> &u_in,
   // x1 per-group radiative flux F1_g = -D_g dE_g/dx1, D_g = c lambda(R_g)/chi_g.
   par_for("fld_mg_flx1", DevExeSpace(), 0, nmb1, 0, ng1, ks, ke, js, je, is, ie+1,
   KOKKOS_LAMBDA(const int m, const int g, const int k, const int j, const int i) {
-    Real cg = chi(g);
+    // per-cell chi_g (#217): HARMONIC face mean, so a thick|thin interface is dominated
+    // by the transparent side and vents at the streaming-limited surface flux (#204).
+    Real cg = lchi ? 2.0*chic(m,g,k,j,i-1)*chic(m,g,k,j,i)
+                     /(chic(m,g,k,j,i-1) + chic(m,g,k,j,i)) : chi(g);
     Real el = u_in(m,g,k,j,i-1);
     Real er = u_in(m,g,k,j,i);
     Real dedx = (er - el)/size.d_view(m).dx1;
@@ -161,7 +168,8 @@ void FLDMultigroupOperator::OperatorAction(const DvceArray5D<Real> &u_in,
   if (x2on) {
     par_for("fld_mg_flx2", DevExeSpace(), 0, nmb1, 0, ng1, ks, ke, js, je+1, is, ie,
     KOKKOS_LAMBDA(const int m, const int g, const int k, const int j, const int i) {
-      Real cg = chi(g);
+      Real cg = lchi ? 2.0*chic(m,g,k,j-1,i)*chic(m,g,k,j,i)
+                       /(chic(m,g,k,j-1,i) + chic(m,g,k,j,i)) : chi(g);   // #217
       Real el = u_in(m,g,k,j-1,i);
       Real er = u_in(m,g,k,j,i);
       // azimuthal gradient uses the physical ARC LENGTH (cyl CenterWidth2 = x1v*dx2,
@@ -183,7 +191,8 @@ void FLDMultigroupOperator::OperatorAction(const DvceArray5D<Real> &u_in,
   if (x3on) {
     par_for("fld_mg_flx3", DevExeSpace(), 0, nmb1, 0, ng1, ks, ke+1, js, je, is, ie,
     KOKKOS_LAMBDA(const int m, const int g, const int k, const int j, const int i) {
-      Real cg = chi(g);
+      Real cg = lchi ? 2.0*chic(m,g,k-1,j,i)*chic(m,g,k,j,i)
+                       /(chic(m,g,k-1,j,i) + chic(m,g,k,j,i)) : chi(g);   // #217
       Real el = u_in(m,g,k-1,j,i);
       Real er = u_in(m,g,k,j,i);
       Real dedx = (er - el)/size.d_view(m).dx3;
@@ -257,6 +266,8 @@ Real FLDMultigroupOperator::ExplicitStableDt() {
   auto csys = pmy_pack->pcoord->coord_system;
   auto &u = erad_;
   auto chi = chi_;
+  auto chic = chi_c_;
+  const bool lchi = local_chi_;
   Real cc = c_, nl = nlarsen_, efloor = efloor_, upwind = upwind_;
 
   Real dtnew = static_cast<Real>(std::numeric_limits<float>::max());
@@ -282,8 +293,13 @@ Real FLDMultigroupOperator::ExplicitStableDt() {
     // difference, so lambda ~ 1/R, D ~ 0, and it reported an effectively infinite dt.
     Real e0 = u(m,g,k,j,i);
     Real w1 = size.d_view(m).dx1;
-    Real Dm = FaceDeff(u(m,g,k,j,i-1), e0, w1, cc, cg, nl, efloor, upwind);
-    Real Dp = FaceDeff(e0, u(m,g,k,j,i+1), w1, cc, cg, nl, efloor, upwind);
+    // per-face HARMONIC chi_g (#217), the same as the flux kernels (face-consistent dt);
+    // with the knob off every face reads the frozen chi_(g) => byte-identical.
+    Real c0 = lchi ? chic(m,g,k,j,i) : cg;
+    Real chm = lchi ? 2.0*chic(m,g,k,j,i-1)*c0/(chic(m,g,k,j,i-1) + c0) : cg;
+    Real chp = lchi ? 2.0*c0*chic(m,g,k,j,i+1)/(c0 + chic(m,g,k,j,i+1)) : cg;
+    Real Dm = FaceDeff(u(m,g,k,j,i-1), e0, w1, cc, chm, nl, efloor, upwind);
+    Real Dp = FaceDeff(e0, u(m,g,k,j,i+1), w1, cc, chp, nl, efloor, upwind);
     Real invsum = (Dm + Dp)/SQR(w1);
     if (multi_d) {
       Real x1v = 0.0;
@@ -291,14 +307,18 @@ Real FLDMultigroupOperator::ExplicitStableDt() {
         x1v = CellCenterX(i-is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
       }
       Real w2 = CenterWidth2(csys, size.d_view(m).dx2, x1v);
-      Real Dm2 = FaceDeff(u(m,g,k,j-1,i), e0, w2, cc, cg, nl, efloor, upwind);
-      Real Dp2 = FaceDeff(e0, u(m,g,k,j+1,i), w2, cc, cg, nl, efloor, upwind);
+      Real chm2 = lchi ? 2.0*chic(m,g,k,j-1,i)*c0/(chic(m,g,k,j-1,i) + c0) : cg;
+      Real chp2 = lchi ? 2.0*c0*chic(m,g,k,j+1,i)/(c0 + chic(m,g,k,j+1,i)) : cg;
+      Real Dm2 = FaceDeff(u(m,g,k,j-1,i), e0, w2, cc, chm2, nl, efloor, upwind);
+      Real Dp2 = FaceDeff(e0, u(m,g,k,j+1,i), w2, cc, chp2, nl, efloor, upwind);
       invsum += (Dm2 + Dp2)/SQR(w2);
     }
     if (three_d) {
       Real w3 = size.d_view(m).dx3;
-      Real Dm3 = FaceDeff(u(m,g,k-1,j,i), e0, w3, cc, cg, nl, efloor, upwind);
-      Real Dp3 = FaceDeff(e0, u(m,g,k+1,j,i), w3, cc, cg, nl, efloor, upwind);
+      Real chm3 = lchi ? 2.0*chic(m,g,k-1,j,i)*c0/(chic(m,g,k-1,j,i) + c0) : cg;
+      Real chp3 = lchi ? 2.0*c0*chic(m,g,k+1,j,i)/(c0 + chic(m,g,k+1,j,i)) : cg;
+      Real Dm3 = FaceDeff(u(m,g,k-1,j,i), e0, w3, cc, chm3, nl, efloor, upwind);
+      Real Dp3 = FaceDeff(e0, u(m,g,k+1,j,i), w3, cc, chp3, nl, efloor, upwind);
       invsum += (Dm3 + Dp3)/SQR(w3);
     }
     if (invsum > 0.0) { min_dt = fmin(min_dt, 1.0/invsum); }

@@ -103,6 +103,19 @@ class FLDMultigroupOperator : public parabolic::ParabolicOperator {
   //! holds the kernel and the ctor merely calls it.
   void InitChi(const opacity::MultigroupOpacity &table, Real rho_bg, Real te_bg);
 
+  //! \brief Switch the operator to a PER-CELL per-group extinction field
+  //! chi_cell(m,g,k,j,i) (#217, the multigroup analog of grey #204): the flux kernels and
+  //! the stability dt read the HARMONIC face mean of the two cells' chi_g in place of the
+  //! frozen per-group scalar chi_(g), so a chi_g(rho,Te) lookup makes the dense liner
+  //! opaque and the tenuous vacuum gap transparent, group by group.  The caller owns +
+  //! refreshes the field (frozen over a super-step); it must be erad_mg-shaped (ghosts
+  //! included, var extent == ngroups).
+  void EnableLocalChi(const DvceArray5D<Real> &chi_cell) {
+    chi_c_ = chi_cell;
+    local_chi_ = true;
+  }
+  bool local_chi() const { return local_chi_; }
+
   // accessors (used by the verification driver / unit test)
   int ngroups() const { return ngroups_; }
   Real c_light() const { return c_; }
@@ -112,6 +125,13 @@ class FLDMultigroupOperator : public parabolic::ParabolicOperator {
   //! "accounted injection".  Rank-local (no MPI reduce); a serial diagnostic for now.
   Real injected_energy() const { return injected_energy_; }
   DvceArray1D<Real> chi() const { return chi_; }  // per-group extinction chi_g
+  //! \brief Multiply the frozen chi_g by `s` (unit conversion, e.g. 1/cm -> 1/code
+  //! length with a g/cc IONMIX table, #217).  Host round trip: callable from a ctor.
+  void ScaleChi(Real s) {
+    auto h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), chi_);
+    for (int g = 0; g < static_cast<int>(h.extent(0)); ++g) { h(g) *= s; }
+    Kokkos::deep_copy(chi_, h);
+  }
   // coarse-mesh scratch (nmb, ngroups, cn3, cn2, cn1); the SAME array the operator uses
   // per-substage (SyncParabolicGhosts) is reused by the AMR regrid restrict/prolong
   // (#111/[A4]), exposed as a non-const lvalue reference for mesh_refinement.cpp.
@@ -128,6 +148,8 @@ class FLDMultigroupOperator : public parabolic::ParabolicOperator {
   Real injected_energy_;      // energy added by the floor (#197), summed over groups
   int ngroups_;               // number of photon-energy groups (= table.ngroups)
   DvceArray1D<Real> chi_;     // per-group extinction chi_g = rho*kappa_R,g [1/length]
+  DvceArray5D<Real> chi_c_;   // #217: per-cell per-group chi_g (EnableLocalChi)
+  bool local_chi_ = false;    //   false => frozen per-group chi_ path (byte-identical)
   DvceFaceFld5D<Real> rflx_;  // scratch face-centred per-group radiative flux
   // conservative fine->coarse flux correction at AMR/SMR level boundaries (#33/#111);
   // built only on a multilevel mesh, nullptr otherwise -> no-op on a uniform grid.
