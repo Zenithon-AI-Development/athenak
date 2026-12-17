@@ -43,6 +43,10 @@ TaskStatus MeshBoundaryValuesFC::PackAndSendFluxFC(DvceEdgeFld4D<Real> &flx) {
   auto &rbuf = recvbuf;
   auto &one_d = pmy_pack->pmesh->one_d;
   auto &two_d = pmy_pack->pmesh->two_d;
+  // 2D axisymmetric (r,z) mode (ADR-0016): x2 is not refined, so x2e (along phi) edges of
+  // the fine block coincide with coarse ones, and the j-index of x1e/x3e (0 or 1, the two
+  // copies on the x2-faces of the single phi cell) is NOT a fine/coarse index pair.
+  const bool rz_d = pmy_pack->pmesh->rz_d;
 
   // Outer loop over (# of MeshBlocks)*(# of neighbors)*(3 field components)
   Kokkos::TeamPolicy<> policy(DevExeSpace(), (3*nmb*nnghbr), Kokkos::AUTO);
@@ -105,6 +109,8 @@ TaskStatus MeshBoundaryValuesFC::PackAndSendFluxFC(DvceEdgeFld4D<Real> &flx) {
             } else {
               if (one_d) {
                 rflx = flx.x2e(m,0,0,fi);
+              } else if (rz_d) {
+                rflx = flx.x2e(m,fk,j,fi);
               } else if (two_d) {
                 rflx = 0.5*(flx.x2e(m,0,fj,fi) + flx.x2e(m,0,fj+1,fi));
               } else {
@@ -127,6 +133,8 @@ TaskStatus MeshBoundaryValuesFC::PackAndSendFluxFC(DvceEdgeFld4D<Real> &flx) {
             } else {
               if (one_d) {
                 rflx = flx.x3e(m,0,0,fi);
+              } else if (rz_d) {
+                rflx = 0.5*(flx.x3e(m,fk,j,fi) + flx.x3e(m,fk+1,j,fi));
               } else if (two_d) {
                 rflx = flx.x3e(m,0,fj,fi);
               } else {
@@ -239,6 +247,8 @@ TaskStatus MeshBoundaryValuesFC::PackAndSendFluxFC(DvceEdgeFld4D<Real> &flx) {
             if (nghbr.d_view(m,n).lev == mblev.d_view(m)) {
               rflx = flx.x1e(m,k,j,i);
             // if neighbor is at coarser level, restrict x1e
+            } else if (rz_d) {
+              rflx = 0.5*(flx.x1e(m,fk,j,fi) + flx.x1e(m,fk,j,fi+1));
             } else {
               rflx = 0.5*(flx.x1e(m,fk,fj,fi) + flx.x1e(m,fk,fj,fi+1));
             }
@@ -253,6 +263,8 @@ TaskStatus MeshBoundaryValuesFC::PackAndSendFluxFC(DvceEdgeFld4D<Real> &flx) {
             if (nghbr.d_view(m,n).lev == mblev.d_view(m)) {
               rflx = flx.x2e(m,k,j,i);
             // if neighbor is at coarser level, restrict x2e
+            } else if (rz_d) {
+              rflx = flx.x2e(m,fk,j,fi);
             } else {
               rflx = 0.5*(flx.x2e(m,fk,fj,fi) + flx.x2e(m,fk,fj+1,fi));
             }
@@ -279,6 +291,8 @@ TaskStatus MeshBoundaryValuesFC::PackAndSendFluxFC(DvceEdgeFld4D<Real> &flx) {
             if (nghbr.d_view(m,n).lev == mblev.d_view(m)) {
               rflx = flx.x2e(m,k,j,i);
             // if neighbor is at coarser level, restrict x2e
+            } else if (rz_d) {
+              rflx = flx.x2e(m,fk,j,fi);
             } else {
               rflx = 0.5*(flx.x2e(m,fk,fj,fi) + flx.x2e(m,fk,fj+1,fi));
             }
@@ -980,7 +994,7 @@ void MeshBoundaryValuesFC::AverageBoundaryFluxes(DvceEdgeFld4D<Real> &flx,
             });
             tmember.team_barrier();
           // finer level; divide EMFs that overlap at edges of fine faces by 2
-          } else if (nghbr.d_view(m,n).lev >= mblev.d_view(m)) {
+          } else if (multi_d && (nghbr.d_view(m,n).lev >= mblev.d_view(m))) {
             int j = jl + (ju - jl + 1)/2;
             Kokkos::parallel_for(Kokkos::TeamThreadRange<>(tmember,ni),[&](const int idx){
               int i = idx + il;

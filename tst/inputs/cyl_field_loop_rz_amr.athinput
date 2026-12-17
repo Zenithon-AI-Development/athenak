@@ -1,0 +1,101 @@
+# AthenaK input: 2D axisymmetric (r,z) field loop with ADAPTIVE MESH REFINEMENT (ADR-0016,
+# issue #247).  Same loop as cyl_field_loop_rz.athinput, but a `location` criterion refines
+# the root MeshBlock r in [0.5,1], z in [0,0.5] during the run (RefineFC's (r,z) Balsara
+# prolongation creates the fine block from its coarse parent) and the loop is advected
+# axially through the fine/coarse boundary (exercising the (r,z) restriction, the ghost
+# prolongation, and the flux / EMF corrections every step).  The verification
+# (test_verify_cyl_rz_amr_cpu.py, _mpicpu with 4 ranks) asserts a refinement happened and
+# max|div(B)| stays at round-off on every history row.
+#
+# Base deck notes (cyl_field_loop_rz.athinput, issue #246):
+# The (r,z)-plane analog of cyl_field_loop.athinput: a weak magnetic field loop, a circle
+# in the (r,z) plane centred at (rc,zc), laid down from an AZIMUTHAL vector potential
+# A_phi via the cylindrical discrete curl and advected axially at v_z = vz through the
+# periodic z boundary.  The mesh is the native 2D axisymmetric mode: nx1 = r > 1,
+# nx2 = 1 (ignorable phi), nx3 = z > 1 -- refused by the mesh layer before #246.  The
+# radial domain reaches the r = 0 axis, so the axis boundary is exercised too.
+# The verification (test_verify_cyl_rz_cpu.py) asserts max|div(B)| stays at round-off
+# under the cylindrical constrained transport (an independent FV div(B) oracle).
+
+<comment>
+problem   = 2D axisymmetric (r,z) field loop with AMR (div-free prolongation, #247)
+reference = ADR-0016; Gardiner & Stone JCP 205, 509 (2005) field-loop test
+
+<job>
+basename  = cyl_field_loop_rz_amr   # problem ID: basename of output filenames
+
+<mesh>
+nghost    = 2          # Number of ghost cells
+nx1       = 32         # radial zones
+x1min     = 0.0        # r_min = axis
+x1max     = 1.0        # r_max
+ix1_bc    = axis       # r = 0 axisymmetric boundary
+ox1_bc    = reflect    # outer radial wall (closed domain: exact mass conservation)
+
+nx2       = 1          # ignorable azimuth (axisymmetric (r,z) mode, ADR-0016)
+x2min     = -3.14159265358979  # phi_min
+x2max     =  3.14159265358979  # phi_max
+ix2_bc    = periodic   # (unused: x2 is inactive)
+ox2_bc    = periodic
+
+nx3       = 32         # axial (z) zones
+x3min     = -0.5       # z_min
+x3max     = 0.5        # z_max
+ix3_bc    = periodic   # z boundary
+ox3_bc    = periodic   # z boundary
+
+<coord>
+system    = cylindrical  # (x1,x2,x3) = (r,phi,z)
+
+<meshblock>
+nx1       = 16         # 2 MeshBlocks in r
+nx2       = 1
+nx3       = 16         # 2 MeshBlocks in z (2x2 = 4 MeshBlocks)
+
+<mesh_refinement>
+refinement       = adaptive  # adaptive mesh refinement
+num_levels       = 2         # root + one refined level
+max_nmb_per_rank = 128       # ceiling on MeshBlocks per rank
+
+<amr_criterion1>
+method       = location  # refine the MeshBlock(s) straddling a fixed point
+location_x1  = 0.75      # r of the target point (outer-r root block)
+location_x3  = 0.25      # z of the target point (upper-z root block)
+location_rad = 0.05      # only the block overlapping [loc +/- rad] refines
+
+<time>
+evolution  = dynamic   # dynamic time evolution
+integrator = rk2       # time integration algorithm
+cfl_number = 0.3       # CFL number
+nlim       = 1000      # cycle limit
+tlim       = 0.5       # half an axial crossing at vz = 1
+ndiag      = 100       # cycles between diagnostic output
+
+<mhd>
+eos         = ideal    # EOS type
+reconstruct = plm      # spatial reconstruction method
+rsolver     = hlld     # Riemann solver
+gamma       = 1.666666666666667  # gamma = C_p/C_v
+
+<problem>
+pgen_name = cyl_field_loop  # (informational; user pgen selected at build via -D PROBLEM)
+d0    = 1.0            # density on the axis
+drho_dr = 0.5          # radial density gradient: rho = d0*(1 + 0.5 r), so the r-weighted
+                       #   refinement/restriction/flux correction are tested on real slopes
+vr    = 0.1            # radial velocity amplitude vr*sin(pi r/r_max) (zero at axis and wall)
+press = 1.0            # uniform gas pressure
+amp   = 1.0e-3         # vector-potential amplitude (weak field)
+rad   = 0.3            # loop radius in the (r,z) plane
+rc    = 0.5            # loop centre radius
+zc    = 0.0            # loop centre z
+omega = 0.5            # rigid rotation: v_phi with B_r, B_z grows B_phi (E_r, E_z nonzero),
+                       #   so the E_r/E_z restriction at fine/coarse faces is exercised
+vz    = 1.0            # uniform axial advection speed
+hist_divb = true       # enroll the max|div(B)| + MeshBlock-count user history output
+
+<output1>
+file_type      = hst   # history (reduction) output
+variable       = mhd
+user_hist_only = true  # only the user div(B) history columns (time, max-divb, nmb)
+dt             = 0.01
+data_format    = %.16e  # full precision (mass-conservation check)

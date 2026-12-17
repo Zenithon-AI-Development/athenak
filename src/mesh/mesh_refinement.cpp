@@ -234,9 +234,10 @@ void MeshRefinement::CheckForRefinement(MeshBlockPack* pmbp) {
 
 void MeshRefinement::UpdateMeshBlockTree(int &nnew, int &ndel) {
   // compute nleaf= number of leaf MeshBlocks per refined block
+  // (per active direction: 2/4/8 in 1D/2D/3D, 4 in the 2D (r,z) mode of ADR-0016)
   int nleaf = 2;
-  if (pmy_mesh->two_d) {nleaf = 4;}
-  if (pmy_mesh->three_d) {nleaf = 8;}
+  if (pmy_mesh->multi_d) {nleaf *= 2;}
+  if (pmy_mesh->three_d) {nleaf *= 2;}
 
   // count the number of the blocks to be (de)refined on this rank
   nref_eachrank[global_variable::my_rank] = 0;
@@ -411,9 +412,10 @@ void MeshRefinement::RedistAndRefineMeshBlocks(ParameterInput *pin, int nnew, in
   int old_nmb = pm->nmb_total;
   int new_nmb = old_nmb + nnew - ndel;
   // compute nleaf = number of leaf MeshBlocks per refined block
+  // (per active direction: 2/4/8 in 1D/2D/3D, 4 in the 2D (r,z) mode of ADR-0016)
   int nleaf = 2;
-  if (pm->two_d) nleaf = 4;
-  if (pm->three_d) nleaf = 8;
+  if (pm->multi_d) {nleaf *= 2;}
+  if (pm->three_d) {nleaf *= 2;}
 
   // Step 1. Create Z-ordered list of logical locations for new MBs, and newtoold list
   // mapping (new MB gid [n])-->(old gid) for all MBs. Index of array [n] is new gid,
@@ -700,9 +702,10 @@ void MeshRefinement::RedistAndRefineMeshBlocks(ParameterInput *pin, int nnew, in
 
 void MeshRefinement::DerefineCCSameRank(DvceArray5D<Real> &a, DvceArray5D<Real> &ca) {
   // nleaf = number of leaf MeshBlocks per refined block
+  // (per active direction: 2/4/8 in 1D/2D/3D, 4 in the 2D (r,z) mode of ADR-0016)
   int nleaf = 2;
-  if (pmy_mesh->two_d) nleaf = 4;
-  if (pmy_mesh->three_d) nleaf = 8;
+  if (pmy_mesh->multi_d) {nleaf *= 2;}
+  if (pmy_mesh->three_d) {nleaf *= 2;}
 
   auto &indcs = pmy_mesh->mb_indcs;
   auto &is  = indcs.is,  &js  = indcs.js,  &ks  = indcs.ks;
@@ -753,9 +756,10 @@ void MeshRefinement::DerefineCCSameRank(DvceArray5D<Real> &a, DvceArray5D<Real> 
 
 void MeshRefinement::DerefineFCSameRank(DvceFaceFld4D<Real> &b, DvceFaceFld4D<Real> &cb) {
   // nleaf = number of leaf MeshBlocks per refined block
+  // (per active direction: 2/4/8 in 1D/2D/3D, 4 in the 2D (r,z) mode of ADR-0016)
   int nleaf = 2;
-  if (pmy_mesh->two_d) nleaf = 4;
-  if (pmy_mesh->three_d) nleaf = 8;
+  if (pmy_mesh->multi_d) {nleaf *= 2;}
+  if (pmy_mesh->three_d) {nleaf *= 2;}
 
   auto &indcs = pmy_mesh->mb_indcs;
   auto &is  = indcs.is,  &js  = indcs.js,  &ks  = indcs.ks;
@@ -1056,6 +1060,27 @@ void MeshRefinement::RefineCC(DualArray1D<int> &n2o, DvceArray5D<Real> &a,
   bool &multi_d = pmy_mesh->multi_d;
   bool &three_d = pmy_mesh->three_d;
   auto &ngids_ = new_gids_eachrank[global_variable::my_rank];
+  // 2D axisymmetric (r,z) mode (ADR-0016): the two radial fine cells under a coarse cell
+  // have different volumes (V = 1/2(rp^2-rm^2) dphi dz), so the Cartesian +/- slope split
+  // of ProlongCC does not conserve the coarse cell's total.  Re-split the radial pair
+  // with the volume weights (as ProlongFCSharedX3FaceRZ does for the B_z flux) so
+  // refinement is exactly conservative.  Needs the new fine MeshBlocks' radial extents.
+  const bool rz_cons = pmy_mesh->rz_d && !is_z4c;
+  DualArray1D<Real> new_x1("ref_newx1", rz_cons ? 2*new_nmb : 1);
+  if (rz_cons) {
+    auto &ms = pmy_mesh->mesh_size;
+    for (int m=0; m<new_nmb; ++m) {
+      LogicalLocation &ll = new_lloc_eachmb[m+ngids_];
+      std::int32_t nmbx1 = pmy_mesh->nmb_rootx1 << (ll.level - pmy_mesh->root_level);
+      new_x1.h_view(2*m) = (ll.lx1==0) ? ms.x1min
+                                       : LeftEdgeX(ll.lx1, nmbx1, ms.x1min, ms.x1max);
+      new_x1.h_view(2*m+1) = (ll.lx1==(nmbx1-1)) ? ms.x1max
+                             : LeftEdgeX(ll.lx1+1, nmbx1, ms.x1min, ms.x1max);
+    }
+    new_x1.template modify<HostMemSpace>();
+    new_x1.template sync<DevExeSpace>();
+  }
+  auto &is = indcs.is;
   // Outer loop over (# of MeshBlocks sent)*(# of variables)
   int nmv = new_nmb*nvar;
   Kokkos::TeamPolicy<> policy(DevExeSpace(), nmv, Kokkos::AUTO);
@@ -1086,6 +1111,19 @@ void MeshRefinement::RefineCC(DualArray1D<int> &n2o, DvceArray5D<Real> &a,
         // call inlined prolongation operator for CC variables
         if (!is_z4c) {
           ProlongCC(m,v,k,j,i,fk,fj,fi,multi_d,three_d,ca,a);
+          if (rz_cons) {
+            Real x1mn = new_x1.d_view(2*m), x1mx = new_x1.d_view(2*m+1);
+            Real rm   = LeftEdgeX(fi  -is, nx1, x1mn, x1mx);
+            Real rmid = LeftEdgeX(fi+1-is, nx1, x1mn, x1mx);
+            Real rp   = LeftEdgeX(fi+2-is, nx1, x1mn, x1mx);
+            Real win = (rmid*rmid - rm*rm)/(rp*rp - rm*rm);   // V_in/(V_in+V_out)
+            for (int kk=fk; kk<=fk+1; ++kk) {
+              Real mean = 0.5*(a(m,v,kk,fj,fi) + a(m,v,kk,fj,fi+1));
+              Real d1   = 0.5*(a(m,v,kk,fj,fi+1) - a(m,v,kk,fj,fi));
+              a(m,v,kk,fj,fi  ) = mean - 2.0*d1*(1.0 - win);
+              a(m,v,kk,fj,fi+1) = mean + 2.0*d1*win;
+            }
+          }
         } else {
           switch (indcs.ng) {
             case 2: HighOrderProlongCC<2>(m,v,k,j,i,fk,fj,fi,nx1,nx2,nx3,
@@ -1148,18 +1186,6 @@ void MeshRefinement::RefineFC(DualArray1D<int> &n2o, DvceFaceFld4D<Real> &b,
     }
   });
 
-  // Prolongate x3f
-  par_for("RefineFC3",DevExeSpace(), 0,(new_nmb-1), cks,cke+1, cjs,cje, cis,cie,
-  KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
-    if (refine_flag_.d_view(n2o.d_view(m+ngids_)) > 0) {
-      // fine indices refer to target array
-      int fi = (i - cis)*2 + is;                   // fine i
-      int fj = (multi_d)? ((j - cjs)*2 + js) : j;  // fine j
-      int fk = (three_d)? ((k - cks)*2 + ks) : k;  // fine k
-      ProlongFCSharedX3Face(m,k,j,i,fk,fj,fi,multi_d,cb.x3f,b.x3f);
-    }
-  });
-
   // Second prolongate face-centered fields at internal faces of fine cells using
   // divergence-preserving operator of Toth & Roe (2002).  In cylindrical geometry the
   // construction is carried out on the magnetic fluxes (Balsara JCP 174, 614 (2001); see
@@ -1185,11 +1211,45 @@ void MeshRefinement::RefineFC(DualArray1D<int> &n2o, DvceFaceFld4D<Real> &b,
       new_size.h_view(m).x1max = x1mx;
       new_size.h_view(m).dx1 = (x1mx - x1mn)/static_cast<Real>(nx1);
       new_size.h_view(m).dx2 = (x2mx - x2mn)/static_cast<Real>(indcs.nx2);
+      if (pmy_mesh->rz_d) {
+        // (r,z) mode (ADR-0016): the internal-face kernel also needs the fine dz
+        std::int32_t nmbx3 = pmy_mesh->nmb_rootx3 << (ll.level - pmy_mesh->root_level);
+        Real x3mn = (ll.lx3==0) ? ms.x3min : LeftEdgeX(ll.lx3, nmbx3, ms.x3min, ms.x3max);
+        Real x3mx = (ll.lx3==(nmbx3-1)) ? ms.x3max
+                                        : LeftEdgeX(ll.lx3+1, nmbx3, ms.x3min, ms.x3max);
+        new_size.h_view(m).dx3 = (x3mx - x3mn)/static_cast<Real>(indcs.nx3);
+      }
     }
     new_size.template modify<HostMemSpace>();
     new_size.template sync<DevExeSpace>();
   }
+  const bool rz_d = pmy_mesh->rz_d;
 
+  // Prolongate x3f.  In the (r,z) mode the two fine x3-faces under a coarse face are
+  // annuli of different area, so use the flux-conservative operator (ADR-0016, #247).
+  par_for("RefineFC3",DevExeSpace(), 0,(new_nmb-1), cks,cke+1, cjs,cje, cis,cie,
+  KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+    if (refine_flag_.d_view(n2o.d_view(m+ngids_)) > 0) {
+      // fine indices refer to target array
+      int fi = (i - cis)*2 + is;                   // fine i
+      int fj = (multi_d)? ((j - cjs)*2 + js) : j;  // fine j
+      int fk = (three_d)? ((k - cks)*2 + ks) : k;  // fine k
+      if (rz_d) {
+        Real x1mn = new_size.d_view(m).x1min;
+        Real x1mx = new_size.d_view(m).x1max;
+        Real rm   = LeftEdgeX(fi  -is, nx1, x1mn, x1mx);
+        Real rmid = LeftEdgeX(fi+1-is, nx1, x1mn, x1mx);
+        Real rp   = LeftEdgeX(fi+2-is, nx1, x1mn, x1mx);
+        Real ain  = 0.5*(rmid*rmid - rm*rm);
+        Real aout = 0.5*(rp*rp - rmid*rmid);
+        ProlongFCSharedX3FaceRZ(m,k,j,i,fk,fj,fi,ain/(ain + aout),cb.x3f,b.x3f);
+      } else {
+        ProlongFCSharedX3Face(m,k,j,i,fk,fj,fi,multi_d,cb.x3f,b.x3f);
+      }
+    }
+  });
+
+  // Then prolongate the internal faces (the new_size geometry above is shared).
   bool &one_d = pmy_mesh->one_d;
   par_for("RefineFC-int",DevExeSpace(), 0,(new_nmb-1), cks,cke, cjs,cje, cis,cie,
   KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
@@ -1217,6 +1277,15 @@ void MeshRefinement::RefineFC(DualArray1D<int> &n2o, DvceFaceFld4D<Real> &b,
       } else if (csys == CoordSystem::cartesian) {
         // in multi-D call inlined prolongation operator for FC fields at internal faces
         ProlongFCInternal(m,fk,fj,fi,three_d,b);
+      } else if (rz_d) {
+        // 2D axisymmetric (r,z): flux-form Balsara prolongation in the (x1,x3) plane
+        // (ADR-0016, issue #247).  x2 is not refined: fj = js is the single phi cell.
+        Real x1mn = new_size.d_view(m).x1min;
+        Real x1mx = new_size.d_view(m).x1max;
+        Real rm   = LeftEdgeX(fi  -is, nx1, x1mn, x1mx);
+        Real rmid = LeftEdgeX(fi+1-is, nx1, x1mn, x1mx);
+        Real rp   = LeftEdgeX(fi+2-is, nx1, x1mn, x1mx);
+        ProlongFCInternalRZ(m,fk,fj,fi,b, rm, rmid, rp, new_size.d_view(m).dx3);
       } else {
         // 2D cylindrical (r,phi): pass fine-block radial geometry to the flux-form
         // Balsara prolongation (3D cylindrical SMR/AMR is gated off in Coordinates ctor).
@@ -1260,6 +1329,28 @@ void MeshRefinement::RestrictCC(DvceArray5D<Real> &u, DvceArray5D<Real> &cu,
     KOKKOS_LAMBDA(const int m, const int n, const int i) {
       int finei = 2*i - cis;  // correct when cis=is
       cu(m,n,cks,cjs,i) = 0.5*(u(m,n,cks,cjs,finei) + u(m,n,cks,cjs,finei+1));
+    });
+  // restrict in the 2D axisymmetric (r,z) plane (ADR-0016): volume-weighted average of
+  // the 2x2 fine cells, V = 1/2(rp^2 - rm^2)*dphi*dz (the dphi*dz factor cancels), so a
+  // conserved density keeps its total.  Only the (r,z) mode takes this branch.
+  } else if (pmy_mesh->rz_d) {
+    auto &mbsize = pmy_mesh->pmb_pack->pmb->mb_size;
+    auto &is = indcs.is;
+    // the evolved arrays may be allocated beyond the live MeshBlocks (AMR headroom); the
+    // r-weights need mb_size, which covers only the live ones
+    int nmb_live = std::min(nmb, static_cast<int>(mbsize.d_view.extent(0)));
+    par_for("restrictCC-RZ",DevExeSpace(), 0,nmb_live-1, 0,nvar-1, cks,cke, cis,cie,
+    KOKKOS_LAMBDA(const int m, const int n, const int k, const int i) {
+      int finei = 2*i - cis;  // correct when cis=is
+      int finek = 2*k - cks;  // correct when cks=ks
+      Real x1mn = mbsize.d_view(m).x1min, x1mx = mbsize.d_view(m).x1max;
+      Real rm   = LeftEdgeX(finei  -is, nx1, x1mn, x1mx);
+      Real rmid = LeftEdgeX(finei+1-is, nx1, x1mn, x1mx);
+      Real rp   = LeftEdgeX(finei+2-is, nx1, x1mn, x1mx);
+      Real v0 = 0.5*(rmid*rmid - rm*rm), v1 = 0.5*(rp*rp - rmid*rmid);
+      cu(m,n,k,cjs,i) = (v0*(u(m,n,finek,cjs,finei  ) + u(m,n,finek+1,cjs,finei  ))
+                       + v1*(u(m,n,finek,cjs,finei+1) + u(m,n,finek+1,cjs,finei+1)))
+                       /(2.0*(v0 + v1));
     });
   // restrict in 2D
   } else if (pmy_mesh->two_d) {
@@ -1331,6 +1422,48 @@ void MeshRefinement::RestrictFC(DvceFaceFld4D<Real> &b, DvceFaceFld4D<Real> &cb)
       Real b3coarse = 0.5*(b.x3f(m,cks,cjs,finei) + b.x3f(m,cks,cjs,finei+1));
       cb.x3f(m,cks  ,cjs,i) = b3coarse;
       cb.x3f(m,cks+1,cjs,i) = b3coarse;
+    });
+
+  // restrict in the 2D axisymmetric (r,z) plane (ADR-0016, #247): coarse face field =
+  // fine magnetic flux summed over the coarse face / coarse face area.  B_r (x1-face,
+  // area r*dphi*dz) and B_phi (x2-face, area dr*dz) tile the coarse face with equal-area
+  // fine faces (plain averages); B_z (x3-face, annulus 1/2(rp^2-rm^2)*dphi) is
+  // r-weighted.
+  // B_phi is stored on both x2-faces (j=cjs, cjs+1) of the single phi cell, kept equal.
+  } else if (pmy_mesh->rz_d) {
+    auto &mbsize = pmy_mesh->pmb_pack->pmb->mb_size;
+    auto &is = pmy_mesh->mb_indcs.is;
+    auto &nx1 = pmy_mesh->mb_indcs.nx1;
+    // the evolved arrays may be allocated beyond the live MeshBlocks (AMR headroom); the
+    // r-weights need mb_size, which covers only the live ones
+    int nmb_live = std::min(nmb, static_cast<int>(mbsize.d_view.extent(0)));
+    par_for("restrictFC-RZ",DevExeSpace(), 0,nmb_live-1, cks,cke, cis,cie,
+    KOKKOS_LAMBDA(const int m, const int k, const int i) {
+      int finei = 2*i - cis;  // correct when cis=is
+      int finek = 2*k - cks;  // correct when cks=ks
+      // restrict B1
+      cb.x1f(m,k,cjs,i) = 0.5*(b.x1f(m,finek,cjs,finei) + b.x1f(m,finek+1,cjs,finei));
+      if (i==cie) {
+        cb.x1f(m,k,cjs,i+1) =
+          0.5*(b.x1f(m,finek,cjs,finei+2) + b.x1f(m,finek+1,cjs,finei+2));
+      }
+      // restrict B2
+      Real b2coarse = 0.25*(b.x2f(m,finek  ,cjs,finei) + b.x2f(m,finek  ,cjs,finei+1)
+                          + b.x2f(m,finek+1,cjs,finei) + b.x2f(m,finek+1,cjs,finei+1));
+      cb.x2f(m,k,cjs  ,i) = b2coarse;
+      cb.x2f(m,k,cjs+1,i) = b2coarse;
+      // restrict B3 (area-weighted)
+      Real x1mn = mbsize.d_view(m).x1min, x1mx = mbsize.d_view(m).x1max;
+      Real rm   = LeftEdgeX(finei  -is, nx1, x1mn, x1mx);
+      Real rmid = LeftEdgeX(finei+1-is, nx1, x1mn, x1mx);
+      Real rp   = LeftEdgeX(finei+2-is, nx1, x1mn, x1mx);
+      Real a0 = 0.5*(rmid*rmid - rm*rm), a1 = 0.5*(rp*rp - rmid*rmid);
+      cb.x3f(m,k,cjs,i) = (a0*b.x3f(m,finek,cjs,finei) + a1*b.x3f(m,finek,cjs,finei+1))
+                          /(a0 + a1);
+      if (k==cke) {
+        cb.x3f(m,k+1,cjs,i) = (a0*b.x3f(m,finek+2,cjs,finei)
+                             + a1*b.x3f(m,finek+2,cjs,finei+1))/(a0 + a1);
+      }
     });
 
   // restrict in 2D

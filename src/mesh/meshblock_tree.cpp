@@ -20,6 +20,7 @@
 Mesh* MeshBlockTree::pmesh_;
 MeshBlockTree* MeshBlockTree::proot_;
 int MeshBlockTree::nleaf_;
+int MeshBlockTree::nchild_;
 
 //----------------------------------------------------------------------------------------
 //! \fn MeshBlockTree::MeshBlockTree()
@@ -67,6 +68,12 @@ void MeshBlockTree::CreateRootGrid() {
     if (pmesh_->one_d)   nleaf_ = 2;
     if (pmesh_->two_d)   nleaf_ = 4;
     if (pmesh_->three_d) nleaf_ = 8;
+    // number of children of a refined node.  Equal to nleaf_ except in the 2D (r,z) mode
+    // (ADR-0016), where the leaf array keeps the 3D layout n = i + 2j + 4k (so GetLeaf
+    // and every n = mx + (my<<1) + (mz<<2) index are unchanged) but only the j=0
+    // children of the inactive x2 direction exist (n = 0,1,4,5); the j=1 slots stay
+    // nullptr.
+    nchild_ = (pmesh_->rz_d) ? 4 : nleaf_;
   }
   // do not create any nodes beyond the logical level of root grid (which corresponds to
   // logical level = 0 only in the case of a grid containing a single MeshBlock)
@@ -157,6 +164,7 @@ void MeshBlockTree::Refine(int &nnew) {
 
   for (int n=0; n<nleaf_; n++) {
     int i = n&1, j = (n>>1)&1, k = (n>>2)&1;
+    if (j == 1 && !(pmesh_->multi_d)) continue;  // (r,z) mode: x2 is never refined
     pleaf_[n] = new MeshBlockTree(this, i, j, k);
   }
 
@@ -245,7 +253,7 @@ void MeshBlockTree::Refine(int &nnew) {
   // this block is not a leaf anymore
   gid_ = -1;
 
-  nnew += nleaf_-1;
+  nnew += nchild_-1;
   return;
 }
 
@@ -301,7 +309,7 @@ void MeshBlockTree::Derefine(int &ndel) {
   }
   delete [] pleaf_;
   pleaf_ = nullptr;
-  ndel+=nleaf_-1;
+  ndel+=nchild_-1;
   return;
 }
 

@@ -52,8 +52,10 @@ void ProlongCC(const int m, const int v, const int k, const int j, const int i,
   if (three_d) {
     a(m,v,fk+1,fj  ,fi  ) = ca(m,v,k,j,i) - dvar1 - dvar2 + dvar3;
     a(m,v,fk+1,fj  ,fi+1) = ca(m,v,k,j,i) + dvar1 - dvar2 + dvar3;
-    a(m,v,fk+1,fj+1,fi  ) = ca(m,v,k,j,i) - dvar1 + dvar2 + dvar3;
-    a(m,v,fk+1,fj+1,fi+1) = ca(m,v,k,j,i) + dvar1 + dvar2 + dvar3;
+    if (multi_d) {  // x2 inactive in the 2D (r,z) mode (ADR-0016)
+      a(m,v,fk+1,fj+1,fi  ) = ca(m,v,k,j,i) - dvar1 + dvar2 + dvar3;
+      a(m,v,fk+1,fj+1,fi+1) = ca(m,v,k,j,i) + dvar1 + dvar2 + dvar3;
+    }
   }
   return;
 }
@@ -89,7 +91,9 @@ void ProlongFCSharedX1Face(const int m, const int k, const int j, const int i,
   }
   if (three_d) {
     bx1f(m,fk+1,fj  ,fi) = cbx1f(m,k,j,i) - dvar2 + dvar3;
-    bx1f(m,fk+1,fj+1,fi) = cbx1f(m,k,j,i) + dvar2 + dvar3;
+    if (multi_d) {  // x2 inactive in the 2D (r,z) mode (ADR-0016)
+      bx1f(m,fk+1,fj+1,fi) = cbx1f(m,k,j,i) + dvar2 + dvar3;
+    }
   }
   return;
 }
@@ -153,6 +157,85 @@ void ProlongFCSharedX3Face(const int m, const int k, const int j, const int i,
     bx3f(m,fk,fj+1,fi  ) = cbx3f(m,k,j,i) - dvar1 + dvar2;
     bx3f(m,fk,fj+1,fi+1) = cbx3f(m,k,j,i) + dvar1 + dvar2;
   }
+  return;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn ProlongFCSharedX3FaceRZ()
+//! \brief 2D axisymmetric (r,z) (ADR-0016, issue #247) prolongation of b.x3f = B_z on
+//! shared X3-faces between fine and coarse cells, conservative in the magnetic FLUX.
+//!
+//! An x3-face of the (r,z) mesh is an annulus of area A = r_c*dr*dphi (r_c = cell-center
+//! radius), so the two fine faces that tile a coarse face have DIFFERENT areas
+//! A_in < A_out.
+//! The Cartesian linear interpolation b_c -/+ d is then not flux-conservative
+//! (A_in*b_in + A_out*b_out = A_c*b_c + d*(A_out - A_in)), which would leave a div(B)
+//! residual in the fine cells.  Using the area fractions w_in = A_in/A_c,
+//! w_out = A_out/A_c (w_in + w_out = 1) the fine fields b_in = b_c - 2*d*w_out,
+//! b_out = b_c + 2*d*w_in carry
+//! exactly the coarse flux for any slope d, keep a uniform field uniform, and reduce to
+//! b_c -/+ d when w_in = w_out = 1/2.  The x1-slope d is the same min-mod slope as the
+//! Cartesian operator.  win = A_in/(A_in + A_out) with A = 1/2(r_out^2 - r_in^2) the
+//! annulus areas of the two fine faces (Face3Area per unit dphi).
+
+KOKKOS_INLINE_FUNCTION
+void ProlongFCSharedX3FaceRZ(const int m, const int k, const int j, const int i,
+                   const int fk, const int fj, const int fi, const Real win,
+                   const DvceArray4D<Real> &cbx3f, const DvceArray4D<Real> &bx3f) {
+  Real dl = cbx3f(m,k,j,i  ) - cbx3f(m,k,j,i-1);
+  Real dr = cbx3f(m,k,j,i+1) - cbx3f(m,k,j,i  );
+  Real dvar1 = 0.125*(SIGN(dl) + SIGN(dr))*fmin(fabs(dl), fabs(dr));
+  Real wout = 1.0 - win;
+  bx3f(m,fk,fj,fi  ) = cbx3f(m,k,j,i) - 2.0*dvar1*wout;
+  bx3f(m,fk,fj,fi+1) = cbx3f(m,k,j,i) + 2.0*dvar1*win;
+  return;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn ProlongFCInternalRZ()
+//! \brief 2D axisymmetric (r,z) (ADR-0016, issue #247) divergence-preserving prolongation
+//! of the face fields on the internal faces of the 2x2 fine cells of one coarse cell.
+//!
+//! The (x1,x3)-plane analog of the #38 (r,phi) Balsara branch of ProlongFCInternal: the
+//! Toth & Roe (JCP 180, 736 (2002)) construction is carried out on the magnetic FLUXES
+//!   Phi1 = r*dz*dphi*B_r   (x1-face at radius r),
+//!   Phi3 = rc*dr*dphi*B_z  (x3-face of the fine column with cell-center radius rc),
+//! where it is metric-agnostic (Balsara, JCP 174, 614 (2001)):
+//!   Phi1(mid,b) = (Phi1(in,b) + Phi1(out,b))/2 + (dPhi3(col 1) - dPhi3(col 0))/4
+//!   Phi3(a,mid) = (Phi3(a,bot) + Phi3(a,top))/2
+//!               + (Phi1(in,0) - Phi1(out,0) - Phi1(in,1) + Phi1(out,1))/4
+//! with dPhi3(col a) = Phi3(a,top) - Phi3(a,bot).  Summing the fluxes of each fine cell
+//! gives 1/4 of the coarse-cell flux sum, so a div-free coarse cell yields 4 div-free
+//! fine cells to round-off under the cylindrical FV div(B).  dphi cancels; dividing by
+//! the face areas recovers the fields.  rm/rmid/rp are the inner/internal/outer fine
+//! x1-face radii and dx3f = dz the fine cell width; the annulus area
+//! 1/2(r_out^2 - r_in^2) equals rc*dr.  B_phi has no internal face in this mode (x2 is
+//! not refined).  In the Cartesian limit (all radii equal, areas r*dr) it is the
+//! Cartesian 2D formula with aspect dr/dz.
+
+KOKKOS_INLINE_FUNCTION
+void ProlongFCInternalRZ(const int m, const int fk, const int fj, const int fi,
+                         const DvceFaceFld4D<Real> &b, const Real rm, const Real rmid,
+                         const Real rp, const Real dx3f) {
+  // x3-face (annulus) areas of the inner/outer fine columns, per unit dphi, written
+  // exactly as Face3Area so the fine cells are div-free under the FV div(B) operator
+  Real a30 = 0.5*(rmid*rmid - rm*rm);
+  Real a31 = 0.5*(rp*rp - rmid*rmid);
+  // known fluxes (common factor dphi dropped): Phi1 = r*dz*B_r, Phi3 = a3*B_z
+  Real f1i0 = rm*dx3f*b.x1f(m,fk  ,fj,fi  );   // inner x1-face, lower z row
+  Real f1o0 = rp*dx3f*b.x1f(m,fk  ,fj,fi+2);   // outer x1-face, lower z row
+  Real f1i1 = rm*dx3f*b.x1f(m,fk+1,fj,fi  );   // inner x1-face, upper z row
+  Real f1o1 = rp*dx3f*b.x1f(m,fk+1,fj,fi+2);   // outer x1-face, upper z row
+  Real f3b0 = a30*b.x3f(m,fk  ,fj,fi  );       // bottom x3-face, inner column
+  Real f3t0 = a30*b.x3f(m,fk+2,fj,fi  );       // top x3-face, inner column
+  Real f3b1 = a31*b.x3f(m,fk  ,fj,fi+1);       // bottom x3-face, outer column
+  Real f3t1 = a31*b.x3f(m,fk+2,fj,fi+1);       // top x3-face, outer column
+  Real t1 = 0.25*((f3t1 - f3b1) - (f3t0 - f3b0));
+  Real t3 = 0.25*(f1i0 - f1o0 - f1i1 + f1o1);
+  b.x1f(m,fk  ,fj,fi+1) = (0.5*(f1i0 + f1o0) + t1)/(rmid*dx3f);
+  b.x1f(m,fk+1,fj,fi+1) = (0.5*(f1i1 + f1o1) + t1)/(rmid*dx3f);
+  b.x3f(m,fk+1,fj,fi  ) = (0.5*(f3b0 + f3t0) + t3)/a30;
+  b.x3f(m,fk+1,fj,fi+1) = (0.5*(f3b1 + f3t1) + t3)/a31;
   return;
 }
 

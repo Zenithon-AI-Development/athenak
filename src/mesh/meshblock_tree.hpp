@@ -58,7 +58,8 @@ class MeshBlockTree {
 
   static Mesh *pmesh_;           // pointer to Mesh containing Tree
   static MeshBlockTree *proot_;  // pointer to leaf at root level
-  static int nleaf_;             // number of leafs (2/4/8 for 1D/2D/3D)
+  static int nleaf_;    // size of the leaf array (2/4/8 in 1D/2D/3D, 8 in (r,z))
+  static int nchild_;   // number of children of a refined node (4 in (r,z))
 };
 
 #endif // MESH_MESHBLOCK_TREE_HPP_
