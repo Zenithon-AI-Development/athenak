@@ -35,3 +35,16 @@ def test_run():
         args=[f"mhd/eos_table={table}"],
     )
     assert passed, "resb_eta_local_test reported a failing check (nonzero exit)"
+
+
+def test_run_alpha0_z():
+    """#277: same test with si_calib_alpha0_z=true; resb_eta_alpha0_z must follow it."""
+    table = os.path.join(
+        testutils._repo_root(), "inputs", "ionmix", "al-imx-004.cn4"
+    )
+    passed = testutils.run_unit_test(
+        "resb_eta_local_test",
+        args=[f"mhd/eos_table={table}", "mhd/si_calib_alpha0_z=true",
+              "problem/expect_alpha0_z=true"],
+    )
+    assert passed, "resb_eta_local_test (alpha0_z) reported a failing check"

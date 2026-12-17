@@ -57,10 +57,14 @@ gamma            = 1.6666666666666667            # ideal-gamma wave-speed bookke
 nscalars         = 1                             # passive scalar 0 carries e_ele
 si_calib_zbar    = 6.65                          # B1 deck reference Z (battery B)
 si_calib_lnlam   = 5.0                           # B1 deck reference lnLambda (battery B)
+si_calib_alpha0_z = false                       # #277: the wrapper's 2nd run sets true
 resb_operator_split = true                       # build the resb operator (eta_resb)
 resb_eta         = 1.0                           # constant (replaced by the local refresh)
 resb_eta_local   = true                          # #207: per-cell eta(rho,Te)
 resb_eta_zbar_min = 3.0                          # Al valence: floor on the cold table Zbar
+
+<problem>
+expect_alpha0_z = false   # #277: the wrapper's second run sets si_calib_alpha0_z=true
 
 <units>
 length_cgs   = 0.1      # B1 deck units: 1 code length = 1 mm
