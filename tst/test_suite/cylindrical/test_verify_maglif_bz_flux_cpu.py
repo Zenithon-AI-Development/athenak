@@ -180,6 +180,96 @@ def test_bz0_flux_compression_and_br():
     )
 
 
+def _profile_br_mass(d):
+    """#286 mass coordinate from an output profile: R where the enclosed mass equals the
+    fuel mass (rho, B_z uniform in r^2 inside the crossing cell), flux int_0^R B_z dA."""
+    rf = np.asarray(d["x1f"], dtype=float)
+    da = np.pi * (rf[1:] ** 2 - rf[:-1] ** 2)
+    rho = np.asarray(d["dens"], dtype=float)[0, 0]
+    f = np.clip(np.asarray(d["s_00"], dtype=float)[0, 0], 0.0, None)
+    bz = np.asarray(d["bcc3"], dtype=float)[0, 0]
+    m = rho * da
+    mf = np.sum(f * m)
+    cum = np.concatenate(([0.0], np.cumsum(m)))
+    i = int(np.searchsorted(cum, mf) - 1)          # cell where the enclosed mass hits mf
+    theta = (mf - cum[i]) / m[i]
+    r2 = rf[i] ** 2 + theta * (rf[i + 1] ** 2 - rf[i] ** 2)
+    flux = np.sum(bz[:i] * da[:i]) + theta * bz[i] * da[i]
+    radius = np.sqrt(r2)
+    return radius, flux / (np.pi * radius)
+
+
+def _flux_error_mass(hst):
+    br_r = hst["BR_m"] * hst["R_fuel_m"]
+    return np.abs(br_r / br_r[0] - 1.0)
+
+
+def test_br_mass_coordinate():
+    """#286: mass-coordinate R_fuel_m/BR_m: exact at t=0, == profile, conserves flux."""
+    hst, snaps = _run("maglif_bz_mass", ["problem/br_mass=true"])
+    assert "BR_m" in hst and "R_fuel_m" in hst, "problem/br_mass columns missing"
+    bz0 = BZ_TESLA * _tesla_to_code()
+
+    # (1) sharp initial fuel: the enclosed-mass radius is the fuel face radius, so it
+    # equals the tracer R_fuel(0) and BR_m(0) = B_z0 R_0
+    assert abs(hst["R_fuel_m"][0] / hst["R_fuel"][0] - 1.0) < 1e-12
+    assert abs(hst["BR_m"][0] / (bz0 * hst["R_fuel_m"][0]) - 1.0) < 1e-10
+
+    # (2) the history column equals an independent post-processing of the profile
+    th = hst["time"]
+    ncmp = 0
+    for fp in snaps:
+        d = bin_convert.read_binary_as_athdf(fp)
+        t = float(d["Time"])
+        idx = int(np.argmin(np.abs(th - t)))
+        if abs(th[idx] - t) > 1e-6 * max(1.0, t):
+            continue
+        ncmp += 1
+        r_p, br_p = _profile_br_mass(d)
+        assert abs(hst["R_fuel_m"][idx] / r_p - 1.0) < 1e-5, (
+            f"t={t:.3f}: R_fuel_m {hst['R_fuel_m'][idx]:.6e} != profile {r_p:.6e}"
+        )
+        assert abs(hst["BR_m"][idx] / br_p - 1.0) < 1e-5, (
+            f"t={t:.3f}: BR_m {hst['BR_m'][idx]:.6e} != profile {br_p:.6e}"
+        )
+    assert ncmp >= 3, f"only {ncmp} history samples matched a snapshot"
+
+    # (3) in 1-D radial ideal MHD the enclosed mass is a Lagrangian coordinate and B_z/rho
+    # is frozen, so the flux inside the fuel mass is conserved: BR_m R_m = B_z0 R_0^2.
+    # The mass coordinate does not see the tracer's mass-fraction weighting, but the
+    # discrete B_z still diffuses relative to the mass at the contact, so its error is
+    # smaller than the tracer's (measured at t = 0.4: tracer 10.9%, mass 6.2% on 256
+    # zones, 3.8% on 512) and falls with resolution.
+    err_m = _flux_error_mass(hst)
+    err_f = _flux_error(hst)
+    hst_hi, _ = _run("maglif_bz_mass_hi", ["mesh/nx1=512", "meshblock/nx1=256",
+                                           "output1/dt=10.0", "problem/br_mass=true"])
+    err_m_hi = _flux_error_mass(hst_hi)
+    for t_c in (0.4, 0.6):
+        e_m = np.interp(t_c, th, err_m)
+        e_f = np.interp(t_c, th, err_f)
+        e_hi = np.interp(t_c, hst_hi["time"], err_m_hi)
+        print(f"### t={t_c}: flux error tracer {e_f:.4f}, mass 256 {e_m:.4f}, "
+              f"mass 512 {e_hi:.4f}")
+        assert e_m < 0.75 * e_f, f"t={t_c}: mass error {e_m:.4f} vs tracer {e_f:.4f}"
+        assert e_hi < 0.75 * e_m or e_hi < 1e-3, (
+            f"t={t_c}: mass-coordinate flux error does not converge: "
+            f"{e_m:.4f} -> {e_hi:.4f}"
+        )
+
+
+def test_br_mass_needs_br_hist():
+    """#286: problem/br_mass without problem/br_hist, or with a rod target, aborts."""
+    ok = testutils.run_pgen("maglif", INPUT, args=[
+        "job/basename=maglif_bz_mass_bad", "problem/br_mass=true",
+        "problem/br_hist=false", "time/tlim=0.0"])
+    assert not ok, "br_mass without br_hist must abort"
+    ok = testutils.run_pgen("maglif", INPUT, args=[
+        "job/basename=maglif_bz_mass_rod", "problem/br_mass=true",
+        "problem/r_rod=0.01", "time/tlim=0.0"])
+    assert not ok, "br_mass with a rod target must abort"
+
+
 def test_bz0_wedge_divb():
     """3-D (r, phi, z) wedge with B_z on: max|div B| stays at machine precision."""
     hst, _ = _run(
@@ -190,9 +280,14 @@ def test_bz0_wedge_divb():
             "mesh/nx3=16", "mesh/x3min=0.0", "mesh/x3max=0.4", "meshblock/nx3=8",
             "problem/perturbation=single_mode", "problem/pert_amp=0.002",
             "problem/pert_mode=2",
-            "time/tlim=0.3", "output1/dt=10.0",
+            "time/tlim=0.3", "output1/dt=10.0", "problem/br_mass=true",
         ],
     )
+    # #286: on the (r, phi, z) wedge the mass-coordinate radius per column (with the
+    # per-turn and per-column normalisation) matches the tracer radius for the sharp
+    # initial fuel
+    assert abs(hst["R_fuel_m"][0] / hst["R_fuel"][0] - 1.0) < 1e-12
+    assert abs(hst["BR_m"][0] / hst["BR"][0] - 1.0) < 1e-10
     bz0 = BZ_TESLA * _tesla_to_code()
     dr = 1.0 / 48
     scale = bz0 / dr

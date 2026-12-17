@@ -85,6 +85,7 @@ p0               = 1.0e11       # [dyn/cm^2] (0.1 Mbar)
 bz0_tesla        = 35.0         # axial premagnetization [T] (= 0.0987 code)
 fuel_scalar      = 0            # passive scalar 0 tags the fuel
 br_hist          = true         # append R_fuel, BR history columns
+br_mass          = false        # #286 legs: also R_fuel_m, BR_m (mass coordinate)
 user_hist        = true
 perturbation     = none         # (the 3-D wedge leg overrides: single_mode)
 pert_amp         = 0.0          # [cm] seeded interface amplitude (wedge leg only)

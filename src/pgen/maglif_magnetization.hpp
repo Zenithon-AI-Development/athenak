@@ -156,6 +156,125 @@ inline FuelMagnetization ComputeFuelMagnetization(Mesh *pm, int fuel_scalar) {
   return fm;
 }
 
+//----------------------------------------------------------------------------------------
+//! \fn ComputeFuelMagnetizationMass
+//! \brief #286: the MASS-COORDINATE fuel radius and flux.  Per axial column (one global
+//!  z index, summed over phi), the fuel mass is M_f = int s dV (s = f rho, the conserved
+//!  tracer); the fuel radius R is where the ENCLOSED total mass int_0^R rho dV equals
+//!  M_f, and the flux is Phi = int_0^R B_z dA.  Inside the cell where the enclosed mass
+//!  crosses M_f, rho and B_z are taken uniform in the r^2 (area) measure: with
+//!  theta = (M_f - M_enclosed below the cell)/M_cell, R^2 = r_-^2 + theta (r_+^2 - r_-^2)
+//!  and the cell adds theta times its flux.  The column areas pi R^2 and fluxes Phi are
+//!  normalised per full turn and averaged over the columns (the axial MEANS, as in the
+//!  tracer definition), then R = sqrt(<A>/pi) and BR = <Phi>/(pi R).
+//!
+//!  For a sharp contact (f = 1 inside, 0 outside) this equals the tracer definition
+//!  (Eq. 17).  It uses the tracer only through its column total M_f, so the tracer's
+//!  mass-fraction weighting across a smeared contact does not enter; B_z still diffuses
+//!  numerically relative to the mass at the contact, so the flux inside R_m is not
+//!  conserved exactly (1-D test: 6% at t = 0.4 on 256 zones against 11% for the tracer,
+//!  both converging).  Only in 1-D is the enclosed mass a Lagrangian coordinate: axial
+//!  flow, end loss or RT change M_f per column.  It assumes the fuel is the innermost
+//!  material of each column (MagLIF: fuel on the axis; a rod target is refused by the
+//!  caller).  On a mesh that does not start at r = 0, R = sqrt(R_m^2 - r_0^2) is the
+//!  equivalent-area radius (as in the tracer definition), not the shell's outer radius.
+//!  Needs a uniform mesh (no SMR/AMR: the columns are global index ranges); the caller
+//!  checks.  Collective, and O(nx1 nx3) per call on every rank: it allocates, copies to
+//!  the host and MPI_Allreduces the per-column radial profiles (3 nx1 nx3 Reals).
+inline FuelMagnetization ComputeFuelMagnetizationMass(Mesh *pm, int fuel_scalar) {
+  MeshBlockPack *pmbp = pm->pmb_pack;
+  auto &indcs = pm->mb_indcs;
+  const int is = indcs.is, ie = indcs.ie;
+  const int js = indcs.js, je = indcs.je;
+  const int ks = indcs.ks, ke = indcs.ke;
+  const int nx1 = indcs.nx1;
+  const int nmb = pmbp->nmb_thispack;
+  auto &size = pmbp->pmb->mb_size;
+  auto u0 = pmbp->pmhd->u0;
+  auto b0 = pmbp->pmhd->b0;
+  auto csys = pmbp->pcoord->coord_system;
+  const int nf = pmbp->pmhd->nmhd + fuel_scalar;
+  const int nr = pm->mesh_indcs.nx1;            // global radial cells
+  const int nz = pm->mesh_indcs.nx3;            // global axial cells (1 when 1-D/r-phi)
+  const Real r0 = pm->mesh_size.x1min, z0 = pm->mesh_size.x3min;
+  const Real dr = pm->mesh_size.dx1, dz = pm->mesh_size.dx3;
+
+  // per-column radial profiles: [0] total mass, [1] fuel mass, [2] B_z dV (all over phi)
+  DvceArray1D<Real> prof("maglif_br_mass_prof", 3*nr*nz);
+  const int ni   = (ie - is + 1);
+  const int nji  = (je - js + 1)*ni;
+  const int nkji = (ke - ks + 1)*nji;
+  Kokkos::parallel_for("maglif_fuel_br_mass",
+  Kokkos::RangePolicy<>(DevExeSpace(), 0, nmb*nkji),
+  KOKKOS_LAMBDA(const int idx) {
+    int m = idx/nkji;
+    int kji = idx - m*nkji;
+    int k = kji/nji;
+    int ji = kji - k*nji;
+    int j = ji/ni;
+    int i = (ji - j*ni) + is;
+    j += js;
+    k += ks;
+    Real x1min = size.d_view(m).x1min;
+    Real x1max = size.d_view(m).x1max;
+    Real rm = LeftEdgeX(i  -is, nx1, x1min, x1max);
+    Real rp = LeftEdgeX(i+1-is, nx1, x1min, x1max);
+    Real vol = CellVolume(csys, size.d_view(m).dx1, size.d_view(m).dx2,
+                          size.d_view(m).dx3, rm, rp);
+    int ig = static_cast<int>(Kokkos::round((x1min - r0)/dr)) + (i - is);
+    int kg = (nz > 1) ? static_cast<int>(Kokkos::round((size.d_view(m).x3min - z0)/dz))
+                        + (k - ks) : 0;
+    Real dn = u0(m,IDN,k,j,i);
+    Real sf = fmax(u0(m,nf,k,j,i), 0.0);
+    Real bz = 0.5*(b0.x3f(m,k,j,i) + b0.x3f(m,k+1,j,i));
+    int c = 3*(kg*nr + ig);
+    Kokkos::atomic_add(&prof(c + 0), dn*vol);
+    Kokkos::atomic_add(&prof(c + 1), sf*vol);
+    Kokkos::atomic_add(&prof(c + 2), bz*vol);
+  });
+  auto h = Kokkos::create_mirror_view_and_copy(HostMemSpace(), prof);
+#if MPI_PARALLEL_ENABLED
+  MPI_Allreduce(MPI_IN_PLACE, h.data(), 3*nr*nz, MPI_ATHENA_REAL, MPI_SUM,
+                MPI_COMM_WORLD);
+#endif
+
+  // one full turn per unit axial length: the profiles cover dphi and one cell length dz
+  const Real dphi = pm->mesh_size.x2max - pm->mesh_size.x2min;
+  const Real lzc  = (nz > 1) ? dz : (pm->mesh_size.x3max - pm->mesh_size.x3min);
+  const Real norm = (dphi > 0.0 && lzc > 0.0) ? (2.0*M_PI/dphi)/lzc : 0.0;
+  Real a_sum = 0.0, phi_sum = 0.0;
+  for (int kg = 0; kg < nz; ++kg) {
+    Real mf = 0.0;
+    for (int ig = 0; ig < nr; ++ig) { mf += h(3*(kg*nr + ig) + 1); }
+    Real menc = 0.0, flux = 0.0;
+    Real rfuel2 = r0*r0;
+    if (mf > 0.0) {
+      rfuel2 = SQR(r0 + nr*dr);    // all the column's mass is fuel (or round-off)
+      for (int ig = 0; ig < nr; ++ig) {
+        Real mc = h(3*(kg*nr + ig) + 0);
+        Real fc = h(3*(kg*nr + ig) + 2);
+        if (menc + mc >= mf && mc > 0.0) {
+          Real theta = fmin(fmax((mf - menc)/mc, 0.0), 1.0);
+          Real rm = r0 + ig*dr, rp = r0 + (ig + 1)*dr;
+          rfuel2 = rm*rm + theta*(rp*rp - rm*rm);
+          flux += theta*fc;
+          break;
+        }
+        menc += mc;
+        flux += fc;
+      }
+    }
+    a_sum   += M_PI*(rfuel2 - r0*r0);
+    phi_sum += flux*norm;
+  }
+  FuelMagnetization fm;
+  fm.area   = a_sum/static_cast<Real>(nz);
+  fm.flux   = phi_sum/static_cast<Real>(nz);
+  fm.radius = std::sqrt(fmax(fm.area, 0.0)/M_PI);
+  fm.br     = (fm.radius > 0.0) ? fm.flux/(M_PI*fm.radius) : 0.0;
+  return fm;
+}
+
 }  // namespace maglif_mag
 
 #endif  // PGEN_MAGLIF_MAGNETIZATION_HPP_

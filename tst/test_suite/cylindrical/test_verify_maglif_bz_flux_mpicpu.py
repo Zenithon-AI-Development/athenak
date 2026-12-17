@@ -7,7 +7,8 @@ result on rank 0 only; history.cpp's cross-rank SUM is then exact.  A rank-local
 evaluation, or the value written on every rank, gives a wrong R_fuel/BR (e.g. x4 on 4
 ranks).  This test runs inputs/maglif_bz_flux.athinput split into 4 radial MeshBlocks on
 4 ranks (the fuel spans two ranks) and checks every history sample against an
-independent post-processing of the snapshot profile, plus BR(0) = B_z0 R_0.
+independent post-processing of the snapshot profile, plus BR(0) = B_z0 R_0.  #286: the
+same for the mass-coordinate columns R_fuel_m, BR_m (problem/br_mass).
 
 Builds the maglif pgen with -D Athena_ENABLE_MPI=ON into tst/build_pgen/maglif_mpi.
 
@@ -20,6 +21,7 @@ import sys
 
 import numpy as np
 import test_suite.testutils as testutils
+from test_suite.cylindrical.test_verify_maglif_bz_flux_cpu import _profile_br_mass
 
 sys.path.insert(0, os.path.join(testutils._repo_root(), "vis", "python"))
 import athena_read  # noqa: E402
@@ -69,6 +71,7 @@ def test_maglif_br_history_mpi():
         ok = testutils.run_command([
             "mpirun", "-np", str(NRANKS), "./athena", "-i", INPUT,
             f"job/basename={BASENAME}", "meshblock/nx1=64", "problem/user_hist=false",
+            "problem/br_mass=true",
         ])
         assert ok, "maglif BR MPI run failed"
 
@@ -96,6 +99,16 @@ def test_maglif_br_history_mpi():
             assert abs(hst["BR"][idx] / br_p - 1.0) < 1e-5, (
                 f"t={t:.3f}: BR {hst['BR'][idx]:.6e} != profile {br_p:.6e} on "
                 f"{NRANKS} ranks"
+            )
+            # #286: the mass-coordinate columns (per-column profiles Allreduced across
+            # the ranks that split the radius) match the same profile post-processing
+            rm_p, brm_p = _profile_br_mass(d)
+            assert abs(hst["R_fuel_m"][idx] / rm_p - 1.0) < 1e-5, (
+                f"t={t:.3f}: R_fuel_m {hst['R_fuel_m'][idx]:.6e} != {rm_p:.6e} "
+                f"on {NRANKS} ranks"
+            )
+            assert abs(hst["BR_m"][idx] / brm_p - 1.0) < 1e-5, (
+                f"t={t:.3f}: BR_m {hst['BR_m'][idx]:.6e} != {brm_p:.6e} on {NRANKS} ranks"
             )
             nchk += 1
         assert nchk >= 5, f"only {nchk} snapshots matched history samples"
