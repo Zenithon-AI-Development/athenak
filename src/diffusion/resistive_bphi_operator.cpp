@@ -23,6 +23,10 @@
 #include "bvals/bvals.hpp"
 #include "diffusion/resistive_bphi_operator.hpp"
 
+#if MPI_PARALLEL_ENABLED
+#include <mpi.h>
+#endif
+
 
 //----------------------------------------------------------------------------------------
 //! \brief ResistiveBphiOperator constructor.
@@ -81,6 +85,13 @@ ResistiveBphiOperator::~ResistiveBphiOperator() {
 
 void ResistiveBphiOperator::OperatorAction(const DvceArray5D<Real> &u_in,
   DvceArray5D<Real> &rhs_out) {
+  // rhs_out is fully overwritten: zero every component first, so any component this
+  // operator does not evolve carries M = 0 and the RKL2 recursion leaves it frozen.
+  Kokkos::deep_copy(rhs_out, 0.0);
+
+  // face fluxes of u_in into bflx_ (incl. the SMR/AMR flux correction)
+  ComputeFluxes(u_in);
+
   auto &indcs = pmy_pack->pmesh->mb_indcs;
   int is = indcs.is, ie = indcs.ie;
   int js = indcs.js, je = indcs.je;
@@ -98,9 +109,65 @@ void ResistiveBphiOperator::OperatorAction(const DvceArray5D<Real> &u_in,
   bool x2on = pmy_pack->pmesh->multi_d;  // x2 active (not in the (r,z) mode)
   bool x3on = pmy_pack->pmesh->three_d;  // x3 active
 
-  // rhs_out is fully overwritten: zero every component first, so any component this
-  // operator does not evolve carries M = 0 and the RKL2 recursion leaves it frozen.
-  Kokkos::deep_copy(rhs_out, 0.0);
+  // dB_phi/dt = -div(F) + the curl-curl -eta B_phi/r^2 term.  The radial divergence is
+  // the conservative (1/r)d_r(r F) form (FluxDivX1 with the face radii rm/rp); the rm=0
+  // axis face carries zero radial flux automatically.  The -eta B_phi/r^2 term (the
+  // genuine cylindrical exception, ADR-0004) is added at the cell centre (r = x1v); it is
+  // absent in flat Cartesian space.
+  par_for("resb_div", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
+  KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+    Real rm = 0.0, rp = 0.0, x1v = 0.0;
+    if (csys != CoordSystem::cartesian) {
+      Real x1min = size.d_view(m).x1min, x1max = size.d_view(m).x1max;
+      rm  = LeftEdgeX(i-is,   nx1, x1min, x1max);
+      rp  = LeftEdgeX(i+1-is, nx1, x1min, x1max);
+      x1v = CellCenterX(i-is,  nx1, x1min, x1max);
+    }
+    // #207 variable-eta mode: the radial face flux is -E_z, and dB_phi/dt = d_r E_z is a
+    // PLAIN difference (no r-weighting, no separate -eta B/r^2 source term).
+    const bool curl = harm && (csys == CoordSystem::cylindrical);
+    Real divf = curl ? (flx1(m,ib,k,j,i+1) - flx1(m,ib,k,j,i))/size.d_view(m).dx1
+                     : FluxDivX1(csys, flx1(m,ib,k,j,i), flx1(m,ib,k,j,i+1),
+                                 size.d_view(m).dx1, rm, rp);
+    if (x2on) {
+      divf += FluxDivX2(csys, flx2(m,ib,k,j,i), flx2(m,ib,k,j+1,i),
+                        size.d_view(m).dx2, x1v);
+    }
+    if (x3on) {
+      divf += FluxDivX3(csys, flx3(m,ib,k,j,i), flx3(m,ib,k+1,j,i),
+                        size.d_view(m).dx3);
+    }
+    Real rhs = -divf;
+    if (csys == CoordSystem::cylindrical && !curl) {
+      rhs -= eta(m,k,j,i)*u_in(m,ib,k,j,i)/(x1v*x1v);   // -eta B_phi/r^2 (curl-curl)
+    }
+    rhs_out(m,ib,k,j,i) = rhs;
+  });
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn void ResistiveBphiOperator::ComputeFluxes()
+//! \brief The resistive face fluxes of u_in (reads its ghost zones) into bflx_, followed
+//! by the SMR/AMR fine->coarse flux correction.  Shared by OperatorAction and OhmicHeat
+//! (#280), so the heat is built from exactly the fluxes that moved the field.
+
+void ResistiveBphiOperator::ComputeFluxes(const DvceArray5D<Real> &u_in) {
+  auto &indcs = pmy_pack->pmesh->mb_indcs;
+  int is = indcs.is, ie = indcs.ie;
+  int js = indcs.js, je = indcs.je;
+  int ks = indcs.ks, ke = indcs.ke;
+  int nmb1 = pmy_pack->nmb_thispack - 1;
+  int nx1 = indcs.nx1;
+  auto size = pmy_pack->pmb->mb_size;
+  auto csys = pmy_pack->pcoord->coord_system;
+  auto eta = eta_;
+  const bool harm = variable_eta_;   // #207: variable-eta (curl-form) mode
+  const int ib = IBPHI;
+  auto &flx1 = bflx_.x1f;
+  auto &flx2 = bflx_.x2f;
+  auto &flx3 = bflx_.x3f;
+  bool x2on = pmy_pack->pmesh->multi_d;  // x2 active (not in the (r,z) mode)
+  bool x3on = pmy_pack->pmesh->three_d;  // x3 active
 
   // x1 resistive flux F1 = -eta dB_phi/dr on the i-face (radial; the (1/r)d_r(r*flux)
   // conservative form is applied by FluxDivX1 in the divergence below).
@@ -165,41 +232,200 @@ void ResistiveBphiOperator::OperatorAction(const DvceArray5D<Real> &u_in,
   // area ratio FluxDivX1 applies below; full curvilinear-face refinement (Balsara
   // prolongation) is ADR-0004's deferred #38.
   if (pbval_flux_ != nullptr) { pbval_flux_->CorrectFlux(bflx_); }
+}
 
-  // dB_phi/dt = -div(F) + the curl-curl -eta B_phi/r^2 term.  The radial divergence is
-  // the conservative (1/r)d_r(r F) form (FluxDivX1 with the face radii rm/rp); the rm=0
-  // axis face carries zero radial flux automatically.  The -eta B_phi/r^2 term (the
-  // genuine cylindrical exception, ADR-0004) is added at the cell centre (r = x1v); it is
-  // absent in flat Cartesian space.
-  par_for("resb_div", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
+//----------------------------------------------------------------------------------------
+//! \fn void ResistiveBphiOperator::OhmicHeat()
+//! \brief Local Ohmic heat of one RKL2 super-step (#280).  Inputs: the field before
+//! (b_old) and after (b_new) the step, and the stage-weighted mean state ybar returned by
+//! OperatorSplitStep (so b_new - b_old = dt M(ybar) for the frozen-eta linear operator).
+//! Output q(m,k,j,i): heat per unit volume over the step, >= 0 after RepairOhmicHeat.
+//!
+//! Exact energy split.  With Bbar = (b_old + b_new)/2, the per-cell field-energy change
+//! is Bbar*dB = (b_new^2 - b_old^2)/2.  Writing dB = dt M(ybar) as face fluxes F(ybar),
+//! every face f between cells L and R moves energy c_L, c_R into its two cells; the sum
+//! -(c_L + c_R) = L_f is what the face removes from the field, i.e. the time-integrated
+//! face Ohmic loss eta_f J_f(ybar) J_f(Bbar) (dt, area weights): the RKL2-stage-weighted
+//! E_f = sum_k w_k eta_f J_f(Y_k) times the mid-step current.  Each cell receives half of
+//! the loss of each of its faces, and the cell-centred curl-curl term eta B/r^2 of the
+//! constant-eta form is deposited in its own cell.  The remainder c_L + L_f/2 =
+//! -(c_R + L_f/2) is the face Poynting flux, so sum_cells V (dE_B + q) = boundary
+//! Poynting flux to round-off: total energy is conserved exactly, while the heat now
+//! sits where eta J^2 is (cells the field diffuses INTO are no longer cooled).
+//! Special faces: the r = 0 axis face of the curl form has no partner cell and no
+//! Poynting flux (r S_r = 0), so its whole loss goes to the axis cell; a true domain
+//! face gives its interior cell half the loss like any face (the other half is the
+//! ghost's).  Under SMR/AMR the two sides of a coarse/fine face see restricted/prolonged
+//! ghosts, so conservation there holds to truncation, not round-off.
+
+void ResistiveBphiOperator::OhmicHeat(const DvceArray5D<Real> &b_old,
+  DvceArray5D<Real> &b_new, DvceArray5D<Real> &ybar, const Real dt,
+  DvceArray4D<Real> &q) {
+  auto &indcs = pmy_pack->pmesh->mb_indcs;
+  int is = indcs.is, ie = indcs.ie;
+  int js = indcs.js, je = indcs.je;
+  int ks = indcs.ks, ke = indcs.ke;
+  int nmb1 = pmy_pack->nmb_thispack - 1;
+  int nx1 = indcs.nx1;
+  auto size = pmy_pack->pmb->mb_size;
+  auto csys = pmy_pack->pcoord->coord_system;
+  auto eta = eta_;
+  const bool curl = variable_eta_ && (csys == CoordSystem::cylindrical);
+  const int ib = IBPHI;
+  bool x2on = pmy_pack->pmesh->multi_d;
+  bool x3on = pmy_pack->pmesh->three_d;
+
+  // Exact increment: the RKL2 identity B_new - B_old = dt M(ybar) holds only to about
+  // s^2 eps for s stages (the recursion's round-off).  Rewrite B_new := B_old +
+  // dt M(ybar) so the energy closure below is exact to round-off for any stage count;
+  // the field changes by O(s^2 eps).  OperatorAction leaves the ybar face fluxes (the
+  // time-integrated fluxes of the super-step) in bflx_ for the heat kernel.
+  const int n0 = b_new.extent_int(0), n1c = b_new.extent_int(1);
+  const int n3 = b_new.extent_int(2), n2 = b_new.extent_int(3), n1 = b_new.extent_int(4);
+  ApplyBoundary(ybar);
+  DvceArray5D<Real> bbar("resb_bbar", n0, n1c, n3, n2, n1);
+  OperatorAction(ybar, bbar);   // bbar holds M(ybar) for now
+  par_for("resb_bnew", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
   KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+    b_new(m,ib,k,j,i) = b_old(m,ib,k,j,i) + dt*bbar(m,ib,k,j,i);
+    // mid-step field Bbar (active cells)
+    bbar(m,ib,k,j,i) = 0.5*(b_old(m,ib,k,j,i) + b_new(m,ib,k,j,i));
+  });
+  // linear ghost refresh of Bbar with the operator's own boundary
+  ApplyBoundary(bbar);
+
+  auto &flx1 = bflx_.x1f;
+  auto &flx2 = bflx_.x2f;
+  auto &flx3 = bflx_.x3f;
+  par_for("resb_ohmic", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
+  KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+    const Real dx1 = size.d_view(m).dx1;
     Real rm = 0.0, rp = 0.0, x1v = 0.0;
     if (csys != CoordSystem::cartesian) {
       Real x1min = size.d_view(m).x1min, x1max = size.d_view(m).x1max;
       rm  = LeftEdgeX(i-is,   nx1, x1min, x1max);
       rp  = LeftEdgeX(i+1-is, nx1, x1min, x1max);
-      x1v = CellCenterX(i-is,  nx1, x1min, x1max);
+      x1v = CellCenterX(i-is, nx1, x1min, x1max);
     }
-    // #207 variable-eta mode: the radial face flux is -E_z, and dB_phi/dt = d_r E_z is a
-    // PLAIN difference (no r-weighting, no separate -eta B/r^2 source term).
-    const bool curl = harm && (csys == CoordSystem::cylindrical);
-    Real divf = curl ? (flx1(m,ib,k,j,i+1) - flx1(m,ib,k,j,i))/size.d_view(m).dx1
-                     : FluxDivX1(csys, flx1(m,ib,k,j,i), flx1(m,ib,k,j,i+1),
-                                 size.d_view(m).dx1, rm, rp);
+    const Real bc = bbar(m,ib,k,j,i);
+    const Real fm = flx1(m,ib,k,j,i), fp = flx1(m,ib,k,j,i+1);
+    Real heat = 0.0;
+    if (curl) {
+      // curl form dB_i = -dt (F_+ - F_-)/dx1, energy weight W_i = r_i dx1: the face loss
+      // L_f = dt F_f (r_L Bbar_L - r_R Bbar_R) = dt r_f dx1 eta_f J_f(ybar) J_f(Bbar)
+      Real x1min = size.d_view(m).x1min, x1max = size.d_view(m).x1max;
+      Real rl = CellCenterX(i-1-is, nx1, x1min, x1max);
+      Real rr = CellCenterX(i+1-is, nx1, x1min, x1max);
+      heat += 0.5*dt*fp*(x1v*bc - rr*bbar(m,ib,k,j,i+1))/(x1v*dx1);
+      if (Kokkos::fabs(rm) > 1.0e-12*dx1) {
+        heat += 0.5*dt*fm*(rl*bbar(m,ib,k,j,i-1) - x1v*bc)/(x1v*dx1);
+      } else {
+        heat += -dt*fm*bc/dx1;   // axis face: the whole loss stays in the axis cell
+      }
+    } else {
+      // finite-volume form: equal face area on both sides, L_f = dt A_f F_f (B_L - B_R)
+      heat += 0.5*dt*(FluxDivX1(csys, 0.0, fp, dx1, rm, rp)*(bc - bbar(m,ib,k,j,i+1))
+                    + FluxDivX1(csys, fm, 0.0, dx1, rm, rp)*(bc - bbar(m,ib,k,j,i-1)));
+      if (csys == CoordSystem::cylindrical) {
+        // the face/centre split above is eta (B'^2 + B^2/r^2); the physical Ohmic heat
+        // is eta J_z^2 = eta (B' + B/r)^2, which differs by the cylindrical divergence
+        // (1/r) d_r(r X), X = eta B^2/r.  Add that divergence in flux form (face value
+        // r_f X_f = eta_f Ybar_f Bbar_f with arithmetic face means): it only moves heat
+        // between cells (the Poynting flux changes by -X), vanishes on the axis and on
+        // the antisymmetric B = 0 wall, and so leaves sum V q unchanged to round-off.
+        const Real ec = eta(m,k,j,i), yc = ybar(m,ib,k,j,i);
+        heat += dt*ec*yc*bc/(x1v*x1v);                           // eta B/r^2 term
+        const Real ep = 0.5*(ec + eta(m,k,j,i+1));
+        const Real em = 0.5*(eta(m,k,j,i-1) + ec);
+        const Real xp = ep*0.25*(yc + ybar(m,ib,k,j,i+1))*(bc + bbar(m,ib,k,j,i+1));
+        const Real xm = em*0.25*(ybar(m,ib,k,j,i-1) + yc)*(bbar(m,ib,k,j,i-1) + bc);
+        heat += dt*(xp - xm)/(0.5*(rp*rp - rm*rm));
+      }
+    }
     if (x2on) {
-      divf += FluxDivX2(csys, flx2(m,ib,k,j,i), flx2(m,ib,k,j+1,i),
-                        size.d_view(m).dx2, x1v);
+      const Real dx2 = size.d_view(m).dx2;
+      heat += 0.5*dt*(FluxDivX2(csys, 0.0, flx2(m,ib,k,j+1,i), dx2, x1v)
+                        *(bc - bbar(m,ib,k,j+1,i))
+                    + FluxDivX2(csys, flx2(m,ib,k,j,i), 0.0, dx2, x1v)
+                        *(bc - bbar(m,ib,k,j-1,i)));
     }
     if (x3on) {
-      divf += FluxDivX3(csys, flx3(m,ib,k,j,i), flx3(m,ib,k+1,j,i),
-                        size.d_view(m).dx3);
+      const Real dx3 = size.d_view(m).dx3;
+      heat += 0.5*dt*(FluxDivX3(csys, 0.0, flx3(m,ib,k+1,j,i), dx3)
+                        *(bc - bbar(m,ib,k+1,j,i))
+                    + FluxDivX3(csys, flx3(m,ib,k,j,i), 0.0, dx3)
+                        *(bc - bbar(m,ib,k-1,j,i)));
     }
-    Real rhs = -divf;
-    if (csys == CoordSystem::cylindrical && !curl) {
-      rhs -= eta(m,k,j,i)*u_in(m,ib,k,j,i)/(x1v*x1v);   // -eta B_phi/r^2 (curl-curl)
-    }
-    rhs_out(m,ib,k,j,i) = rhs;
+    q(m,k,j,i) = heat;
   });
+
+  RepairOhmicHeat(q);
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn void ResistiveBphiOperator::RepairOhmicHeat()
+//! \brief Conservative positivity repair of the face-split Ohmic heat (#280).
+//!
+//! The exact face loss L_f = dt eta_f J_f(ybar) J_f(Bbar) is the product of the
+//! stage-weighted (time-integrated) current and the mid-step current.  They agree to
+//! O(dt^2) when the step resolves the local diffusion time.  When the super-step is many
+//! local diffusion times long (the STS regime, e.g. at a steep eta contrast), RKL2's
+//! stiff modes do not decay (it is not L-stable) and the two currents can differ in sign
+//! at some faces, so cells can get q < 0 although the total is right.  Within one step
+//! the Ohmic/Poynting split is only defined to the time error, so moving heat changes the
+//! discrete Poynting flux, not the total.  The repair: set q = 0 in deficit cells and
+//! scale every positive cell by (P - D)/P (P, D = global positive heat and deficit), so
+//! q >= 0 and sum V q is unchanged to round-off.  It keeps the shape of the positive heat
+//! and needs no ghost exchange; on the stiff test legs it is closer to a time-resolved
+//! run than a local neighbour-transfer repair (ADR-0015 addendum 3).  The share moved,
+//! D/P, is recorded (repair_fraction).  A no-op when q >= 0 everywhere.  If P <= D (net
+//! non-positive heat, which a closed resistive step cannot give) q is left unchanged and
+//! repair_fraction is set to -1 so the caller can report it.
+
+void ResistiveBphiOperator::RepairOhmicHeat(DvceArray4D<Real> &q) {
+  auto &indcs = pmy_pack->pmesh->mb_indcs;
+  int is = indcs.is, ie = indcs.ie;
+  int js = indcs.js, je = indcs.je;
+  int ks = indcs.ks, ke = indcs.ke;
+  int nmb1 = pmy_pack->nmb_thispack - 1;
+  int nx1 = indcs.nx1;
+  auto size = pmy_pack->pmb->mb_size;
+  auto csys = pmy_pack->pcoord->coord_system;
+  const int nmkji = (nmb1 + 1)*(ke - ks + 1)*(je - js + 1)*(ie - is + 1);
+  const int nkji = (ke - ks + 1)*(je - js + 1)*(ie - is + 1);
+  const int nji  = (je - js + 1)*(ie - is + 1);
+  const int ni   = ie - is + 1;
+  last_repair_fraction_ = 0.0;
+
+  // global positive heat P and deficit D of the extensive heat Q = q V
+  // (V = cell volume per unit dphi: cylindrical r dr dz, Cartesian dV)
+  Real pos = 0.0, def = 0.0;
+  Kokkos::parallel_reduce("resb_qsum", Kokkos::RangePolicy<>(DevExeSpace(), 0, nmkji),
+  KOKKOS_LAMBDA(const int idx, Real &lp, Real &ld) {
+    int m = idx/nkji, k = (idx - m*nkji)/nji + ks;
+    int j = (idx - m*nkji - (k-ks)*nji)/ni + js;
+    int i = idx - m*nkji - (k-ks)*nji - (j-js)*ni + is;
+    Real vol = size.d_view(m).dx1*size.d_view(m).dx2*size.d_view(m).dx3;
+    if (csys == CoordSystem::cylindrical) {
+      vol *= CellCenterX(i-is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
+    }
+    const Real x = q(m,k,j,i)*vol;
+    if (x > 0.0) { lp += x; } else { ld -= x; }
+  }, Kokkos::Sum<Real>(pos), Kokkos::Sum<Real>(def));
+#if MPI_PARALLEL_ENABLED
+  Real buf[2] = {pos, def};
+  MPI_Allreduce(MPI_IN_PLACE, buf, 2, MPI_ATHENA_REAL, MPI_SUM, MPI_COMM_WORLD);
+  pos = buf[0]; def = buf[1];
+#endif
+  if (!(def > 0.0)) { return; }                          // q >= 0: nothing to repair
+  if (!(pos > def)) { last_repair_fraction_ = -1.0; return; }   // caller reports
+  const Real fac = (pos - def)/pos;
+  par_for("resb_qscale", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
+  KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+    const Real x = q(m,k,j,i);
+    q(m,k,j,i) = (x > 0.0) ? x*fac : 0.0;
+  });
+  last_repair_fraction_ = def/pos;
 }
 
 //----------------------------------------------------------------------------------------

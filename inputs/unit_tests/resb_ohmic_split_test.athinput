@@ -1,0 +1,78 @@
+# AthenaK input: resb local Ohmic heat split unit test
+# (unit_tests/resb_ohmic_split_test, issue #280).
+#
+# No time integration (nlim = tlim = 0): UserProblem seeds an axisymmetric B_phi(r) on
+# b0.x2f, a uniform gas and electron energy and eta(r), then runs ONE real coupled resb
+# super-step (MHD::ResbSuperstep) over problem/dt_super with the #280 face Ohmic split
+# on, and checks / dumps the per-cell heat (the electron-energy gain).  The Python runner
+# (tst/test_suite/unit_tests/test_unit_resb_ohmic_split_cpu.py) overrides the profile,
+# eta, grid and the curl form on the command line.
+
+<comment>
+problem   = resb local Ohmic heat split unit test (#280)
+
+<job>
+basename  = resb_ohmic_split_test
+
+<coord>
+system    = cylindrical          # (x1,x2,x3) = (r,phi,z)
+
+<mesh>
+nghost    = 2
+nx1       = 64                   # r over [0, 1]: axis to the B_phi = 0 wall
+x1min     = 0.0
+x1max     = 1.0
+ix1_bc    = axis
+ox1_bc    = outflow
+
+nx2       = 4                    # phi
+x2min     = 0.0
+x2max     = 1.0
+ix2_bc    = periodic
+ox2_bc    = periodic
+
+nx3       = 4                    # z (field is z-uniform)
+x3min     = 0.0
+x3max     = 1.0
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<meshblock>
+nx1       = 32                   # 2 radial MeshBlocks: the block face is crossed
+nx2       = 4
+nx3       = 4
+
+<time>
+evolution  = dynamic
+integrator = rk2
+cfl_number = 0.2
+nlim       = 0                   # no integration, just run UserProblem
+tlim       = 0
+ndiag      = 1
+
+<mhd>
+eos                  = ideal
+reconstruct          = plm
+rsolver              = hlld
+gamma                = 1.6666666666666667
+nscalars             = 1         # the electron energy e_ele rides scalar 0
+resb_operator_split  = true
+resb_eta             = 1.0e-2    # overwritten per cell by the pgen (problem/eta0, contrast)
+resb_couple_b0       = true
+resb_deposit_heat    = true
+resb_heat_face_split = true      # #280 under test; the runner sets false for the legacy leg
+
+<problem>
+profile      = bessel2           # bessel2 | bump
+a2           = 0.6               # second-mode amplitude (bessel2)
+eta0         = 1.0e-2
+eta_contrast = 1.0
+dt_super     = 2.0               # resb super-step (eta k1^2 dt ~ 0.3)
+n_steps      = 1                 # super-steps covering dt_super (>1: resolved reference)
+r0           = 0.5               # bump centre (bump)
+w0           = 0.2               # bump half-width (bump)
+r_eta        = 0.45              # eta = eta0 inside, eta0*eta_contrast outside
+r_eta2       = 1.0e30            # outer edge of the eta*contrast shell (1e30: none)
+curl         = false             # true: variable-eta curl form (as resb_eta_local)
+check_closure    = false         # (C2): exact energy closure (field never reaches the wall)
+require_positive = false         # (C3): q >= 0 in every cell

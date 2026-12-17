@@ -268,16 +268,59 @@ TaskStatus MHD::OperatorSplitAnisoConduction(Driver *pdrive, int stage) {
 
 TaskStatus MHD::OperatorSplitResistiveBphi(Driver *pdrive, int stage) {
   if (presb_op == nullptr) { return TaskStatus::complete; }
-  // #181/[P7a], ADR-0012 gap a: when coupled, bracket the super-step with the copy-in /
-  // write-back so resistivity diffuses the *live driven* B_phi (b0.x2f) rather than a
-  // decoupled scratch field; off by default => byte-identical (the standalone bphi path).
+  ResbSuperstep(pdrive->pparabolic, *presb_op, pmy_pack->pmesh->dt);
+  return TaskStatus::complete;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn void MHD::ResbSuperstep
+//! \brief One resb super-step of `op` over `dt` (the Lie task passes presb_op and the
+//! full dt, StrangParabolicHalf the SF_BPHI composite and dt/2).
+//! #181/[P7a], ADR-0012 gap a: when coupled, bracket the super-step with the copy-in /
+//! write-back so resistivity diffuses the *live driven* B_phi (b0.x2f) rather than a
+//! decoupled scratch field; off by default => byte-identical (the standalone bphi path).
+//! #280: with resb_heat_face_split the step also returns the RKL2 stage-weighted mean
+//! state, from which OhmicHeat builds the local face Ohmic heat the write-back deposits.
+
+void MHD::ResbSuperstep(const parabolic::ParabolicIntegrator &integ,
+                        parabolic::ParabolicOperator &op, Real dt) {
   if (resb_couple_b0) { CoupleResbBphiFromB0(); }
   // #207: refresh the per-cell eta(rho,Te) from the live state once per super-step.
   if (resb_eta_local) { RefreshResbEtaLocal(); }
-  parabolic::OperatorSplitStep(pdrive->pparabolic, *presb_op, bphi,
-                               pmy_pack->pmesh->dt);
-  if (resb_couple_b0) { CoupleResbBphiToB0(); }
-  return TaskStatus::complete;
+  if (!resb_heat_face_split) {
+    parabolic::OperatorSplitStep(integ, op, bphi, dt);
+    if (resb_couple_b0) { CoupleResbBphiToB0(); }
+    return;
+  }
+  // #280 (only reachable with resb_couple_b0 + resb_deposit_heat, see mhd.cpp)
+  const int nmb = bphi.extent_int(0);
+  const int n3 = bphi.extent_int(2), n2 = bphi.extent_int(3), n1 = bphi.extent_int(4);
+  DvceArray5D<Real> bold("resb_bold", nmb, 1, n3, n2, n1);
+  DvceArray5D<Real> ybar("resb_ybar", nmb, 1, n3, n2, n1);
+  DvceArray4D<Real> qheat("resb_qheat", nmb, n3, n2, n1);
+  Kokkos::deep_copy(bold, bphi);
+  // step with presb_op itself (the SF_BPHI Strang composite holds only presb_op), so
+  // OhmicHeat's M(ybar) is the operator that took the step
+  (void)op;
+  parabolic::OperatorSplitStep(integ, *presb_op, bphi, dt, &ybar);
+  presb_op->OhmicHeat(bold, bphi, ybar, dt, qheat);
+  // report the positivity repair (non-local placement of part of the heat) once
+  static bool warned = false, warned_neg = false;
+  const Real frac = presb_op->repair_fraction();
+  if (global_variable::my_rank == 0) {
+    if (frac > 1.0e-10 && !warned) {   // beyond round-off
+      std::cout << "### WARNING: resb_heat_face_split: the super-step is many local "
+                << "diffusion times long; the positivity repair rescaled " << frac
+                << " of the step's Ohmic heat (reported once)." << std::endl;
+      warned = true;
+    }
+    if (frac < 0.0 && !warned_neg) {
+      std::cout << "### WARNING: resb_heat_face_split: net face Ohmic heat <= 0 in a "
+                << "super-step; heat left unrepaired (reported once)." << std::endl;
+      warned_neg = true;
+    }
+  }
+  CoupleResbBphiToB0(qheat);
 }
 
 //----------------------------------------------------------------------------------------
@@ -361,6 +404,14 @@ void MHD::CoupleResbBphiFromB0() {
 //! and the #192 pump is not re-introduced.
 
 void MHD::CoupleResbBphiToB0() {
+  CoupleResbBphiToB0(DvceArray4D<Real>());
+}
+
+//! #280 overload: a non-empty `qheat` (per-cell Ohmic heat from
+//! ResistiveBphiOperator::OhmicHeat) replaces the field-energy-drop deposit when
+//! resb_deposit_heat is on.  The column's phi-mean of qheat is deposited in every phi
+//! cell (the operator acts on the phi-mean field, as for the increment delta).
+void MHD::CoupleResbBphiToB0(const DvceArray4D<Real> &qheat) {
   auto &indcs = pmy_pack->pmesh->mb_indcs;
   int is = indcs.is, ie = indcs.ie;
   int js = indcs.js, je = indcs.je;
@@ -374,6 +425,8 @@ void MHD::CoupleResbBphiToB0() {
   // electron internal-energy scalar (rides u0(nmhd), ADR-0002); off => #192 byte-ident.
   const bool deposit = resb_deposit_heat;
   const int eele_idx = nmhd;
+  const bool face = (qheat.size() > 0);   // #280 local Ohmic heat supplied
+  auto qh = qheat;
   par_for("resb_b0_out", DevExeSpace(), 0, nmb1, ks, ke, is, ie,
   KOKKOS_LAMBDA(const int m, const int k, const int i) {
     // phi-averaged old face value and diffused new value over the active phi cells: the
@@ -385,6 +438,11 @@ void MHD::CoupleResbBphiToB0() {
       new_sum += bph(m,0,k,j,i);
     }
     const Real delta = (new_sum - old_sum)*inv_nphi;
+    Real qface = 0.0;
+    if (face) {
+      for (int j = js; j <= je; ++j) { qface += qh(m,k,j,i); }
+      qface *= inv_nphi;
+    }
     // shift every x2-face of the column by the same delta (active lower faces js..je plus
     // the je+1 top face), billing each cell the magnetic-energy change of its own face.
     for (int j = js; j <= je; ++j) {
@@ -392,15 +450,19 @@ void MHD::CoupleResbBphiToB0() {
       const Real b_new = b_old + delta;
       u(m,IEN,k,j,i) += 0.5*(b_new*b_new - b_old*b_old);
       b2f(m,k,j,i) = b_new;
-      // #193: the irreversible resb dissipation is the magnetic-energy DECREASE of this
-      // cell's own face, q = 0.5*(b_old^2 - b_new^2) >= 0 (the exact negative of the swap
-      // bill just applied).  Depositing the operator's OWN field-energy decrease (rather
-      // than an independently discretised eta*J^2) makes the heat match the field-energy
+      // #193 (default): deposit the magnetic-energy DECREASE of this cell's own face,
+      // q = 0.5*(b_old^2 - b_new^2) (the exact negative of the swap bill just applied).
+      // #280: this is Ohmic heat MINUS the Poynting-flux divergence, so it is right in
+      // total but not per cell, and negative where the field diffuses in; the opt-in
+      // resb_heat_face_split deposits the local face Ohmic heat instead.  Depositing the
+      // operator's OWN field-energy decrease (rather than an independently discretised
+      // eta*J^2) makes the heat match the field-energy
       // drop by construction -- so total energy is conserved exactly and the #192 PUMP is
       // not re-introduced.  Add to BOTH total energy (restores E_tot) and the electron
       // scalar (heats electrons); ions, recovered by subtraction, are unchanged.
       if (deposit) {
-        const Real q = 0.5*(b_old*b_old - b_new*b_new);
+        // #280: the local face Ohmic heat when supplied (see the overload note above)
+        const Real q = face ? qface : 0.5*(b_old*b_old - b_new*b_new);
         u(m,IEN,k,j,i)      += q;
         u(m,eele_idx,k,j,i) += q;
       }
@@ -434,20 +496,21 @@ TaskStatus MHD::StrangParabolicHalf(Driver *pdrive, int stage) {
     if (field != nullptr) {
       // #181/[P7a], ADR-0012 gap a: the resb B_phi composite optionally diffuses the live
       // driven b0.x2f (copy-in before / write-back after this HALF super-step), so each
-      // Strang half acts on the *driving* field.  Off by default => byte-identical.
-      const bool couple = (strang_field_ids[n] == SF_BPHI) && resb_couple_b0;
-      if (couple) { CoupleResbBphiFromB0(); }
+      // Strang half acts on the *driving* field.  Off by default => byte-identical.  It
+      // runs through the shared ResbSuperstep (copy-in, eta refresh, step, write-back,
+      // #280 Ohmic split), exactly as the Lie task does.
+      if (strang_field_ids[n] == SF_BPHI) {
+        ResbSuperstep(pdrive->pparabolic, *strang_comps[n], half_dt);
+        continue;
+      }
       // #204: refresh the per-cell grey chi(rho,Te) from the live state once per
       // Strang half super-step (the erad composite wraps pfld_op).
       if (strang_field_ids[n] == SF_ERAD && fld_opacity_local) { RefreshFldLocalChi(); }
-      // #207: refresh the per-cell resb eta(rho,Te) once per Strang half super-step.
-      if (strang_field_ids[n] == SF_BPHI && resb_eta_local) { RefreshResbEtaLocal(); }
       // #217: refresh the per-cell multigroup chi_g(rho,Te) once per Strang half.
       if (strang_field_ids[n] == SF_ERADMG && mgfld_opacity_local) {
         RefreshMgfldLocalChi();
       }
       parabolic::OperatorSplitStep(pdrive->pparabolic, *strang_comps[n], *field, half_dt);
-      if (couple) { CoupleResbBphiToB0(); }
     }
   }
   return TaskStatus::complete;

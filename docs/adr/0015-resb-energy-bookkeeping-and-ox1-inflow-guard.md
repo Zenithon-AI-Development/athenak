@@ -187,3 +187,65 @@ of the re-pointed three-leg gate; the bracket itself was the **#195** study deli
 #195 can close on this. The paper 288×4×128 grid (the FLASH-paper resolution) remains the
 honest comparison point for paper-vs-AthenaK figures and is unaffected by this gate decision.
 
+
+## Addendum 3 (#280, 2026-12-17): the deposit is now local Ohmic heat (opt-in `resb_heat_face_split`)
+
+**Problem.** The #193 deposit `q = ½(b_old² − b_new²)` per cell is Ohmic heating **minus** the
+Poynting-flux divergence. The total is right; the local split is not. Cells the field diffuses
+into are cooled. In a decaying two-mode Bessel field the #193 heat follows `J1²` where the
+physical heat follows `J0²`: the relative L1 error is 1.4, and the heat is negative where `|B|`
+grows.
+
+**Decision.** `<mhd> resb_heat_face_split` (default off, so the #193 deposit is byte-identical;
+it needs `resb_couple_b0` and `resb_deposit_heat`).
+
+1. *Stage weights.* For a linear operator the RKL2 step is one weighted sum of stage actions:
+   `B_new − B_old = dt Σ_k w_k M(Y_k) = dt M(Ȳ)`, with `Ȳ = Σ_k w_k Y_k` and weights from the
+   same recursion as the stages (`parabolic::RKL2IncrementWeights`, Meyer, Balsara & Aslam
+   2014 coefficients; `Σ w_k = 1`). `OperatorSplitStep` returns `Ȳ` on request. The fluxes of
+   `Ȳ` are the time-integrated fluxes of the super-step.
+2. *Exact face split.* With `B̄ = (B_old + B_new)/2`, each cell's field-energy change is
+   `B̄ ΔB = ½(B_new² − B_old²)`. Each face moves energy `c_L`, `c_R` into its two cells; the
+   loss `L_f = −(c_L + c_R) = dt η_f J_f(Ȳ) J_f(B̄) r_f Δr` is the face's time-integrated
+   Ohmic heat. Each cell gets half of each face loss (the axis face of the curl form gives its
+   whole loss to the axis cell: there is no Poynting flux through r = 0). The rest is the face
+   Poynting flux, so `Σ V (ΔE_B + q)` = boundary Poynting flux to round-off. For the
+   constant-η finite-volume form the face/centre split is `η(B′² + B²/r²)`; a flux-form term
+   `(1/r) d_r(η B²)` makes it `η J_z²` (it moves heat only).
+3. *Exact increment.* The RKL2 identity `B_new − B_old = dt M(Ȳ)` holds only to about
+   `s² ε` (round-off of the s-stage recursion). The step rewrites `B_new := B_old + dt M(Ȳ)`,
+   so the closure is round-off for any stage count; on a uniform mesh the field changes by O(`s² ε`).
+4. *Positivity repair.* `J_f(Ȳ)` and `J_f(B̄)` agree to O(dt²). When the super-step is many
+   local diffusion times long (the STS regime, e.g. a steep η contrast), they can have
+   opposite signs at some faces: RKL2 is not L-stable, so its stiff modes do not decay. Within
+   one step the Ohmic/Poynting split is only defined to the time error, so moving heat changes
+   the discrete Poynting flux, not the total. `RepairOhmicHeat` sets q = 0 in deficit cells
+   and scales every positive cell by `(P − D)/P` (P, D: global positive heat and deficit), so
+   q ≥ 0 and `Σ V q` is unchanged to round-off. It keeps the shape of the positive heat and
+   needs no ghost exchange. A local neighbour-transfer repair was tried and rejected: on the
+   stiff legs it was further from the time-resolved profile (L1 0.20/0.23 against 0.13/0.19)
+   and cost up to 4 ghost exchanges per sweep. The share `D/P` is recorded
+   (`repair_fraction`) and its first use is reported once. On the resolved Bessel legs it is
+   1.3e-6, 3.2e-8 and 0 at dt = 2, 0.5, 0.125 (faster than dt²).
+
+**Evidence** (`test_unit_resb_ohmic_split_cpu/_mpicpu`, Layer 1, CPU and A100 GPU): the heat
+converges to the closed-form `∫ η J_z² dt` in space (L1 2.4e-3 → 6.6e-4 → 2.1e-4,
+64/128/256) and in dt (1.1e-2 → 1.3e-3 → 2.1e-4, dt = 2/0.5/0.125) for both operator forms;
+the closure is round-off. Stiff legs: a B_φ bump inside a resistive shell (η × 1e3 on
+0.45 ≤ r < 0.7), super-steps of 650 to 65,000 shell cell diffusion times. q ≥ 0 and the
+closure is round-off in all of them. Against a time-resolved run of the same interval
+(steps of 1e-3) the r-weighted L1 error of the heat profile is 0.13 (dt = 0.5) and 0.19
+(dt = 5) at 128 zones; the same total spread uniformly over the shell has 0.70/0.68 and the
+#193 deposit 2.3/1.8. At 256 zones the repair rescales 7.9 %, 5.7 % and 3.3 % of the heat
+(dt = 0.5, 5, 50). In this regime the field from one RKL2 step is itself off: its total heat
+differs from the resolved total by 9 to 19 %. Local heat accurate to the resolved profile
+needs super-steps that resolve the local diffusion time.
+
+**Limits.** Not supported on a multilevel (SMR/AMR) mesh (fatal at start-up): the parabolic
+ghosts at coarse/fine faces are prolonged with a limiter, so the step is not `dt M(Ȳ)` there.
+The FV-form divergence term assumes a constant η (the FV operator is constant-η; variable η
+uses the curl form). In the STS regime part of the heat is placed by the global rescale
+(reported). The curl-form closure includes the discrete Poynting flux through an outer wall
+the field reaches; it is checked only on closed volumes. The maglif B1 deck does not turn the
+flag on yet: that is a call for the B1 recapture work (#325), which owns that deck's
+baselines.

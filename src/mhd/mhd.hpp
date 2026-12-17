@@ -25,6 +25,8 @@
 // forward declarations
 namespace parabolic {
 class CompositeParabolicOperator;
+class ParabolicIntegrator;
+class ParabolicOperator;
 }
 class EquationOfState;
 class Coordinates;
@@ -286,6 +288,16 @@ class MHD {
   // path (NOT gated is_ideal, unlike OhmicEnergyFlux).  Default off => #192 byte-ident.
   bool resb_deposit_heat = false;
 
+  // Deposit the LOCAL Ohmic heat instead of the per-cell field-energy drop (#280).  The
+  // #193 deposit q = 1/2(b_old^2 - b_new^2) is Ohmic heating MINUS the Poynting-flux
+  // divergence: right in total, wrong per cell (cells the field diffuses into are
+  // cooled).  When on (needs resb_couple_b0 + resb_deposit_heat), the resb super-step
+  // also returns the RKL2 stage-weighted mean state and ResistiveBphiOperator::OhmicHeat
+  // deposits each face's time-integrated eta_f J_f^2 half to each adjacent cell, so the
+  // heat is local and sum V (dE_B + q) = boundary Poynting flux to round-off.
+  // Default off => the #193 deposit, byte-identical.
+  bool resb_heat_face_split = false;
+
   // Electron PdV (compression-heating) source on the e_ele scalar (#231, ADR-0002).
   // The 3T formulation transports e_ele as passive scalar 0 (u0(nmhd)) and recovers
   // e_ion by subtraction, but without this source the scalar changes by advection only:
@@ -406,6 +418,13 @@ class MHD {
   // driven azimuthal field rather than a decoupled scratch field.
   void CoupleResbBphiFromB0();   // b0.x2f -> bphi  (copy-in,   before the super-step)
   void CoupleResbBphiToB0();     // bphi   -> b0.x2f (write-back, after the super-step)
+  // #280: write-back depositing the given per-cell heat (OhmicHeat) instead of the
+  // field-energy drop; an empty view means the #193 deposit.
+  void CoupleResbBphiToB0(const DvceArray4D<Real> &qheat);
+  // One resb super-step of `op` (presb_op on the Lie path, its Strang composite) over
+  // dt with the copy-in / eta refresh / write-back bracket; shared by both paths.
+  void ResbSuperstep(const parabolic::ParabolicIntegrator &integ,
+                     parabolic::ParabolicOperator &op, Real dt);
   // Strang orchestration (#115/[B2]): a HALF parabolic super-step over each per-field
   // composite (in BOTH "before_" and "after_timeintegrator"), and the matter-radiation
   // point-implicit coupling HALF step (outside the super-step).

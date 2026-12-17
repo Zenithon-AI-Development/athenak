@@ -38,6 +38,7 @@
 #include <cstdlib>     // exit, EXIT_FAILURE
 #include <iostream>
 #include <string>
+#include <vector>
 
 #include "athena.hpp"            // Real, DvceArray1D, par_for, DevExeSpace, Kokkos
 #include "parameter_input.hpp"   // ParameterInput
@@ -131,6 +132,34 @@ int RKL2NumStages(Real dt_super, Real dt_exp) {
   Real sr = 0.5*(Kokkos::sqrt(9.0 + 16.0*ratio) - 1.0);
   int s = static_cast<int>(Kokkos::ceil(sr));
   return (s < 2) ? 2 : s;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn RKL2IncrementWeights
+//! \brief Host-side weights w_k (k = 0..s-1) that write the whole RKL2 super-step as ONE
+//! weighted sum of the stage operator actions (#280):
+//!   U^{n+1} - U^n = Y_s - Y_0 = dt * sum_{k=0}^{s-1} w_k M(Y_k).
+//! Subtracting Y_0 from the recursion (mu_j + nu_j + (1 - mu_j - nu_j) = 1) gives
+//!   D_j = mu_j D_{j-1} + nu_j D_{j-2} + mu_tilde_j dt M(Y_{j-1})
+//!         + gamma_tilde_j dt M(Y_0),
+//! D_0 = 0, D_1 = mu_tilde_1 dt M(Y_0), so the coefficient vectors a_j of D_j obey the
+//! same recursion and w = a_s.  For a LINEAR operator (frozen coefficients over the
+//! super-step) this means the step equals dt M(Ybar) with Ybar = sum_k w_k Y_k: the
+//! stage-weighted mean state whose fluxes are the time-integrated fluxes of the
+//! super-step.  Consistency gives sum_k w_k = 1.  O(s^2) host flops, only on request.
+inline void RKL2IncrementWeights(int s, std::vector<Real> &w) {
+  if (s < 2) { s = 2; }
+  std::vector<Real> am2(s, 0.0), am1(s, 0.0), aj(s, 0.0);
+  am1[0] = RKL2_MuTilde1(s);                        // a_1
+  for (int j = 2; j <= s; ++j) {
+    const RKL2Stage c = RKL2Coeffs(j, s);
+    for (int k = 0; k < s; ++k) { aj[k] = c.mu*am1[k] + c.nu*am2[k]; }
+    aj[j-1] += c.mu_tilde;
+    aj[0]   += c.gamma_tilde;
+    am2.swap(am1);
+    am1.swap(aj);
+  }
+  w = am1;                                          // a_s
 }
 
 //----------------------------------------------------------------------------------------
@@ -245,6 +274,26 @@ struct RKL2StageJFunctor5D {
   }
 };
 
+//! \struct RKL2AxpyFunctor5D : y += a x  (5D field), the Ybar accumulation of #280.
+//! A named functor launched directly (not via par_for) for the same #139 reason.
+struct RKL2AxpyFunctor5D {
+  DvceArray5D<Real> y, x;
+  Real a;
+  int nvar, n3, n2, n1;
+  KOKKOS_INLINE_FUNCTION
+  void operator()(const int idx) const {
+    const int nnkji = nvar*n3*n2*n1;
+    const int nkji  = n3*n2*n1;
+    const int nji   = n2*n1;
+    int m = idx/nnkji;
+    int n = (idx - m*nnkji)/nkji;
+    int k = (idx - m*nnkji - n*nkji)/nji;
+    int j = (idx - m*nnkji - n*nkji - k*nji)/n1;
+    int i = (idx - m*nnkji - n*nkji - k*nji - j*n1);
+    y(m,n,k,j,i) += a*x(m,n,k,j,i);
+  }
+};
+
 //----------------------------------------------------------------------------------------
 //! \class ParabolicIntegrator
 //! \brief Pluggable interface advancing a parabolic operator over an operator-split
@@ -332,8 +381,14 @@ class ParabolicIntegrator {
   //! operator-split "frozen background".  Ghost zones are refreshed by `op` itself (the
   //! ParabolicOperator::ApplyBoundary contract), so any stale ghost values from the
   //! recursion are overwritten before the next M(.) evaluation.
+  //! When `ybar` is non-null (#280) it must have u's extents; on return it holds the
+  //! stage-weighted mean state Ybar = sum_k w_k Y_k (RKL2IncrementWeights), so that
+  //! U^{n+1} - U^n = dt_super M(Ybar) for a linear operator.  Its ghost zones are not
+  //! meaningful (refresh them with the operator's ApplyBoundary before use).  With
+  //! ybar == nullptr (every existing caller) the recursion is byte-identical.
   template <class OpFunc>
-  void SuperstepStages(DvceArray5D<Real> u, Real dt_super, int s, OpFunc op) const {
+  void SuperstepStages(DvceArray5D<Real> u, Real dt_super, int s, OpFunc op,
+                       DvceArray5D<Real> *ybar = nullptr) const {
     if (s < 2) { s = 2; }
     const int nmb  = u.extent_int(0);
     const int nvar = u.extent_int(1);
@@ -363,6 +418,19 @@ class ParabolicIntegrator {
                          RKL2Stage1Functor5D{ym1, y0, my0, mt1, dt, nvar, n3, n2, n1});
     Kokkos::deep_copy(ym2, y0);                    // Y_{j-2} for j=2 is Y_0
 
+    // #280: Ybar = sum_{k<s} w_k Y_k, accumulated as each Y_k is formed (opt-in).
+    std::vector<Real> wk;
+    if (ybar != nullptr) {
+      RKL2IncrementWeights(s, wk);
+      Kokkos::deep_copy(*ybar, 0.0);
+      Kokkos::parallel_for("rkl2_5d_ybar0",
+                           Kokkos::RangePolicy<>(DevExeSpace(), 0, nmnkji),
+                           RKL2AxpyFunctor5D{*ybar, y0, wk[0], nvar, n3, n2, n1});
+      Kokkos::parallel_for("rkl2_5d_ybar1",
+                           Kokkos::RangePolicy<>(DevExeSpace(), 0, nmnkji),
+                           RKL2AxpyFunctor5D{*ybar, ym1, wk[1], nvar, n3, n2, n1});
+    }
+
     // Stages 2..s.
     for (int jstg = 2; jstg <= s; ++jstg) {
       op(ym1, mym1);                               // M(Y_{j-1})
@@ -376,6 +444,11 @@ class ParabolicIntegrator {
                                                nvar, n3, n2, n1});
       Kokkos::deep_copy(ym2, ym1);
       Kokkos::deep_copy(ym1, ynew);
+      if (ybar != nullptr && jstg < s) {           // #280: add w_j Y_j (j = 2..s-1)
+        Kokkos::parallel_for("rkl2_5d_ybarj",
+                             Kokkos::RangePolicy<>(DevExeSpace(), 0, nmnkji),
+                             RKL2AxpyFunctor5D{*ybar, ym1, wk[jstg], nvar, n3, n2, n1});
+      }
     }
     Kokkos::deep_copy(u, ym1);                     // U^{n+1} = Y_s
   }
@@ -385,8 +458,9 @@ class ParabolicIntegrator {
   //! \brief Advance the conserved field `u` over `dt_super`, picking the RKL2 stage count
   //! adaptively from the explicit parabolic stability limit `dt_exp`.
   template <class OpFunc>
-  void Superstep(DvceArray5D<Real> u, Real dt_super, Real dt_exp, OpFunc op) const {
-    SuperstepStages(u, dt_super, NumStages(dt_super, dt_exp), op);
+  void Superstep(DvceArray5D<Real> u, Real dt_super, Real dt_exp, OpFunc op,
+                 DvceArray5D<Real> *ybar = nullptr) const {
+    SuperstepStages(u, dt_super, NumStages(dt_super, dt_exp), op, ybar);
   }
 
  private:
@@ -419,8 +493,10 @@ struct OperatorActionFunctor {
 //! before every RKL2 stage evaluation, so each M(.) sees a boundary-consistent stencil.
 //! The production task (Hydro::OperatorSplitConduction) and the unit test call this same
 //! function, so the wired path is exactly what the test exercises.
+//! `ybar` (optional, #280): see SuperstepStages -- returns the stage-weighted mean state.
 inline void OperatorSplitStep(const ParabolicIntegrator &integ, ParabolicOperator &op,
-                              DvceArray5D<Real> field, Real dt) {
+                              DvceArray5D<Real> field, Real dt,
+                              DvceArray5D<Real> *ybar = nullptr) {
   op.ApplyBoundary(field);
   Real dt_exp = op.ExplicitStableDt();
 #if MPI_PARALLEL_ENABLED
@@ -431,7 +507,7 @@ inline void OperatorSplitStep(const ParabolicIntegrator &integ, ParabolicOperato
   MPI_Allreduce(MPI_IN_PLACE, &dt_exp, 1, MPI_ATHENA_REAL, MPI_MIN, MPI_COMM_WORLD);
 #endif
   OperatorActionFunctor opfunc{&op};
-  integ.Superstep(field, dt, dt_exp, opfunc);
+  integ.Superstep(field, dt, dt_exp, opfunc, ybar);
   // positivity / invariant projection after the full super-step (#194); no-op by default.
   op.PostSuperstepProject(field);
 }

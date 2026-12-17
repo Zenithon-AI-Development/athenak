@@ -109,6 +109,27 @@ class ResistiveBphiOperator : public parabolic::ParabolicOperator {
   //! boundary-consistent stencil.
   void ApplyBoundary(DvceArray5D<Real> &u) override;
 
+  //! \brief Local Ohmic heat per unit volume of one super-step (#280): from the field
+  //! before/after the step and the stage-weighted mean state `ybar` OperatorSplitStep
+  //! returns, deposit each face's time-integrated eta_f J_f^2 loss half to each adjacent
+  //! cell, so sum V (dE_B + q) = boundary Poynting flux to round-off.  Refreshes the
+  //! ghosts of `ybar` and overwrites the face-flux scratch.  See the .cpp for details.
+  void OhmicHeat(const DvceArray5D<Real> &b_old, DvceArray5D<Real> &b_new,
+                 DvceArray5D<Real> &ybar, const Real dt, DvceArray4D<Real> &q);
+
+  //! \brief Conservative positivity repair of the OhmicHeat output (deficit cells set to
+  //! 0, positive cells scaled by (P - D)/P; sum V q unchanged).  Public: launches device
+  //! lambdas.
+  void RepairOhmicHeat(DvceArray4D<Real> &q);
+  //! \brief Share D/P of the last super-step's positive heat the repair removed (0: no
+  //! repair needed; -1: net heat <= 0, q left unrepaired).
+  Real repair_fraction() const { return last_repair_fraction_; }
+
+  //! \brief Face fluxes of u_in into the flux scratch + the SMR/AMR flux correction
+  //! (shared by OperatorAction and OhmicHeat).  Public because it launches device
+  //! lambdas (nvcc rejects extended lambdas inside private member functions).
+  void ComputeFluxes(const DvceArray5D<Real> &u_in);
+
   static constexpr int IBPHI = 0;   // component slot holding B_phi in the field array
 
   // coarse-mesh scratch (nmb, 1, cn3, cn2, cn1); the SAME array the operator uses
@@ -143,6 +164,7 @@ class ResistiveBphiOperator : public parabolic::ParabolicOperator {
   // only on a multilevel mesh, nullptr otherwise -> no-op on a uniform grid.
   MeshBoundaryValuesCC *pbval_flux_;
   bool variable_eta_ = false;   // #207: variable-eta (harmonic + curl form) mode
+  Real last_repair_fraction_ = 0.0;   // #280 repair diagnostic (last super-step)
 };
 
 #endif  // DIFFUSION_RESISTIVE_BPHI_OPERATOR_HPP_
