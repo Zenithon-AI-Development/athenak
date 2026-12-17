@@ -94,6 +94,70 @@ Real EllisonTemperature(Real r, Real r_o, Real lambda, Real T0, Real Tmin,
   return (T < Tmin) ? Tmin : T;
 }
 
+//----------------------------------------------------------------------------------------
+//! \fn Real LatticeAveragedTemperature
+//! \brief Grid-independent form of the Eq.16 seed (#315).  The random temperature is
+//!  drawn per cell of a fixed PHYSICAL lattice of spacing `ell` in r and z (origin at
+//!  the mesh minimum), with the envelope evaluated at the lattice-cell centre.  That
+//!  defines one function T(r,z): the lattice-cell value for r < r_cut (the outer liner
+//!  radius) and exactly T0 for r >= r_cut.  The mesh cell [r_l, r_r] x [z_l, z_r] gets
+//!  the exact cell average of T (volume weight r dr in cylindrical coordinates, dr in
+//!  Cartesian), so every mesh samples the same function in r and z.  The phi index `gj`
+//!  is the mesh's (as in the per-zone draw), so the seed is grid-independent in r and z
+//!  only.  With mesh spacing == ell (lattice aligned to the mesh) every zone inside r_cut
+//!  takes its single lattice cell's value: the same Gaussian draw as the per-zone seed,
+//!  with the envelope at the lattice centre (equal to the zone centre up to round-off).
+KOKKOS_INLINE_FUNCTION
+Real LatticeAveragedTemperature(Real r_l, Real r_r, Real z_l, Real z_r, uint64_t gj,
+                                uint64_t ngy, Real x1min, Real x3min, Real ell,
+                                uint64_t nlx, uint64_t seed, Real r_o, Real lambda,
+                                Real T0, Real Tmin, Real dT, Real r_cut, bool cyl) {
+  const int64_t a0 = static_cast<int64_t>(Kokkos::floor((r_l - x1min)/ell));
+  const int64_t a1 = static_cast<int64_t>(Kokkos::floor((r_r - x1min)/ell));
+  const int64_t b0 = static_cast<int64_t>(Kokkos::floor((z_l - x3min)/ell));
+  const int64_t b1 = static_cast<int64_t>(Kokkos::floor((z_r - x3min)/ell));
+  Real sum = 0.0, wsum = 0.0, tlast = T0;
+  int ncell = 0;
+  for (int64_t b = (b0 > 0 ? b0 : 0); b <= b1; ++b) {
+    const Real zlo = Kokkos::fmax(z_l, x3min + static_cast<Real>(b)*ell);
+    const Real zhi = Kokkos::fmin(z_r, x3min + static_cast<Real>(b + 1)*ell);
+    const Real wz = zhi - zlo;
+    // overlaps thinner than 1e-12 ell are round-off at a shared face, not a cell
+    if (!(wz > 1.0e-12*ell)) { continue; }
+    for (int64_t a = (a0 > 0 ? a0 : 0); a <= a1; ++a) {
+      const Real rlo = Kokkos::fmax(r_l, x1min + static_cast<Real>(a)*ell);
+      const Real rhi = Kokkos::fmin(r_r, x1min + static_cast<Real>(a + 1)*ell);
+      if (!(rhi - rlo > 1.0e-12*ell)) { continue; }
+      const uint64_t gid = (static_cast<uint64_t>(b)*ngy + gj)*nlx
+                           + static_cast<uint64_t>(a);
+      const Real rc = x1min + (static_cast<Real>(a) + 0.5)*ell;
+      // seeded part r < r_cut (the target material) takes the lattice-cell value; the
+      // part r >= r_cut is exactly T0, so T(r,z) does not depend on the mesh
+      const Real rs = Kokkos::fmin(rhi, r_cut);
+      if (rs - rlo > 1.0e-12*ell) {
+        const Real ws = cyl ? 0.5*(rs*rs - rlo*rlo) : (rs - rlo);
+        const Real t = EllisonTemperature(rc, r_o, lambda, T0, Tmin, dT,
+                                          CellGaussian(gid, seed));
+        sum += ws*wz*t;
+        wsum += ws*wz;
+        tlast = t;
+        ++ncell;
+      }
+      const Real ru = Kokkos::fmax(rlo, r_cut);
+      if (rhi - ru > 1.0e-12*ell) {
+        const Real wu = cyl ? 0.5*(rhi*rhi - ru*ru) : (rhi - ru);
+        sum += wu*wz*T0;
+        wsum += wu*wz;
+        tlast = T0;
+        ++ncell;
+      }
+    }
+  }
+  // a zone covered by ONE piece takes that piece's value exactly (no w*t/w round-off)
+  if (ncell == 1) { return tlast; }
+  return (wsum > 0.0) ? sum/wsum : T0;
+}
+
 }  // namespace maglif_tseed
 
 #endif  // PGEN_MAGLIF_TEMPERATURE_SEED_HPP_

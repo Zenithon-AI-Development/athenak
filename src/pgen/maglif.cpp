@@ -730,6 +730,12 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   Real pert_dT     = pin->GetOrAddReal("problem", "pert_dT", 100.0);
   Real pert_decay  = pin->GetOrAddReal("problem", "pert_decay", 0.05) / u_len;
   Real pert_r_o    = pin->GetOrAddReal("problem", "pert_decay_r0", -1.0);
+  // #315: grid-independent seed.  pert_cell > 0 (a physical length, normalised by
+  // <units>) draws the Eq.16 temperature on a fixed lattice of that spacing and gives
+  // each zone its exact cell average, so the initial condition does not change with
+  // the mesh.  <= 0 (default): the per-zone draw of #161 (byte-identical).
+  Real pert_cell   = pin->GetOrAddReal("problem", "pert_cell", -1.0);
+  pert_cell = (pert_cell > 0.0) ? (pert_cell / u_len) : -1.0;
   pert_r_o = (pert_r_o > 0.0) ? (pert_r_o / u_len) : r_liner;   // default = outer liner
 
   int nmodes = 0;
@@ -797,6 +803,18 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   std::uint64_t ngy = static_cast<std::uint64_t>(pmy_mesh_->mesh_indcs.nx2);
   std::uint64_t tseed = static_cast<std::uint64_t>(
       static_cast<unsigned>(pert_seed));
+  const bool lattice_seed = (pert_cell > 0.0);
+  const std::uint64_t nlx = lattice_seed ? static_cast<std::uint64_t>(std::ceil(
+      (pmy_mesh_->mesh_size.x1max - mx1min)/pert_cell - 1.0e-9)) : 0;
+  const bool cyl_seed = (pmbp->pcoord->coord_system == CoordSystem::cylindrical);
+  // the lattice is (r,z): without a resolved z the whole axial extent would be averaged
+  // into one zone and the seed amplitude would shrink by ~sqrt(Lz/ell)
+  if (lattice_seed && temp_seed && !pmy_mesh_->three_d) {
+    std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
+              << "problem/pert_cell > 0 (#315 lattice seed) needs a 3-D (r,phi,z) mesh"
+              << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
 
   auto &indcs = pmy_mesh_->mb_indcs;
   int &is = indcs.is; int &ie = indcs.ie;
@@ -907,7 +925,8 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     // identical to perturbation=none.  This sets a single-temperature (ideal-gas) state;
     // the per-species e_ele/e_ion split is the tabulated-EOS path ([P1]/[P2]).
     Real tfac = 1.0;
-    if (temp_seed && x1v < rl) {
+    // lattice seed (#315): every zone that overlaps the liner gets its cell average
+    if (temp_seed && (lattice_seed ? (x1v - 0.5*size.d_view(m).dx1 < rl) : (x1v < rl))) {
       Real dx1 = size.d_view(m).dx1;
       Real dx2 = size.d_view(m).dx2;
       Real dx3 = size.d_view(m).dx3;
@@ -916,10 +935,18 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
       std::uint64_t gi = static_cast<std::uint64_t>((x1v - mx1min)/dx1);
       std::uint64_t gj = static_cast<std::uint64_t>((x2v - mx2min)/dx2);
       std::uint64_t gk = static_cast<std::uint64_t>((x3v - mx3min)/dx3);
-      std::uint64_t gid = (gk*ngy + gj)*ngx + gi;
-      Real g = maglif_tseed::CellGaussian(gid, tseed);
-      Real tcell = maglif_tseed::EllisonTemperature(x1v, pert_r_o, pert_decay,
-                                                    pert_T0, pert_Tmin, pert_dT, g);
+      Real tcell;
+      if (lattice_seed) {
+        tcell = maglif_tseed::LatticeAveragedTemperature(
+            x1v - 0.5*dx1, x1v + 0.5*dx1, x3v - 0.5*dx3, x3v + 0.5*dx3, gj, ngy,
+            mx1min, mx3min, pert_cell, nlx, tseed, pert_r_o, pert_decay, pert_T0,
+            pert_Tmin, pert_dT, rl, cyl_seed);
+      } else {
+        std::uint64_t gid = (gk*ngy + gj)*ngx + gi;
+        Real g = maglif_tseed::CellGaussian(gid, tseed);
+        tcell = maglif_tseed::EllisonTemperature(x1v, pert_r_o, pert_decay,
+                                                 pert_T0, pert_Tmin, pert_dT, g);
+      }
       tfac = tcell/pert_T0;
     }
 
