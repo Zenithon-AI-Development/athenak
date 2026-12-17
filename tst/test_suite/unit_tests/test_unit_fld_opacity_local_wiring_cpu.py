@@ -39,3 +39,16 @@ def test_run():
     assert passed, (
         "fld_opacity_local_wiring_test reported a failing check (nonzero exit)"
     )
+
+
+def test_run_exchange_multiblock():
+    """Check (e), #279: on 4 MeshBlocks the chi ghosts come from the neighbour."""
+    table = os.path.join(
+        testutils._repo_root(), "inputs", "ionmix", "al-imx-004.cn4"
+    )
+    passed = testutils.run_unit_test(
+        "fld_opacity_local_wiring_test",
+        args=[f"mhd/eos_table={table}", "mesh/nx1=16", "meshblock/nx1=4",
+              "problem/exchange_only=true"],
+    )
+    assert passed, "fld_opacity_local_wiring_test (e, 4 blocks) reported a failing check"

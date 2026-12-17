@@ -68,3 +68,6 @@ fld_chi_floor      = 1.0e-8                    # positive floor for the local ch
 length_cgs   = 0.1      # B1 deck units: 1 code length = 1 mm
 density_cgs  = 2.7      # 1 code density = solid aluminum
 velocity_cgs = 1.0e8    # 1 code time = 1 ns
+
+<problem>
+exchange_only = false   # true: run only check (e) (#279; use several MeshBlocks)
