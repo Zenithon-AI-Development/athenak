@@ -697,6 +697,25 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
     // identical); the maglif faithful-B1 setup turns it on to close the energy budget
     // (field energy lost == electron heat gained).
     resb_deposit_heat = pin->GetOrAddBoolean("mhd","resb_deposit_heat",false);
+    // #280: deposit the local face Ohmic heat (stage-weighted eta_f J_f^2 split to the
+    // two adjacent cells) instead of the per-cell field-energy drop.  Needs the coupled
+    // deposit path; default off => the #193 deposit, byte-identical.
+    resb_heat_face_split = pin->GetOrAddBoolean("mhd","resb_heat_face_split",false);
+    if (resb_heat_face_split && !(resb_couple_b0 && resb_deposit_heat)) {
+      std::cout << "### WARNING in " << __FILE__ << " at line " << __LINE__
+                << ": <mhd> resb_heat_face_split=true ignored (needs resb_couple_b0 and"
+                << " resb_deposit_heat)" << std::endl;
+      resb_heat_face_split = false;
+    }
+    // #280: on a multilevel mesh the parabolic ghosts at coarse/fine faces are
+    // prolonged with a limiter, so the step is not dt M(ybar) there and the split is not
+    // exact; not supported until handled.
+    if (resb_heat_face_split && ppack->pmesh->multilevel) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                << std::endl << "<mhd> resb_heat_face_split is not supported on a "
+                << "multilevel (SMR/AMR) mesh (#280)" << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
   }
 
   // Electron PdV (compression-heating) source on the e_ele scalar (#231, ADR-0002):
