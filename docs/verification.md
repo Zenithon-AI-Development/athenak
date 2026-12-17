@@ -164,7 +164,7 @@ Directory: `unit_tests/`. Each file is one decomposition of the same closed-form
 | `test_verify_composite_parabolic_mpicpu.py` | 1 | analytic | Same, plus the global min-dt all-reduce across ranks with per-rank density | closed form | self |
 | `test_verify_strang_coupling_cpu.py` | 1 | analytic | Strang-split coupled timestep (#115, ADR-0009): uniform mode equals exactly two dt/2 backward-Euler coupling steps (host quartic oracle) to round-off; bump mode conserves E_r+E_gas to round-off; embedded RED→GREEN | closed form (backward-Euler quartic, #23); exact conservation | self |
 | `test_verify_strang_coupling_mpicpu.py` | 1 | analytic | Bump-mode exact conservation over 2 MPI ranks (global min-dt reduce) | exact conservation | self |
-| `test_verify_tabulated_mhd_energy_cpu.py` | 1 | analytic | Live tabulated-3T MHD update on the Al table (#162): total energy and electron-energy scalar conserved to round-off; cached T match the table forward relation; tabulated pressure drives flow | conservation identities; table round trip | self |
+| `test_verify_tabulated_mhd_energy_cpu.py` | 1 | analytic | Live tabulated-3T MHD update on the Al table (#162): total energy and electron-energy scalar conserved to round-off; cached T match the table forward relation; tabulated pressure drives flow. Static cylindrical leg (#282): uniform field-free tabulated gas in an r-cylinder (axis + wall) stays at rest, max\|v_r\| < 1e-10 c_s (geometric source carries the table p_gas) | conservation identities; table round trip; exact static equilibrium | self |
 
 ## Circuit drive (ADR-0005)
 

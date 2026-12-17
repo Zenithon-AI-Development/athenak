@@ -486,8 +486,10 @@ void Coordinates::CoordSrcTermsMHDCyl(const DvceArray5D<Real> &w0,
   auto &size = pmy_pack->pmb->mb_size;
   auto csys = coord_system;
   bool is_ideal = eos.is_ideal;
+  bool is_tab = eos.is_tabulated && eos.tab_p_in_flux;   // table p only where LLF has it
   Real gm1 = eos.gamma - 1.0;
   Real iso_cs = eos.iso_cs;
+  auto eos_d = eos;   // by-value copy into the kernel (holds the table View handles)
   int nmb1 = pmy_pack->nmb_thispack - 1;
 
   par_for("coord_src_mhd_cyl", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
@@ -499,7 +501,18 @@ void Coordinates::CoordSrcTermsMHDCyl(const DvceArray5D<Real> &w0,
 
     Real rho  = w0(m,IDN,k,j,i);
     Real vphi = w0(m,IVY,k,j,i);
-    Real pgas = (is_ideal) ? gm1*w0(m,IEN,k,j,i) : iso_cs*iso_cs*rho;
+    // gas pressure: the SAME closure the radial flux carries, so a uniform static state
+    // is held to round-off.  tabulated_3t (#282): p_gas = p_ele(T_e) + p_ion(T_i) from
+    // the table at (rho, e_int, e_ele), exactly what the LLF flux uses (e_ele rides the
+    // first passive scalar, primitive e_ele/rho at row IEN+1); is_ideal is false there,
+    // so the ideal/isothermal branch would give p_gas = 0.  With HLLE/HLLD the tabulated
+    // flux carries p = 0 (iso_cs = 0, warned in mhd.cpp), so the source keeps p = 0 too.
+    Real pgas;
+    if (is_tab) {
+      pgas = eos_d.TabulatedGasPressure(rho, w0(m,IEN,k,j,i), rho*w0(m,IEN+1,k,j,i));
+    } else {
+      pgas = (is_ideal) ? gm1*w0(m,IEN,k,j,i) : iso_cs*iso_cs*rho;
+    }
 
     // cell-centered field components (IBX=B_r, IBY=B_phi, IBZ=B_z)
     Real br = bcc(m,IBX,k,j,i);

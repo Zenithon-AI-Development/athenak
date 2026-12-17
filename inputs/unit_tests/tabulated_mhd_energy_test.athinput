@@ -44,6 +44,9 @@ nx1       = 64         # Number of cells in each MeshBlock, X1-dir
 nx2       = 1          # Number of cells in each MeshBlock, X2-dir
 nx3       = 1          # Number of cells in each MeshBlock, X3-dir
 
+<coord>
+system    = cartesian  # overridden to cylindrical by the #282 static leg
+
 <time>
 evolution  = dynamic   # dynamic/kinematic/static
 integrator = rk2       # time integration algorithm
