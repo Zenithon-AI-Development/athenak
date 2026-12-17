@@ -1,0 +1,97 @@
+# AthenaK input for the alpha-particle energy transport test
+# (unit_tests/hed_alpha_test, issue #240; srcterms/hed_sources.hpp, alpha_operator.hpp).
+#
+# A static, uniform, heavy (so it barely moves when heated) gas carries an alpha energy
+# density E_a in passive scalar 0 with a manufactured profile; <alpha> diffuses and
+# deposits it.  The wrapper (test_unit_hed_alpha_cpu.py) sets the profile, geometry and
+# models per leg and checks the result against the analytic modes.  The default deck is
+# the Cartesian cosine leg with constant D and tau; the gas is cold, so nothing burns.
+
+<comment>
+problem   = alpha energy transport test (#240)
+
+<job>
+basename  = hed_alpha_test
+
+<mesh>
+nghost    = 2
+nx1       = 64
+x1min     = 0.0
+x1max     = 1.0
+ix1_bc    = periodic
+ox1_bc    = periodic
+
+nx2       = 1
+x2min     = 0.0
+x2max     = 0.5
+ix2_bc    = periodic
+ox2_bc    = periodic
+
+nx3       = 1
+x3min     = 0.0
+x3max     = 1.0
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<meshblock>
+nx1       = 64
+nx2       = 1
+nx3       = 1
+
+<coord>
+system    = cartesian
+
+<units>
+length_cgs   = 1.0
+density_cgs  = 1.0
+velocity_cgs = 1.0
+
+<time>
+evolution  = dynamic
+integrator = rk2
+cfl_number = 0.3
+nlim       = -1
+tlim       = 0.5
+dt_max     = 0.01      # fixed step (the CFL step of the heavy gas is far larger)
+ndiag      = 1000
+
+<mhd>
+eos         = ideal
+reconstruct = plm
+rsolver     = hlld
+gamma       = 1.6666666666666667
+nscalars    = 1        # scalar 0 = E_alpha (ideal single-fluid legs)
+ele_pdv     = false
+
+<burn>
+fuel        = dt
+d_fraction  = 0.5
+ideal_t_kev = 1.0e-6   # cold: T_i far below 0.2 keV, nothing burns
+f_ele       = 0.0
+fuel_scalar = -1
+t_min_kev   = 0.2
+
+<alpha>
+alpha_scalar = 0
+f_ele        = 0.0
+tau_model    = constant
+tau          = 0.4
+coulomb_log  = 7.0
+diff_model   = constant
+diff_coef    = 0.05
+flux_limit   = true
+
+<problem>
+user_hist = true
+rho0      = 1.0e6
+p0        = 1.0
+fele0     = 0.0
+profile   = cos
+a_mean    = 1.0
+a_amp     = 0.5
+
+<output1>
+file_type   = hst
+user_hist_only = true
+dt          = 0.05
+data_format = %.15e

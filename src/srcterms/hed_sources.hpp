@@ -42,6 +42,22 @@
 //!    history): neutron yield, deposited energy, and the Eq. 24 burn-weighted <T_i>,
 //!    <p>, <rho> numerators with the neutron production rate as weight.
 //!
+//!  * `<alpha>` (#240, Ellison sec. 2.1.1/3.6): alpha-particle energy transport.  With
+//!    the block on, the DT alpha energy (3.52 MeV per reaction) made by <burn> goes into
+//!    an alpha energy density E_a (a passive scalar, so it is advected and remapped with
+//!    the gas) instead of depositing locally.  Each step E_a diffuses,
+//!        dE_a/dt = div(D grad E_a)   (RKL2, alpha_operator.hpp, flux-limited),
+//!    then deposits at the analytic rate E_a/tau_E (exact exponential over dt), with a
+//!    user-defined electron fraction f_ele.  tau_E: half the Spitzer electron-drag
+//!    slowing-down time tau_s (energy loss rate 2/tau_s; default) or a constant;
+//!    D: v_a^2 tau_s/3 with the mean free path capped at mfp_max (default), a constant,
+//!    or none.  n_e = rho/m_fuel everywhere (the pusher is treated as fuel-like) and
+//!    ln Lambda is a constant knob.  Physical boundaries are insulated (no alpha
+//!    escape).  With alpha on, the history column edep_tn counts ALL charged-product
+//!    energy made, including the alpha energy still in flight (E_alpha).  The paper
+//!    gives no formulas for its model (this matches the model class, not FLASH's exact
+//!    rates).
+//!
 //!  DISCRETISATION.  Each cell receives q times its exact VOLUME-overlap fraction with
 //!  the cylinder (radial overlap in r^2 measure, axial overlap in z) times the exact
 //!  TIME-overlap of the step [t, t+dt] with the window.  Hence the deposited energy is
@@ -72,6 +88,9 @@ class ParameterInput;
 struct HistoryData;
 namespace mhd {
 class MHD;
+}
+namespace parabolic {
+class ParabolicIntegrator;
 }
 
 namespace hed {
@@ -150,6 +169,25 @@ struct BurnTally {
 };
 
 //----------------------------------------------------------------------------------------
+//! \struct AlphaParams
+//! \brief Parameters of the alpha-particle energy transport (#240).
+struct AlphaParams {
+  int scalar = -1;          //!< passive scalar holding the alpha energy density E_a
+  Real f_ele = 0.0;         //!< fraction of the deposited alpha energy to the electrons
+  bool tau_spitzer = true;  //!< tau from the Spitzer electron drag (else constant)
+  Real tau = 0.0;           //!< constant ENERGY deposition time [code time]
+  Real lnlam = 7.0;         //!< Coulomb logarithm of the alpha-electron drag
+  Real tau_floor = 0.0;     //!< lower clamp on tau [code time]
+  Real tau_cap = 1.0e30;    //!< upper clamp on tau_s [code time]
+  Real mfp_max = 0.0;       //!< cap on the alpha mean free path v_a tau_s [code length]
+  int d_model = 1;          //!< 0 constant D, 1 slowing-down D = v_a^2 tau/3, 2 none
+  Real diff = 0.0;          //!< constant D [code length^2/time]
+  Real v_alpha = 0.0;       //!< 3.52 MeV alpha speed [code velocity]
+};
+
+class AlphaDiffusionOperator;
+
+//----------------------------------------------------------------------------------------
 //! \class HEDSources
 //! \brief Owner of the gated operator-split HED energy sources.  See the file comment.
 class HEDSources {
@@ -157,13 +195,14 @@ class HEDSources {
   //! \brief Built from the MHD constructor (pp->pmhd is not yet set there, so the
   //! owning package is passed explicitly).
   HEDSources(MeshBlockPack *pp, mhd::MHD *pmhd, ParameterInput *pin);
+  ~HEDSources();
 
   //! \brief True when any HED source block exists in the input (the MHD package builds
   //! the object, and registers its task, only then).
   static bool Enabled(ParameterInput *pin);
 
   //! \brief Apply every enabled source over the step [t, t+dt] to the active cells.
-  void Apply(Real t, Real dt);
+  void Apply(Real t, Real dt, const parabolic::ParabolicIntegrator &integ);
 
   //! \brief Append the burn history columns (#239); collective over MPI ranks.
   void AppendBurnHistory(HistoryData *pdata);
@@ -180,14 +219,25 @@ class HEDSources {
   BurnParams burn;
   BurnTally burn_tally;
 
+  bool alpha_on = false;
+  AlphaParams alpha;
+  //! \brief Rank-LOCAL running total of the alpha energy deposited into the plasma.
+  Real edep_alpha = 0.0;
+
   // The per-source kernels are public only because nvcc forbids an extended
   // __host__ __device__ lambda inside a private/protected member function.
   void ApplyPreheat(Real t, Real dt);
   void ApplyBurn(Real dt);
+  void AlphaCoefficients();
+  void ApplyAlpha(Real dt, const parabolic::ParabolicIntegrator &integ);
 
  private:
   MeshBlockPack *pmy_pack;
   bool has_ele_ = false;   //!< scalar 0 is the 3T electron energy e_ele
+  DvceArray5D<Real> alpha_d_;     //!< cell D (incl. ghosts) [code]
+  DvceArray5D<Real> alpha_tau_;   //!< cell energy deposition time tau_E [code]
+  DvceArray5D<Real> alpha_e_;     //!< one-variable E_a work copy for the RKL2 step
+  AlphaDiffusionOperator *palpha_op_ = nullptr;
 };
 
 }  // namespace hed

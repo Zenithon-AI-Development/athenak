@@ -9,6 +9,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -26,6 +27,8 @@
 #if MPI_PARALLEL_ENABLED
 #include <mpi.h>
 #endif
+#include "driver/parabolic_integrator.hpp"
+#include "srcterms/alpha_operator.hpp"
 #include "srcterms/bosch_hale.hpp"
 #include "srcterms/hed_sources.hpp"
 #include "eos/eos_table_3t.hpp"
@@ -54,7 +57,8 @@ bool UnitsGiven(MeshBlockPack *pp, ParameterInput *pin) {
 //! \fn HEDSources::Enabled
 
 bool HEDSources::Enabled(ParameterInput *pin) {
-  return pin->DoesBlockExist("preheat") || pin->DoesBlockExist("burn");
+  return pin->DoesBlockExist("preheat") || pin->DoesBlockExist("burn") ||
+         pin->DoesBlockExist("alpha");
 }
 
 //----------------------------------------------------------------------------------------
@@ -239,18 +243,111 @@ HEDSources::HEDSources(MeshBlockPack *pp, mhd::MHD *pmhd, ParameterInput *pin) :
     burn.time_s  = u_len/u_vel;
     burn.prs_cgs = u_rho*u_vel*u_vel;
   }
+
+  if (pin->DoesBlockExist("alpha")) {
+    if (!burn_on) {
+      HedFatal(__LINE__, "<alpha> transports the DT alpha energy made by <burn>: add a "
+                         "<burn> block (it also supplies the units and temperatures)");
+    }
+    alpha_on = true;
+    alpha.scalar = pin->GetInteger("alpha", "alpha_scalar");
+    if (alpha.scalar < 0 || alpha.scalar >= pmhd->nscalars ||
+        (alpha.scalar == 0 && has_ele) || alpha.scalar == burn.fuel_scalar) {
+      HedFatal(__LINE__, "<alpha> alpha_scalar must be a free passive scalar (not e_ele "
+                         "or the fuel tracer)");
+    }
+    alpha.f_ele = pin->GetOrAddReal("alpha", "f_ele", has_ele ? 1.0 : 0.0);
+    if (alpha.f_ele < 0.0 || alpha.f_ele > 1.0) {
+      HedFatal(__LINE__, "<alpha> f_ele must lie in [0, 1]");
+    }
+    if (alpha.f_ele > 0.0 && !has_ele) {
+      HedFatal(__LINE__, "<alpha> f_ele > 0 needs the electron channel (eos="
+                         "tabulated_3t or <mhd> ele_pdv=true)");
+    }
+    // slowing-down (deposition) time: constant [code time] or the Spitzer electron-drag
+    // time of a 3.52 MeV alpha (needs T_e and n_e from the background)
+    std::string tm = pin->GetOrAddString("alpha", "tau_model", "spitzer");
+    if (tm == "constant") {
+      alpha.tau_spitzer = false;
+      alpha.tau = pin->GetReal("alpha", "tau");
+      if (!(alpha.tau > 0.0)) { HedFatal(__LINE__, "<alpha> tau must be > 0"); }
+    } else if (tm == "spitzer") {
+      alpha.tau_spitzer = true;
+    } else {
+      HedFatal(__LINE__, "<alpha> tau_model must be constant|spitzer");
+    }
+    alpha.lnlam = pin->GetOrAddReal("alpha", "coulomb_log", 7.0);
+    alpha.tau_floor = pin->GetOrAddReal("alpha", "tau_floor", 0.0);
+    alpha.tau_cap = pin->GetOrAddReal("alpha", "tau_cap", 1.0e30);
+    // diffusion coefficient: constant [code], or the slowing-down estimate
+    // D = v_a^2 tau / 3 (mean free path v_a tau); `none` = local deposition only
+    std::string dm = pin->GetOrAddString("alpha", "diff_model", "slowing");
+    if (dm == "constant") {
+      alpha.d_model = 0;
+      alpha.diff = pin->GetReal("alpha", "diff_coef");
+      if (alpha.diff < 0.0) { HedFatal(__LINE__, "<alpha> diff_coef must be >= 0"); }
+    } else if (dm == "slowing") {
+      alpha.d_model = 1;
+    } else if (dm == "none") {
+      alpha.d_model = 2;
+    } else {
+      HedFatal(__LINE__, "<alpha> diff_model must be constant|slowing|none");
+    }
+    // 3.52 MeV alpha speed, in code units, for the D estimate and the flux limiter
+    const Real m_alpha = 6.6446573e-24;
+    const Real v_cgs = std::sqrt(2.0*3.52*1.602176634e-6/m_alpha);
+    alpha.v_alpha = v_cgs*burn.time_s/burn.len_cgs;
+    bool limit = pin->GetOrAddBoolean("alpha", "flux_limit", true);
+    auto &msz = pp->pmesh->mesh_size;
+    Real lmax = fmax(msz.x1max - msz.x1min, msz.x3max - msz.x3min);
+    if (pp->pcoord->coord_system != CoordSystem::cylindrical) {
+      lmax = fmax(lmax, msz.x2max - msz.x2min);
+    }
+    alpha.mfp_max = pin->GetOrAddReal("alpha", "mfp_max", lmax);
+    if (!(alpha.mfp_max > 0.0)) { HedFatal(__LINE__, "<alpha> mfp_max must be > 0"); }
+    // axisymmetric (default for a cylindrical thin wedge, nx2 < 8): no azimuthal alpha
+    // flux, so the axis cells' tiny r dphi does not set the RKL2 stage count
+    bool axi_def = (pp->pcoord->coord_system == CoordSystem::cylindrical) &&
+                   (pp->pmesh->mesh_indcs.nx2 < 8);
+    bool axisym = pin->GetOrAddBoolean("alpha", "axisymmetric", axi_def);
+    int max_stages = pin->GetOrAddInteger("alpha", "max_stages", 20000);
+    const int nmbm = std::max(pp->nmb_thispack, pp->pmesh->nmb_maxperrank);
+    const int ncells1 = pp->pmesh->mb_indcs.nx1 + 2*pp->pmesh->mb_indcs.ng;
+    const int ncells2 = (pp->pmesh->mb_indcs.nx2 > 1) ?
+                        pp->pmesh->mb_indcs.nx2 + 2*pp->pmesh->mb_indcs.ng : 1;
+    const int ncells3 = (pp->pmesh->mb_indcs.nx3 > 1) ?
+                        pp->pmesh->mb_indcs.nx3 + 2*pp->pmesh->mb_indcs.ng : 1;
+    Kokkos::realloc(alpha_d_, nmbm, 1, ncells3, ncells2, ncells1);
+    Kokkos::realloc(alpha_tau_, nmbm, 1, ncells3, ncells2, ncells1);
+    if (alpha.d_model != 2) {
+      Kokkos::realloc(alpha_e_, nmbm, 1, ncells3, ncells2, ncells1);
+      palpha_op_ = new AlphaDiffusionOperator(pp, pin, alpha_e_, 0, alpha_d_,
+                                              limit ? alpha.v_alpha : 0.0, axisym,
+                                              max_stages);
+    }
+  }
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn HEDSources::~HEDSources
+
+HEDSources::~HEDSources() {
+  if (palpha_op_ != nullptr) { delete palpha_op_; }
 }
 
 //----------------------------------------------------------------------------------------
 //! \fn HEDSources::Apply
 
-void HEDSources::Apply(Real t, Real dt) {
+void HEDSources::Apply(Real t, Real dt, const parabolic::ParabolicIntegrator &integ) {
   // burn first among the HED sources.  On the tabulated path T_i and p come from the
   // temperatures cached by the last ConsToPrim (start of step); on the ideal path from
   // the live u0, which operator-split tasks earlier in before_timeintegrator (Strang
   // half, FLD, conduction) may already have updated.  Either way T_i is frozen over the
-  // step: a first-order (Lie) error, the same order as the splitting itself.
+  // step: a first-order (Lie) error, the same order as the splitting itself.  The alpha
+  // coefficients are evaluated from the same pre-burn state.
+  if (alpha_on) { AlphaCoefficients(); }
   if (burn_on) { ApplyBurn(dt); }
+  if (alpha_on) { ApplyAlpha(dt, integ); }
   if (preheat_on) { ApplyPreheat(t, dt); }
 }
 
@@ -351,6 +448,7 @@ void HEDSources::ApplyBurn(Real dt) {
   const Real len3 = p.len_cgs*p.len_cgs*p.len_cgs;
   const Real dt_s = dt*p.time_s;
   const Real e_fac = p.time_s/p.prs_cgs;           // (erg/cc/s) -> code energy/time
+  const int ia = alpha_on ? (nmhd + alpha.scalar) : -1;
 
   const int ni   = (ie - is + 1);
   const int nji  = (je - js + 1)*ni;
@@ -409,8 +507,13 @@ void HEDSources::ApplyBurn(Real dt) {
     Real pow_c = r_dt*q_dt + r_ddn*q_ddn + r_ddp*q_ddp;
     if (!(rate_n > 0.0)) { return; }
     Real de = pow_c*e_fac*dt;                       // code energy density
-    u0(m,IEN,k,j,i) += de;
-    if (p.f_ele > 0.0) { u0(m,nmhd,k,j,i) += p.f_ele*de; }
+    // alpha-on (#240): the DT alpha energy enters the alpha energy density (transported
+    // and deposited by ApplyAlpha); the other charged products deposit locally
+    Real de_a = (ia >= 0) ? r_dt*q_dt*e_fac*dt : 0.0;
+    Real de_loc = de - de_a;
+    u0(m,IEN,k,j,i) += de_loc;
+    if (p.f_ele > 0.0) { u0(m,nmhd,k,j,i) += p.f_ele*de_loc; }
+    if (ia >= 0) { u0(m,ia,k,j,i) += de_a; }
 
     Real x1min = size.d_view(m).x1min;
     Real x1max = size.d_view(m).x1max;
@@ -481,7 +584,194 @@ void HEDSources::AppendBurnHistory(HistoryData *pdata) {
   pdata->hdata[n0+3] = (root && w > 0.0) ? glb[3]/w : 0.0;
   pdata->hdata[n0+4] = (root && w > 0.0) ? glb[4]/w : 0.0;
   pdata->hdata[n0+5] = (root && w > 0.0) ? glb[5]/w : 0.0;
+  if (alpha_on) {
+    // alpha energy still in flight (sum E_a dV) and deposited so far, full turn
+    auto &indcs = pmy_pack->pmesh->mb_indcs;
+    const int is = indcs.is, ie = indcs.ie, js = indcs.js, je = indcs.je;
+    const int ks = indcs.ks, ke = indcs.ke, nx1 = indcs.nx1;
+    auto u0 = pmy_pack->pmhd->u0;
+    auto &size = pmy_pack->pmb->mb_size;
+    auto csys = pmy_pack->pcoord->coord_system;
+    const int ia = pmy_pack->pmhd->nmhd + alpha.scalar;
+    const int nmb1 = pmy_pack->nmb_thispack - 1;
+    Real ea = 0.0;
+    Kokkos::parallel_reduce("hed_alpha_hist",
+      Kokkos::MDRangePolicy<Kokkos::Rank<4>>({0,ks,js,is},{nmb1+1,ke+1,je+1,ie+1}),
+      KOKKOS_LAMBDA(const int m, const int k, const int j, const int i, Real &l) {
+        Real rm = LeftEdgeX(i  -is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
+        Real rp = LeftEdgeX(i+1-is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
+        l += u0(m,ia,k,j,i)*CellVolume(csys, size.d_view(m).dx1, size.d_view(m).dx2,
+                                       size.d_view(m).dx3, rm, rp);
+      }, Kokkos::Sum<Real>(ea));
+    Real glba[2] = {ea, edep_alpha};
+#if MPI_PARALLEL_ENABLED
+    Real loca[2] = {ea, edep_alpha};
+    MPI_Allreduce(loca, glba, 2, MPI_ATHENA_REAL, MPI_SUM, MPI_COMM_WORLD);
+#endif
+    int na = pdata->nhist;
+    if (na + 2 > NHISTORY_VARIABLES) {
+      HedFatal(__LINE__, "alpha history: too many history columns (NHISTORY_VARIABLES)");
+    }
+    pdata->nhist = na + 2;
+    pdata->label[na+0] = "E_alpha";
+    pdata->label[na+1] = "edep_a";
+    pdata->hdata[na+0] = root ? scale*glba[0] : 0.0;
+    pdata->hdata[na+1] = root ? scale*glba[1] : 0.0;
+  }
   for (int n=pdata->nhist; n<NHISTORY_VARIABLES; ++n) { pdata->hdata[n] = 0.0; }
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn HEDSources::AlphaCoefficients
+//! \brief Cell-centred alpha ENERGY-deposition time tau_E and diffusion coefficient D
+//!  (code units) from the pre-step background, on the ACTIVE cells; D then gets
+//!  consistent ghost values from the operator's own exchange (so both sides of a block
+//!  face use the same face D).  With tau_model = spitzer the momentum slowing-down time
+//!  of a fast alpha (Z_a = 2) on the electrons of a hydrogenic plasma
+//!  (n_e = n_ion = rho/m_fuel) is, in cgs,
+//!      tau_s = 3 m_a (k T_e)^(3/2) / (4 sqrt(2 pi) sqrt(m_e) n_e Z_a^2 e^4 ln Lambda)
+//!  (Stix 1972; NRL formulary fast-ion limit).  Its ENERGY loss rate is 2/tau_s
+//!  (dE/dt = -2E/tau_s; the ion-drag term (E_c/E)^1.5 is neglected), so tau_E =
+//!  tau_s/2.  The slowing-down range is v_a tau_s; D = v_a^2 tau_s/3, with the mean
+//!  free path v_a tau_s capped at <alpha> mfp_max (default: the largest mesh extent).
+
+void HEDSources::AlphaCoefficients() {
+  const AlphaParams a = alpha;
+  const BurnParams p = burn;
+  auto *pmhd = pmy_pack->pmhd;
+  auto u0 = pmhd->u0;
+  auto b0 = pmhd->b0;
+  const int nmhd = pmhd->nmhd;
+  const bool tab = pmhd->peos->eos_data.is_tabulated;
+  const bool has_ele = has_ele_;
+  const Real gm1 = pmhd->peos->eos_data.gamma - 1.0;
+  auto te_d = pmhd->derived_te;
+  auto dcoef = alpha_d_;
+  auto tau = alpha_tau_;
+  auto &indcs = pmy_pack->pmesh->mb_indcs;
+  const int is = indcs.is, ie = indcs.ie, js = indcs.js, je = indcs.je;
+  const int ks = indcs.ks, ke = indcs.ke;
+  const int nmb1 = pmy_pack->nmb_thispack - 1;
+  // cgs constants
+  const Real m_a = 6.6446573e-24, m_e = 9.1093837e-28, e_c = 4.80320471e-10;
+  const Real kev = 1.602176634e-9;
+  const Real cfac = 3.0*m_a/(4.0*std::sqrt(2.0*M_PI)*std::sqrt(m_e)*4.0*e_c*e_c*e_c*e_c
+                             *a.lnlam);
+  par_for("alpha_coef", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
+  KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+    Real rho = u0(m,IDN,k,j,i);
+    Real t_s = a.tau_cap;                 // momentum slowing-down time [code]
+    Real t_e = a.tau;                     // energy deposition time [code] (constant)
+    if (a.tau_spitzer) {
+      Real te_kev = 0.0;
+      if (tab) {
+        te_kev = 1.0e-3*te_d(m,0,k,j,i);
+      } else if (rho > 0.0) {
+        Real eint;
+        if (has_ele) {
+          eint = u0(m,nmhd,k,j,i);
+        } else {
+          Real bx = 0.5*(b0.x1f(m,k,j,i) + b0.x1f(m,k,j,i+1));
+          Real by = 0.5*(b0.x2f(m,k,j,i) + b0.x2f(m,k,j+1,i));
+          Real bz = 0.5*(b0.x3f(m,k,j,i) + b0.x3f(m,k+1,j,i));
+          Real kin = 0.5*(u0(m,IM1,k,j,i)*u0(m,IM1,k,j,i)
+                          + u0(m,IM2,k,j,i)*u0(m,IM2,k,j,i)
+                          + u0(m,IM3,k,j,i)*u0(m,IM3,k,j,i))/rho;
+          eint = u0(m,IEN,k,j,i) - kin - 0.5*(bx*bx + by*by + bz*bz);
+        }
+        te_kev = p.ideal_t_kev*gm1*fmax(eint, 0.0)/rho;
+      }
+      Real ne = fmax(rho, 0.0)*p.rho_cgs/p.mass_per_ion;
+      Real kt = te_kev*kev;
+      if (ne > 0.0) { t_s = cfac*kt*Kokkos::sqrt(kt)/ne/p.time_s; }
+      t_s = fmin(fmax(t_s, a.tau_floor), a.tau_cap);
+      t_e = 0.5*t_s;
+    } else {
+      t_s = 2.0*t_e;
+    }
+    tau(m,0,k,j,i) = fmax(t_e, 1.0e-300);
+    Real d = 0.0;
+    if (a.d_model == 0) {
+      d = a.diff;
+    } else if (a.d_model == 1 && rho > 0.0) {
+      Real mfp = fmin(a.v_alpha*t_s, a.mfp_max);
+      d = a.v_alpha*mfp/3.0;
+    }
+    dcoef(m,0,k,j,i) = d;
+  });
+  if (palpha_op_ != nullptr) { palpha_op_->SyncCoefficient(dcoef); }
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn HEDSources::ApplyAlpha
+//! \brief Advance the alpha energy over dt: (1) diffusion by the RKL2 operator (D
+//!  frozen);
+//!  (2) exact exponential deposition E_a -> E_a exp(-dt/tau), the released energy going
+//!  to the plasma (IEN; f_ele of it also to e_ele).  Both steps are exact or
+//!  conservative, so sum(IEN + E_a) dV is unchanged to round-off (insulated box).
+
+void HEDSources::ApplyAlpha(Real dt, const parabolic::ParabolicIntegrator &integ) {
+  auto *pmhd = pmy_pack->pmhd;
+  if (palpha_op_ != nullptr) {
+    // diffuse a dedicated one-variable copy of E_a, so the RKL2 recursion never touches
+    // (and never perturbs) the other conserved components
+    auto u0 = pmhd->u0;
+    auto ea = alpha_e_;
+    const int iac = pmhd->nmhd + alpha.scalar;
+    const int nmb1 = pmy_pack->nmb_thispack - 1;
+    const int n3 = ea.extent_int(2), n2 = ea.extent_int(3), n1 = ea.extent_int(4);
+    par_for("alpha_copy_in", DevExeSpace(), 0, nmb1, 0, n3-1, 0, n2-1, 0, n1-1,
+    KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+      ea(m,0,k,j,i) = u0(m,iac,k,j,i);
+    });
+    parabolic::OperatorSplitStep(integ, *palpha_op_, ea, dt);
+    auto &ind = pmy_pack->pmesh->mb_indcs;
+    par_for("alpha_copy_out", DevExeSpace(), 0, nmb1, ind.ks, ind.ke, ind.js, ind.je,
+            ind.is, ind.ie,
+    KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+      u0(m,iac,k,j,i) = ea(m,0,k,j,i);
+    });
+  }
+  auto &indcs = pmy_pack->pmesh->mb_indcs;
+  const int is = indcs.is, ie = indcs.ie;
+  const int js = indcs.js, je = indcs.je;
+  const int ks = indcs.ks, ke = indcs.ke;
+  const int nx1 = indcs.nx1;
+  const int nmb = pmy_pack->nmb_thispack;
+  auto &size = pmy_pack->pmb->mb_size;
+  auto csys = pmy_pack->pcoord->coord_system;
+  auto u0 = pmhd->u0;
+  auto tau = alpha_tau_;
+  const int nmhd = pmhd->nmhd;
+  const int ia = nmhd + alpha.scalar;
+  const Real fe = alpha.f_ele;
+  const int ni   = (ie - is + 1);
+  const int nji  = (je - js + 1)*ni;
+  const int nkji = (ke - ks + 1)*nji;
+  Real s_dep = 0.0;
+  Kokkos::parallel_reduce("hed_alpha_dep",
+  Kokkos::RangePolicy<>(DevExeSpace(), 0, nmb*nkji),
+  KOKKOS_LAMBDA(const int idx, Real &ld) {
+    int m = idx/nkji;
+    int kji = idx - m*nkji;
+    int k = kji/nji;
+    int ji = kji - k*nji;
+    int j = ji/ni;
+    int i = (ji - j*ni) + is;
+    j += js;
+    k += ks;
+    Real ea = u0(m,ia,k,j,i);
+    if (!(ea > 0.0)) { return; }
+    Real de = ea*(-Kokkos::expm1(-dt/tau(m,0,k,j,i)));
+    u0(m,ia,k,j,i) = ea - de;
+    u0(m,IEN,k,j,i) += de;
+    if (fe > 0.0) { u0(m,nmhd,k,j,i) += fe*de; }
+    Real rm = LeftEdgeX(i  -is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
+    Real rp = LeftEdgeX(i+1-is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
+    ld += de*CellVolume(csys, size.d_view(m).dx1, size.d_view(m).dx2,
+                        size.d_view(m).dx3, rm, rp);
+  }, Kokkos::Sum<Real>(s_dep));
+  edep_alpha += s_dep;
 }
 
 }  // namespace hed
