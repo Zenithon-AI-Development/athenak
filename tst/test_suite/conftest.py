@@ -29,6 +29,7 @@ import os
 
 import pytest
 
+import test_suite.testutils as testutils
 import test_suite.verification.scorecard as scorecard
 import test_suite.verification.scorecard_ratchet as ratchet
 
@@ -45,6 +46,43 @@ RATCHET_UPDATE_ENV = "ATHENAK_UPDATE_SCORECARD_RATCHET"
 _RATCHET_VIOLATIONS = []
 
 
+# ---------------------------------------------------------------------------------------
+# pytest-xdist (#275).  ``pytest -n N`` runs tests in N worker processes.  Each worker
+# runs from its own run dir and builds into its own pgen/unit dirs (testutils.per_worker),
+# and the scorecard rows each worker records -- in its own process, so the controller's
+# registry would otherwise stay EMPTY and the #228 ratchet would read that as "every row
+# disappeared" -- travel to the controller in the worker's ``workeroutput`` and are merged
+# there before the controller's pytest_sessionfinish runs the ratchet once over the full
+# set.  Workers never run the ratchet themselves (each holds only a slice of the rows).
+# ---------------------------------------------------------------------------------------
+_WORKER_ROWS_KEY = "athenak_scorecard_rows"
+
+
+def _is_xdist_worker(config):
+    return hasattr(config, "workerinput")
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node, error):
+    """Controller side: merge one finished worker's scorecard rows (#275)."""
+    payload = getattr(node, "workeroutput", None) or {}
+    # pop: xdist can report one node down twice (e.g. after a KeyboardInterrupt)
+    rows = payload.pop(_WORKER_ROWS_KEY, None) or []
+    scorecard.extend(scorecard.ScorecardRow.from_dict(d) for d in rows)
+
+
+def _sort_merged_rows():
+    """Order merged rows on every field: workers finish in any order, and a fully keyed
+    sort keeps the rendered table independent of scheduling.  check() is
+    order-insensitive and update_file() writes its own order, so the ratchet verdict
+    and the ratchet file do not depend on it.  The committed snapshot
+    (verification/scorecard.txt) is in serial recording order, so regenerate it with a
+    serial run."""
+    scorecard.set_rows(sorted(scorecard.rows(), key=lambda r: (
+        r.benchmark, r.observable, r.verdict, bool(r.binding), str(r.sim),
+        str(r.note))))
+
+
 def pytest_sessionstart(session):
     """Start every session with an empty scorecard (run_test_suite.py may call
     pytest.main several times in one process: --cpu then --gpu)."""
@@ -54,6 +92,15 @@ def pytest_sessionstart(session):
 
 def pytest_sessionfinish(session, exitstatus=0):
     """Enforce (or regenerate) the committed scorecard ratchet at session end (#228)."""
+    cfg = getattr(session, "config", None)
+    if cfg is not None and _is_xdist_worker(cfg):
+        # #275: hand this worker's rows to the controller; the ratchet runs there.
+        # (A crashed worker sends no workeroutput: its rows are then missing and the
+        # ratchet reports them as disappeared, on top of the crash itself.)
+        cfg.workeroutput[_WORKER_ROWS_KEY] = [r.to_dict() for r in scorecard.rows()]
+        return
+    if cfg is not None and getattr(cfg.option, "numprocesses", None):
+        _sort_merged_rows()
     rows = scorecard.rows()
     if os.environ.get(RATCHET_UPDATE_ENV) == "1":
         if not rows:
@@ -110,6 +157,8 @@ HEAVY_TEST_MODULES = {
 
 
 def pytest_configure(config):
+    if _is_xdist_worker(config):
+        testutils.enter_worker_run_dir()   # #275: per-worker cwd (tst/build/src__gwN)
     config.addinivalue_line(
         "markers",
         "heavy: long-running simulation test; excluded from the fast per-PR CI tier, "
@@ -126,6 +175,8 @@ def pytest_collection_modifyitems(config, items):
 
 def pytest_terminal_summary(terminalreporter, exitstatus=None, config=None):
     """Render the experiment-anchoring scorecard once, at end of session."""
+    if config is not None and _is_xdist_worker(config):
+        return   # #275: a worker holds only a slice; the controller renders the merge
     rows = scorecard.rows()
     if not rows:
         return

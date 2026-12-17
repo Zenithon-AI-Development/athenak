@@ -85,7 +85,7 @@ bin_dir = os.path.join(testutils.pgen_run_dir("maglif"), "bin")
 # binary; a parent-level reconfigure does NOT switch Kokkos's backend from Serial to Cuda
 # (the kokkos sub-config is sticky), so a GPU run in a CPU-contaminated dir would silently
 # run on the host.  Force a CLEAN build dir so the CUDA backend is configured fresh.
-build_dir = os.path.join(testutils._repo_root(), "tst", "build_pgen", "maglif")
+build_dir = testutils.pgen_build_dir("maglif")
 
 
 def _build_dir_is_cuda():

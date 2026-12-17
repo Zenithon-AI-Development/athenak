@@ -44,7 +44,7 @@ def _profile_br(d):
 def test_maglif_br_history_mpi():
     """BR/R_fuel history on 4 ranks == profile re-integration (global reduction)."""
     repo_root = testutils._repo_root()
-    build_dir = os.path.join(repo_root, "tst", "build_pgen", "maglif_mpi")
+    build_dir = testutils.pgen_build_dir("maglif_mpi")
     run_dir = os.path.join(build_dir, "src")
     hst_file = os.path.join(run_dir, f"{BASENAME}.user.hst")
     bindir = os.path.join(run_dir, "bin")

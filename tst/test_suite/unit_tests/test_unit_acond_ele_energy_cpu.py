@@ -61,9 +61,7 @@ def _run(args, what, input_file=None):
 def _moved(args):
     """Run the built binary (tst/build_unit/<name>/src, as run_unit_test builds it) and
     return (moved_e, moved_i) from its summary line; exit 0 means every check passed."""
-    exe = os.path.join(
-        testutils._repo_root(), "tst", "build_unit", _NAME, "src", "athena"
-    )
+    exe = os.path.join(testutils.unit_build_dir(_NAME), "src", "athena")
     out = subprocess.run(
         [exe, "-i", _deck(_NAME + ".athinput")] + args,
         capture_output=True,

@@ -30,7 +30,7 @@ NRANKS = 4  # 4 MeshBlocks / 4 ranks => every internal block face is a cross-ran
 def test_run_mpi():
     """Build (MPI) + mpirun the multi-block grey-FLD Marshak test; pass iff it exits 0."""
     repo_root = testutils._repo_root()
-    build_dir = os.path.join(repo_root, "tst", "build_unit", NAME + "_mpi")
+    build_dir = testutils.unit_build_dir(NAME + "_mpi")
     input_file = os.path.abspath(
         os.path.join(repo_root, "inputs", "unit_tests", NAME + ".athinput")
     )

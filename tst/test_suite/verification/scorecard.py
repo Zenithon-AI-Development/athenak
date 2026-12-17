@@ -46,6 +46,27 @@ class ScorecardRow:
         self.binding = binding
         self.note = note
 
+    _FIELDS = ("benchmark", "observable", "sim", "experiment", "band", "unit",
+               "verdict", "binding", "note")
+
+    def to_dict(self):
+        """Plain-builtin dict of the row (#275: pytest-xdist workers ship their rows to
+        the controller through execnet, which serializes builtins only, so numpy
+        scalars become float)."""
+        def plain(v):
+            if v is None or isinstance(v, (bool, str)):
+                return v
+            if isinstance(v, (int, float)) or hasattr(v, "__float__"):
+                return float(v)
+            return str(v)
+        return {f: plain(getattr(self, f)) for f in self._FIELDS}
+
+    @classmethod
+    def from_dict(cls, d):
+        """Inverse of to_dict."""
+        return cls(d["benchmark"], d["observable"], d["sim"], d["experiment"], d["band"],
+                   d["unit"], d["verdict"], binding=bool(d["binding"]), note=d["note"])
+
     def _fmt(self, v):
         if v is None:
             return "--"
@@ -78,6 +99,11 @@ def rows():
 def set_rows(rowlist):
     """Replace the registry contents (used by component tests to save/restore state)."""
     _ROWS.clear()
+    _ROWS.extend(rowlist)
+
+
+def extend(rowlist):
+    """Append rows recorded elsewhere (an xdist worker's rows, merged by conftest)."""
     _ROWS.extend(rowlist)
 
 

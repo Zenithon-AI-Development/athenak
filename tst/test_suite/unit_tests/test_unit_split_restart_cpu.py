@@ -24,7 +24,7 @@ NAME = "split_restart_test"
 
 
 def _src_dir():
-    return os.path.join(testutils._repo_root(), "tst", "build_unit", NAME, "src")
+    return os.path.join(testutils.unit_build_dir(NAME), "src")
 
 
 def _fixture():
