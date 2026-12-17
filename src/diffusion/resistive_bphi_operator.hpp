@@ -49,6 +49,26 @@
 #include "athena.hpp"
 #include "driver/parabolic_operator.hpp"
 
+//----------------------------------------------------------------------------------------
+//! \fn Real ResbFaceEta
+//! \brief Face magnetic diffusivity from the two adjacent cell-centred values.  Default
+//! (harmonic == false) is the arithmetic mean, byte-identical to the pre-#207 operator.
+//! With a per-cell eta(rho,Te) (#207) the harmonic mean 2 eta_L eta_R/(eta_L+eta_R) is
+//! used instead: tangential E = eta J is continuous across a material interface while J
+//! jumps, so for piecewise-constant cells the face flux that keeps E continuous is
+//! exactly the harmonic mean (the series-resistor rule).  The arithmetic mean would let
+//! a highly resistive side (corona, vacuum floor) set the face rate and push flux into
+//! a conducting liner at the wrong rate.  Both means agree for equal neighbours.
+KOKKOS_INLINE_FUNCTION
+Real ResbFaceEta(const Real eta_l, const Real eta_r, const bool harmonic) {
+  if (!harmonic) { return 0.5*(eta_l + eta_r); }
+  const Real sum = eta_l + eta_r;
+  // eta_l = eta_r = 0 -> 0 (perfect conductor).  A NaN eta propagates (sum > 0 is
+  // false for NaN, so return sum, which is NaN) instead of silently turning a corrupt
+  // coefficient into a perfect conductor.
+  return (sum > 0.0) ? 2.0*eta_l*eta_r/sum : ((sum == 0.0) ? 0.0 : sum);
+}
+
 // forward declarations
 class MeshBlockPack;
 class MeshBoundaryValuesCC;
@@ -97,6 +117,17 @@ class ResistiveBphiOperator : public parabolic::ParabolicOperator {
   // lvalue reference for mesh_refinement.cpp / load_balance.cpp.
   DvceArray5D<Real> &coarse() { return coarse_; }
 
+  //! \brief Variable-eta mode (#207).  Off by default => the constant-eta operator,
+  //! byte-identical.  On (MHD turns it on with resb_eta_local): (i) the harmonic face
+  //! mean of eta (ResbFaceEta); (ii) on a cylindrical mesh the radial flux is the face
+  //! E_z = eta_f (1/r_f) d(r B_phi)/dr with a plain d/dr difference, i.e. the full
+  //! d_r[eta (1/r) d_r(r B_phi)] curl-curl operator, which is correct for ANY eta(r) (the
+  //! constant-eta (1/r)d_r(r eta d_r B) - eta B/r^2 form drops (d_r eta) B/r); (iii) a
+  //! face-based stability dt, reduced to the MPI-global min so every rank takes the same
+  //! RKL2 stage count on the Lie path.
+  void EnableVariableEta(bool on) { variable_eta_ = on; }
+  bool VariableEta() const { return variable_eta_; }
+
  private:
   MeshBlockPack *pmy_pack;
   DvceArray5D<Real> bphi_;      // the live B_phi field (for the explicit-dt loop)
@@ -111,6 +142,7 @@ class ResistiveBphiOperator : public parabolic::ParabolicOperator {
   // conservative fine->coarse flux correction at AMR/SMR level boundaries (#33); built
   // only on a multilevel mesh, nullptr otherwise -> no-op on a uniform grid.
   MeshBoundaryValuesCC *pbval_flux_;
+  bool variable_eta_ = false;   // #207: variable-eta (harmonic + curl form) mode
 };
 
 #endif  // DIFFUSION_RESISTIVE_BPHI_OPERATOR_HPP_

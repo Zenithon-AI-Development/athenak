@@ -1,0 +1,52 @@
+# AthenaK input file for the cylindrical variable-eta resb operator unit test
+# (unit_tests/resb_curl_form_test, issue #207).  One radial MeshBlock on [0, 2]
+# (axis at r = 0); all checks run in ProblemGenerator::UserProblem and the program exits
+# before any time integration (nlim = tlim = 0).  <hydro> is for grid sizing only.
+
+<comment>
+problem   = variable-eta cylindrical resb curl-curl form (#207)
+
+<job>
+basename  = resb_curl_form_test
+
+<mesh>
+nghost    = 2
+nx1       = 64
+x1min     = 0.0
+x1max     = 2.0
+ix1_bc    = axis
+ox1_bc    = outflow
+
+nx2       = 1
+x2min     = -0.5
+x2max     = 0.5
+ix2_bc    = periodic
+ox2_bc    = periodic
+
+nx3       = 1
+x3min     = -0.5
+x3max     = 0.5
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<coord>
+system    = cylindrical
+
+<meshblock>
+nx1       = 64
+nx2       = 1
+nx3       = 1
+
+<time>
+evolution  = dynamic
+integrator = rk2
+cfl_number = 0.3
+nlim       = 0
+tlim       = 0.0
+parabolic_integrator = sts
+
+<hydro>
+eos         = ideal
+reconstruct = plm
+rsolver     = hllc
+gamma       = 1.666666666666667
