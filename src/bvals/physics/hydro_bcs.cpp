@@ -43,9 +43,21 @@ void MeshBoundaryValues::HydroBCs(MeshBlockPack *ppack, DualArray2D<Real> u_in,
       // apply physical boundaries to inner_x1
       switch (mb_bcs.d_view(m,BoundaryFace::inner_x1)) {
         case BoundaryFlag::reflect:
-        case BoundaryFlag::axis:  // cylindrical r=0 axis: v_r odd, others even (hydro)
           for (int i=0; i<ng; ++i) {
             if (n==(IVX)) {
+              u0(m,n,k,j,is-i-1) = -u0(m,n,k,j,is+i);
+            } else {
+              u0(m,n,k,j,is-i-1) =  u0(m,n,k,j,is+i);
+            }
+          }
+          break;
+        case BoundaryFlag::axis:
+          // cylindrical r=0 axis (#309): the ghost cell at -r is the image of the point
+          // at (r, phi+pi), where e_r and e_phi both reverse, so v_r AND v_phi are odd
+          // (an axisymmetric swirl v_phi = Omega r vanishes on the axis); scalars and v_z
+          // are even.  This matches the field BC (B_r, B_phi odd; bfield_bcs.cpp).
+          for (int i=0; i<ng; ++i) {
+            if (n==(IVX) || n==(IVY)) {
               u0(m,n,k,j,is-i-1) = -u0(m,n,k,j,is+i);
             } else {
               u0(m,n,k,j,is-i-1) =  u0(m,n,k,j,is+i);

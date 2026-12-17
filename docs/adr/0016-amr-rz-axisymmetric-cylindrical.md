@@ -154,3 +154,49 @@ azimuthal-degeneracy waste, no clean axisymmetric reduction).
 `tst/test_suite/cylindrical/test_verify_cyl_field_loop_amr_cpu.py`,
 `tst/inputs/cyl_field_loop_amr.athinput`. Athena++/FLASH reference: ADR-0004 reference map
 (FLASH production MagLIF is 2-D r-z).
+
+---
+
+## Addendum (#309): axis ghosts of the coarse arrays, and the weighting choices
+
+**Axis ghosts of the coarse arrays.** A fine block on the axis (lx1 = 0) whose x3 neighbour
+is coarser prolongs its x3 ghost rows from the coarse arrays, and the min-mod slope at
+i = cis reads `coarse(cis-1)`, the coarse ghost across the axis. Restriction and the
+neighbour exchange fill only cis..cie (+ng away from the axis), and physical boundary
+conditions act on the fine arrays only, so that ghost held a stale value. `ProlongateCC`
+and `ProlongateFC` now first apply the axis parity to the coarse arrays of every axis
+block (`AxisParityCoarseCC/FC`, `src/bvals/prolongation.cpp`): scalars, v_z and B_z even;
+v_r, v_phi, B_r and B_phi odd (the image of (r, phi) across r = 0 is (r, phi + pi), so
+the r and phi vector components change sign, as in `inner_x1 = axis` for the fine
+arrays; Mohseni & Colonius 2000, JCP 157, 787). Each module declares its odd variables in
+`MeshBoundaryValuesCC::axis_odd_mask` (hydro/MHD: IVX and IVY; resb B_phi copy: 0). The
+x1-face B_r ghost uses the face mirror x1f(cis-i-1) = -x1f(cis+i+1). Pinned by
+`test_verify_rz_axis_coarse_ghost_cpu.py`. div(B) was never affected (the shared-face
+split conserves flux for any slope); the stale value only changed the slopes.
+
+**Weighting of the cell-centred resistive B_phi copy (`pmhd->bphi`).** It is restricted
+and prolonged with volume weights, like every cell-centred field in the AMR machinery
+(`RestrictCC` is also used for the operator's own coarse/fine ghost exchange). `b0.x2f`
+is area-weighted (it is a face field; the area weight conserves toroidal flux). The choice is kept on purpose. When resb is coupled to CT
+(`resb_couple_b0 = true`, opt-in; the B1 wedge deck sets it), `ResbSuperstep` re-seeds the
+CC copy from `b0.x2f` before every super-step (`CoupleResbBphiFromB0`, Lie and Strang),
+so the copy's weighting after a regrid does not carry into the solution. Within a
+super-step the operator's coarse/fine ghosts are still set by volume-weighted restriction
+of the copy (`SyncParabolicGhosts`), like every other cell-centred diffused field. In
+uncoupled resb runs the CC copy is the only B_phi that resb evolves and volume weighting
+conserves its volume integral; such runs must not compare the CC copy with `b0.x2f` after
+a regrid.
+
+**Angular momentum through refinement.** Volume weights conserve the integral of the
+conserved variable M_phi = rho v_phi, not the angular momentum r M_phi. This is kept: the
+MagLIF and z-pinch (r,z) decks start with v_phi = 0, and the swirling field-loop deck
+(`cyl_field_loop_rz_amr`, omega = 0.5) is gated on div(B) and mass only. A rotating
+(r,z) problem that needs r M_phi conserved to round-off through regrid would need
+r-weighted restriction of M_phi; open a new issue if one is added.
+
+**Behaviour change (fine-level axis BC).** `inner_x1 = axis` for hydro/MHD now makes
+v_phi odd (it was even, like `reflect`). Results change for (r,z) decks with v_phi != 0
+next to the axis (the `cyl_field_loop_rz_amr` swirl; MagLIF decks with B_z only if
+J_r B_z spins the plasma up). Decks with v_phi = 0 everywhere keep their interior
+values; their v_phi ghosts become -0.0 instead of +0.0. `reflect` is unchanged (only v_r
+odd).

@@ -50,6 +50,7 @@ ResistiveBphiOperator::ResistiveBphiOperator(MeshBlockPack *pp, ParameterInput *
   if (pin != nullptr) {
     pbval_ = new MeshBoundaryValuesCC(pp, pin, false);
     pbval_->InitializeBuffers(nvar);
+    pbval_->axis_odd_mask = 1u;  // #309: B_phi (variable 0) is odd across the r=0 axis
   }
   // coarse-mesh scratch (only meaningful with SMR/AMR; left 1^5 on a uniform grid, where
   // SyncParabolicGhosts never touches it)

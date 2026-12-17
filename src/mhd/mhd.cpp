@@ -243,6 +243,8 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
   // allocate boundary buffers for conserved (cell-centered) and face-centered variables
   pbval_u = new MeshBoundaryValuesCC(ppack, pin, false);
   pbval_u->InitializeBuffers((nmhd+nscalars));
+  // #309: M_r and M_phi are odd across an r=0 axis (hydro_bcs.cpp axis case)
+  pbval_u->axis_odd_mask = (1u << IVX) | (1u << IVY);
   pbval_b = new MeshBoundaryValuesFC(ppack, pin);
   pbval_b->InitializeBuffers(3);
 

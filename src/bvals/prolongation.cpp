@@ -148,6 +148,7 @@ void MeshBoundaryValuesCC::FillCoarseInBndryCC(DvceArray5D<Real> &a,
 
 void MeshBoundaryValuesCC::ProlongateCC(DvceArray5D<Real> &a, DvceArray5D<Real> &ca,
     bool is_z4c) {
+  if (!is_z4c) {AxisParityCoarseCC(ca);}
   // create local references for variables in kernel
   int nmb = pmy_pack->nmb_thispack;
   int nnghbr = pmy_pack->pmb->nnghbr;
@@ -350,6 +351,7 @@ void MeshBoundaryValuesFC::FillCoarseInBndryFC(DvceFaceFld4D<Real> &b,
 //! \brief Prolongate data at boundaries for face-centered data (e.g. magnetic fields).
 
 void MeshBoundaryValuesFC::ProlongateFC(DvceFaceFld4D<Real> &b, DvceFaceFld4D<Real> &cb) {
+  AxisParityCoarseFC(cb);
   // create local references for variables in kernel
   int nmb = pmy_pack->nmb_thispack;
   int nnghbr = pmy_pack->pmb->nnghbr;
@@ -486,5 +488,76 @@ void MeshBoundaryValuesFC::ProlongateFC(DvceFaceFld4D<Real> &b, DvceFaceFld4D<Re
     tmember.team_barrier();
   });}
 
+  return;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn void AxisParityCoarseCC()
+//! \brief #309: on MeshBlocks whose inner x1 face is the cylindrical r=0 axis, fill the
+//! coarse-array ghost cells cis-1..cis-ng with the axis parity of the fine-level axis BC
+//! (hydro_bcs.cpp / the resb operator: the variables flagged in axis_odd_mask odd, the
+//! rest even) before the ghost
+//! prolongation reads coarse(cis-1) in its min-mod x1 slope.  Nothing else fills these
+//! cells (restriction covers cis..cie and physical BCs act on the fine arrays only), so
+//! without this the slope of the coarse cell next to the axis used a stale value.  The
+//! filled values are the restriction of the fine-level axis ghosts, so the prolonged
+//! ghost slope is the one a uniform grid at the coarse level would use.
+
+void MeshBoundaryValuesCC::AxisParityCoarseCC(DvceArray5D<Real> &ca) {
+  if (pmy_pack->pmesh->mesh_bcs[BoundaryFace::inner_x1] != BoundaryFlag::axis) {return;}
+  auto &mb_bcs = pmy_pack->pmb->mb_bcs;
+  int nmb = pmy_pack->nmb_thispack;
+  int nvar = ca.extent_int(1);
+  int n3 = ca.extent_int(2), n2 = ca.extent_int(3);
+  int cis = pmy_pack->pmesh->mb_indcs.cis;
+  int ng = pmy_pack->pmesh->mb_indcs.ng;
+  unsigned odd = axis_odd_mask;
+  par_for("axis_cc_coarse", DevExeSpace(), 0, (nmb-1), 0, (nvar-1), 0, (n3-1), 0, (n2-1),
+  KOKKOS_LAMBDA(int m, int v, int k, int j) {
+    if (mb_bcs.d_view(m, BoundaryFace::inner_x1) == BoundaryFlag::axis) {
+      Real s = ((v < 32) && ((odd >> v) & 1u)) ? -1.0 : 1.0;
+      for (int i=0; i<ng; ++i) {ca(m,v,k,j,cis-i-1) = s*ca(m,v,k,j,cis+i);}
+    }
+  });
+  return;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn void AxisParityCoarseFC()
+//! \brief #309: as AxisParityCoarseCC for the coarse face field, with the parity of the
+//! fine-level axis BC (bfield_bcs.cpp): B_r odd about the axis face cis, B_phi odd and
+//! B_z even about the axis.  Read by the shared-face prolongation's x1 slopes.
+
+void MeshBoundaryValuesFC::AxisParityCoarseFC(DvceFaceFld4D<Real> &cb) {
+  if (pmy_pack->pmesh->mesh_bcs[BoundaryFace::inner_x1] != BoundaryFlag::axis) {return;}
+  auto &mb_bcs = pmy_pack->pmb->mb_bcs;
+  int nmb = pmy_pack->nmb_thispack;
+  int cis = pmy_pack->pmesh->mb_indcs.cis;
+  int ng = pmy_pack->pmesh->mb_indcs.ng;
+  int n3 = cb.x1f.extent_int(1), n2 = cb.x1f.extent_int(2);
+  par_for("axis_fc_coarse", DevExeSpace(), 0, (nmb-1), 0, (n3-1), 0, (n2-1),
+  KOKKOS_LAMBDA(int m, int k, int j) {
+    if (mb_bcs.d_view(m, BoundaryFace::inner_x1) == BoundaryFlag::axis) {
+      for (int i=0; i<ng; ++i) {
+        cb.x1f(m,k,j,cis-i-1) = -cb.x1f(m,k,j,cis+i+1);
+        cb.x2f(m,k,j,cis-i-1) = -cb.x2f(m,k,j,cis+i);
+        cb.x3f(m,k,j,cis-i-1) =  cb.x3f(m,k,j,cis+i);
+      }
+    }
+  });
+  // the extra face row of x2f (j = n2) and x3f (k = n3)
+  int n2f = cb.x2f.extent_int(2), n3f = cb.x3f.extent_int(1);
+  par_for("axis_fc_coarse_x3", DevExeSpace(), 0, (nmb-1), 0, (n2-1),
+  KOKKOS_LAMBDA(int m, int j) {
+    if (mb_bcs.d_view(m, BoundaryFace::inner_x1) == BoundaryFlag::axis) {
+      for (int i=0; i<ng; ++i) {cb.x3f(m,n3f-1,j,cis-i-1) = cb.x3f(m,n3f-1,j,cis+i);}
+    }
+  });
+  par_for("axis_fc_coarse_x2", DevExeSpace(), 0, (nmb-1), 0, (n3-1),
+  KOKKOS_LAMBDA(int m, int k) {
+    if (mb_bcs.d_view(m, BoundaryFace::inner_x1) == BoundaryFlag::axis) {
+      for (int i=0; i<ng; ++i) {cb.x2f(m,k,n2f-1,cis-i-1) = -cb.x2f(m,k,n2f-1,cis+i);}
+    }
+  });
   return;
 }
