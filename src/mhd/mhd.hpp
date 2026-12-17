@@ -184,6 +184,8 @@ class MHD {
   // byte-identical scalar-chi behavior.
   bool fld_opacity_local = false;
   DvceArray5D<Real> fld_chi_cell;
+  DvceArray5D<Real> fld_chi_coarse;                // coarse scratch (SMR/AMR exchange)
+  MeshBoundaryValuesCC *pbval_fld_chi = nullptr;   // chi ghost exchange (#279)
   opacity::MultigroupOpacity fld_opac_tbl;
   Real fld_opac_dens_cgs = 1.0;   // code density -> opacity-table density [g/cc]
   Real fld_opac_len_cgs = 1.0;    // cm per code length (chi cgs -> 1/code-length)

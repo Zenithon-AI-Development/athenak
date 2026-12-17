@@ -343,6 +343,16 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
       // defined (constant) values until the first per-super-step refresh
       Kokkos::deep_copy(fld_chi_cell, fld_chi);
       pfld_op->EnableLocalChi(fld_chi_cell);
+      // #279: own ghost exchange for chi: internal-face ghosts are taken from the
+      // neighbour's active cells so both blocks sharing a face use the same face chi.
+      pbval_fld_chi = new MeshBoundaryValuesCC(ppack, pin, false);
+      pbval_fld_chi->InitializeBuffers(1);
+      if (ppack->pmesh->multilevel) {
+        int c1 = indcs.cnx1 + 2*(indcs.ng);
+        int c2 = (indcs.cnx2 > 1) ? (indcs.cnx2 + 2*(indcs.ng)) : 1;
+        int c3 = (indcs.cnx3 > 1) ? (indcs.cnx3 + 2*(indcs.ng)) : 1;
+        Kokkos::realloc(fld_chi_coarse, nmb, 1, c3, c2, c1);
+      }
     }
   }
 
@@ -1181,6 +1191,7 @@ MHD::~MHD() {
   if (pbval_resb_eta != nullptr) {delete pbval_resb_eta;}
   if (phed != nullptr) {delete phed;}
   if (pbval_mgfld_chi != nullptr) {delete pbval_mgfld_chi;}
+  if (pbval_fld_chi != nullptr) {delete pbval_fld_chi;}
   for (auto *c : strang_comps) {delete c;}
   if (psrc!= nullptr) {delete psrc;}
   if (pcond != nullptr) {delete pcond;}
@@ -1213,12 +1224,18 @@ void MHD::SetSaveWBcc() {
 //! scalar, grey Rosseland mean of the multigroup opacity at the local state.  Called
 //! once per RKL2 super-step at the operator-split call sites (the operator-split
 //! background, hence chi, is frozen across the substages).  Ghost cells included -- the
-//! flux kernels read the face-harmonic chi one cell into the ghost region.
+//! flux kernels read the face-harmonic chi one cell into the ghost region -- and the
+//! internal-face ghosts are then exchanged (#279).
 
 void MHD::RefreshFldLocalChi() {
   radiationfld::RefreshGreyChiField(u0, nmhd, eos_tbl, fld_opac_tbl,
                                     fld_opac_dens_cgs, fld_opac_len_cgs,
                                     fld_chi_floor, fld_chi_cell);
+  // #279: replace the internal-face ghosts by the neighbours' active chi (u0's ghosts
+  // can lag its active cells by one operator, e.g. the resb heat deposit or the last
+  // conduction substage); physical-boundary ghosts keep the value computed above (from
+  // u0's boundary ghosts; no neighbour shares that face, so conservation is unaffected).
+  pbval_fld_chi->SyncParabolicGhosts(fld_chi_cell, fld_chi_coarse);
 }
 
 //----------------------------------------------------------------------------------------
