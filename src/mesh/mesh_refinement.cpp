@@ -35,6 +35,8 @@
 #include "z4c/z4c.hpp"
 #include "z4c/z4c_amr.hpp"
 #include "prolongation.hpp"
+#include "driver/driver.hpp"
+#include "pgen/pgen.hpp"
 #include "restriction.hpp"
 
 #if MPI_PARALLEL_ENABLED
@@ -60,7 +62,8 @@ MeshRefinement::MeshRefinement(Mesh *pm, ParameterInput *pin) :
   send_data("lb send data",1),
   recv_data("lb recv data",1),
 #endif
-  prolong_prims(false) {
+  prolong_prims(false),
+  refine_initial(false) {
   if (pin->DoesBlockExist("mesh_refinement")) {
     // read interval (in cycles) between check of AMR and derefinement
     ncyc_check_amr = pin->GetOrAddReal("mesh_refinement", "ncycle_check", 1);
@@ -68,6 +71,12 @@ MeshRefinement::MeshRefinement(Mesh *pm, ParameterInput *pin) :
     // read prolongate primitives flag
     if (pin->DoesParameterExist("mesh_refinement", "prolong_primitives")) {
       prolong_prims = pin->GetBoolean("mesh_refinement", "prolong_primitives");
+    }
+    // #343: adapt the mesh to the initial condition before the first step (AMR only).
+    // Read only if present (no GetOrAdd), so existing decks, their runs and the
+    // parameter dump embedded in their output headers stay byte-identical.
+    if (pm->adaptive && pin->DoesParameterExist("mesh_refinement", "refine_initial")) {
+      refine_initial = pin->GetBoolean("mesh_refinement", "refine_initial");
     }
   }
 
@@ -149,6 +158,55 @@ void MeshRefinement::AdaptiveMeshRefinement(Driver *pdriver, ParameterInput *pin
 }
 
 //----------------------------------------------------------------------------------------
+//! \fn void MeshRefinement::InitialRefinement()
+//! \brief Adapt the mesh to the initial condition before the first step (#343).
+//!
+//! Without this pass an AMR run starts on the root grid (plus any <refined_region>), so
+//! the problem generator samples the IC at root resolution, and the first regrid (at
+//! cycle ncycle_check) fills the new fine blocks by PROLONGING that coarse IC.  Every
+//! sharp feature of the IC (a seeded interface, a step) then starts with the root-grid
+//! staircase and its root-grid spectrum, not the fine-grid one, and an AMR run cannot
+//! reproduce a uniform run at its finest resolution.  The standard remedy (Berger &
+//! Colella 1989, J. Comput. Phys. 82, 64, sec. 4; Athena++ Mesh::Initialize, Stone et al.
+//! 2020, ApJS 249, 4) is applied here: flag blocks on the IC with the run's own
+//! refinement criteria, refine, and RE-EVALUATE the problem generator on the new mesh,
+//! repeating until no block is flagged or the finest level is reached (at most
+//! max_level - root_level passes).  Each pass evaluates the criteria on the IC as sampled
+//! on the current mesh, so a feature that the criterion cannot see at the coarser level
+//! (thinner than a cell there, or a gradient below the threshold) is not refined; this is
+//! the same limit the criterion has during the run.  The problem generator is called
+//! again on the whole mesh, so it must set the full state from its inputs every call
+//! (idempotent: no accumulating side effects).  The maglif pgen is; check others before
+//! enabling refine_initial for them.
+
+void MeshRefinement::InitialRefinement(Driver *pdriver, ParameterInput *pin) {
+  initial_pass_ = true;
+  int npass = pmy_mesh->max_level - pmy_mesh->root_level;
+  int nmb0 = pmy_mesh->nmb_total, ndone = 0;
+  for (int pass=0; pass<npass; ++pass) {
+    CheckForRefinement(pmy_mesh->pmb_pack);
+    int nnew = 0, ndel = 0;
+    UpdateMeshBlockTree(nnew, ndel);
+    if (nnew == 0 && ndel == 0) {break;}
+    RedistAndRefineMeshBlocks(pin, nnew, ndel);
+    // (not counted in nmb_created: those statistics describe the evolution)
+    // re-sample the analytic IC on the refined mesh (overwrites the prolonged data)
+    pmy_mesh->pgen->CallProblemGenerator(pin, false);
+    pdriver->InitBoundaryValuesAndPrimitives(pmy_mesh);
+    ++ndone;
+  }
+  initial_pass_ = false;
+  if (global_variable::my_rank == 0) {
+    std::cout << "Initial refinement (refine_initial): " << ndone << " pass(es), "
+              << nmb0 << " -> " << pmy_mesh->nmb_total << " MeshBlocks" << std::endl;
+  }
+  // the run's own cadence starts at cycle 0: no block may derefine before
+  // refinement_interval cycles, exactly as for a block refined during the run
+  for (int m=0; m<(pmy_mesh->nmb_total); ++m) {ncyc_since_ref(m) = 0;}
+  return;
+}
+
+//----------------------------------------------------------------------------------------
 //! \fn void RefinementCriteria::CheckForRefinement()
 //! \brief Checks for refinement/de-refinement and sets refine_flag(m) for all
 //! MeshBlocks within a MeshBlockPack.  Increments number of cycles since last refinement
@@ -167,7 +225,8 @@ void MeshRefinement::CheckForRefinement(MeshBlockPack* pmbp) {
   for (int m=0; m<(pmy_mesh->nmb_total); ++m) {
     ncyc_since_ref(m) += 1;
   }
-  if ((pmy_mesh->ncycle)%(ncyc_check_amr) != 0) {return;}  // not cycle to check
+  // not cycle to check (the initial-refinement passes always check)
+  if (!initial_pass_ && (pmy_mesh->ncycle)%(ncyc_check_amr) != 0) {return;}
 
   // calculate derived refinement variables
   if (pmrc->nderived > 0) {
@@ -210,9 +269,16 @@ void MeshRefinement::CheckForRefinement(MeshBlockPack* pmbp) {
       if (refine_flag.h_view(m+mbs) < 0) {refine_flag.h_view(m+mbs) = 0;}
     }
   }
-  // Turn off (on host) refine/derefine flag for any MB that has been recently refined
+  // Turn off (on host) refine/derefine flag for any MB that has been recently refined.
+  // In the initial-refinement passes (#343) a block refined in the previous pass must
+  // be allowed to refine again, and nothing derefines: the passes only add resolution
+  // where the criterion flags the IC.
   for (int m=0; m<nmb; ++m) {
-    if (ncyc_since_ref(m+mbs) < refinement_interval) {refine_flag.h_view(m+mbs) = 0;}
+    if (initial_pass_) {
+      if (refine_flag.h_view(m+mbs) < 0) {refine_flag.h_view(m+mbs) = 0;}
+    } else if (ncyc_since_ref(m+mbs) < refinement_interval) {
+      refine_flag.h_view(m+mbs) = 0;
+    }
   }
 
 #if MPI_PARALLEL_ENABLED
