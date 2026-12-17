@@ -19,7 +19,22 @@ largest mode, and general qualitative agreement in the macroscopic multimode beh
 Stage 1 (this test) is that qualitative morphology gate; the soft *quantitative* anchor to
 the McBride fit laws is Stage 2 (#155 [B2-S2]).
 
-The temperature seed lays down a per-zone random ELECTRON+ION temperature (a pressure
+#315: the seed is grid-independent in r and z.  The deck draws the Eq.16 temperature on a
+fixed 12.5 um (r,z) lattice (``problem/pert_cell``, Ellison's zone size; T0 beyond the
+outer liner radius) and gives each zone its exact cell average, so every grid samples
+the same function T(r,z) (phi keeps the mesh index).  At the paper resolution each liner
+zone takes the same Gaussian draw as the old per-zone seed (values equal to round-off).
+On this gate's 56x33 um mesh each zone averages about 12 lattice cells (4.5 x 2.7), so the
+per-zone seed scatter at full envelope drops from ~100 K to ~29 K (1/sqrt(12)); the
+baseline was recaptured with it (#315).  The three-grid check of #315 (64x48 / 128x96 /
+256x192, three PRNG seeds, a 100 um lattice resolved on every grid, not the deck's
+12.5 um) gave bulk growth fraction means at x = 0.10 of 0.052, 0.068, 0.076: the increment
+halves, consistent with first-order convergence (Richardson ~0.084), but the last
+increment is comparable to the 3-seed spread (0.073-0.079), so it is not resolved above
+the seed noise.  The extrema statistic still rises (0.266, 0.313, 0.396).  B2 growth
+numbers are not converged at any grid run so far (#353).
+
+The temperature seed lays down a random ELECTRON+ION temperature (a pressure
 factor at FIXED density, so it is mass-conserving and the density interface starts EXACTLY
 1-D); the noisy pressure then drives differential motion that the inward magnetic
 acceleration amplifies into multi-mode MRT structure on the driven interface.
@@ -117,10 +132,10 @@ CONV_FRAC = 0.95     # require >= 5% bulk convergence (R_liner shrinks; calibrat
 # inside this band and the bubble edge is read from the band-limited trace.
 RADIOGRAPH_RES_UM = 15.0                                  # McBride 2012 quoted resolution
 K_MAX_BAND = int(LZ * 1.0e3 / (2.0 * RADIOGRAPH_RES_UM))  # cycles across LZ (= 53)
-STRUCT_MIN = 1.0e-2  # delta_T>0 driven roughness must reach this (calibrated ~5.8e-2)
+STRUCT_MIN = 1.0e-2  # delta_T>0 driven roughness must reach this (#315 seed: 3.3e-2)
 FLAT_TOL = 1.0e-8    # delta_T=0 control roughness stays below this (calibrated ~4e-16)
-GROW_FACTOR = 5.0    # late roughness exceeds early roughness by this (calibrated ~20x)
-PART_MIN = 2.0       # driven spectrum stays multi-mode (effective modes; calibrated 8-11)
+GROW_FACTOR = 5.0    # late roughness exceeds early roughness by this (#315 seed: 127x)
+PART_MIN = 2.0       # driven spectrum stays multi-mode (effective modes; #315 seed: 10.4)
 LAM_MIN = 0.05       # largest-mode wavelength lower bound [mm] (resolved, not grid noise)
 
 
@@ -392,6 +407,10 @@ def test_verify_maglif_b2_ellison():
         for v in ("dens", "velx", "vely", "velz", "eint", "bcc1", "bcc2", "bcc3"):
             assert np.all(np.isfinite(np.asarray(fin[v]))), f"{v} non-finite (unstable)"
 
+        print(f"\n[B2] gate metrics: rms_outer final {rms_outer[-1]:.3e} (STRUCT_MIN "
+              f"{STRUCT_MIN}), growth {rms_outer[-1] / max(rms_outer[1], 1e-300):.1f}x "
+              f"(GROW_FACTOR {GROW_FACTOR}), npart {npart[-1]:.1f} (PART_MIN "
+              f"{PART_MIN}), kdom {int(kdom[-1])}")
         # The seed perturbs PRESSURE at fixed density, so the interface starts 1-D.
         assert rms_outer[0] < FLAT_TOL, (
             f"driven interface not initially 1-D: rms_outer[0]={rms_outer[0]:.3e}"

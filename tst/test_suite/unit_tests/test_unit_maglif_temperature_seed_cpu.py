@@ -17,11 +17,18 @@ required by AC#3: per-zone mean ~ 0 and std ~ dT at full envelope; the std decay
 ~ dT/e one decay length inside r_o; the T_min floor respected AND actually engaging at
 large dT; the field reproducible by seed (identical for the same seed, different for a
 different seed); and dT = 0 reducing to the unperturbed state (T == T_0 everywhere).
+#315 adds the grid-independent (lattice) form used with ``problem/pert_cell``, checked on
+a lattice incommensurate with the mesh, with a non-zero origin, a phi index != 0 and the
+liner edge inside a zone: each zone equals the exact cell average of T(r,z) computed by
+an independent brute-force sum over every lattice cell, each coarse zone equals the
+r-weighted mean of its 2x2 children to 1e-13 (cell averages of one fixed function), the
+per-zone draw fails that identity (it is grid-dependent), and an aligned lattice takes
+the per-zone Gaussian draws exactly.
 
 Oracle: Layer 1 -- analytic.  The Gaussian draw is a deterministic, counter-based
 standard-normal (SplitMix64 hashes + Box-Muller), so its sample statistics converge to
 the closed-form Normal(0, dT) moments and the envelope/floor/reproducibility properties
-are exact by construction.
+are exact by construction; the #315 checks are exact identities of cell averages.
 References: Ellison et al. 2025 (arXiv:2504.10760) Eq.16.
 """
 

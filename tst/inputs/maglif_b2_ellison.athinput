@@ -30,7 +30,7 @@
 # resolved -> a 3-D (r,phi,z) mesh and "12.5 um finest" is a UNIFORM fine grid: nx1 288 over
 # [0, 3.6] mm (dr 12.5 um) x nx3 128 over [0, 1.6] mm (dz 12.5 um).  ADR-0004 fixes the axial
 # direction to x3 (AthenaK forbids nx2 1 with nx3 > 1), so a thin azimuthal (phi) wedge carries
-# the axisymmetric IC; the per-zone temperature seed breaks the axisymmetry along z.
+# the axisymmetric IC; the temperature seed breaks the axisymmetry along z.
 #
 # IMPORTANT (bin-header reader gotcha): vis/python/bin_convert splits embedded header lines on
 # "=" with no maxsplit, so an inline comment or value containing "=" crashes the reader.  The
@@ -114,12 +114,20 @@ d_vac            = 1.0e-4          # tenuous vacuum gap (r_out to R_out)
 p0               = 1.0e-4          # cold thermal pressure (setup choice)
 bz0              = 0.0             # no axial premagnetization for this liner-stability run
 # ---- seed: Ellison Eq.16 random-temperature multi-mode seed (#161/[P4]) ----
-perturbation     = temperature     # per-zone random T(r,z), decays inward from outer liner
+perturbation     = temperature     # random T(r,z) (lattice seed, #315), decays inward
 pert_dT          = 100.0           # delta_T 100 K (Ellison B2 value)
 pert_T0          = 293.0           # ambient temperature T0 [K]
 pert_Tmin        = 273.0           # temperature floor Tmin [K]
 pert_decay       = 0.058130        # decay length lambda, liner thickness 0.5813 mm (CGS cm)
 pert_seed        = 20173           # PRNG seed (reproducible; z2173 mnemonic)
+pert_cell        = 0.00125         # #315: seed lattice spacing in cm (Ellison's 12.5 um zone)
+# The Eq.16 temperature is drawn on a fixed 12.5 um (r,z) lattice (T0 beyond the outer
+# liner radius) and each zone takes its exact cell average, so the initial condition is
+# the same function of r and z on every grid (phi keeps the mesh index).  At the paper
+# resolution (dr and dz 12.5 um) each liner zone is one lattice cell with the same Gaussian
+# draw as the per-zone seed of #161 (values equal to round-off, 2e-15), except the zone
+# that straddles the liner edge (now seeded only on its liner part); a coarser grid sees
+# the cell-averaged seed.  A value of 0 or less restores the per-zone draw (grid-dependent).
 
 <output1>
 file_type   = bin

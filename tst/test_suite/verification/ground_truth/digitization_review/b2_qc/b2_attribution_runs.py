@@ -131,6 +131,7 @@ def _run_case(name, spec, binary, repo, workdir):
         binary, "-i", inp,
         f"problem/current_file={trace}",
         f"problem/pert_dT={dT}",
+        "problem/pert_cell=-1",   # the recorded #229 runs used the per-zone seed (#315)
         f"mesh/nx1={nx1}", f"mesh/nx3={nx3}",
         f"meshblock/nx1={nx1}", f"meshblock/nx3={nx3}",
         f"time/tlim={tlim}", f"output1/dt={out_dt}",
