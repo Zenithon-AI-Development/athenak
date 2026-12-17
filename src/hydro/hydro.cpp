@@ -126,6 +126,8 @@ Hydro::Hydro(MeshBlockPack *ppack, ParameterInput *pin) :
   // allocate boundary buffers for conserved (cell-centered) variables
   pbval_u = new MeshBoundaryValuesCC(ppack, pin, false);
   pbval_u->InitializeBuffers((nhydro+nscalars));
+  // #309: M_r and M_phi are odd across an r=0 axis (hydro_bcs.cpp axis case)
+  pbval_u->axis_odd_mask = (1u << IVX) | (1u << IVY);
 
   // operator-split isotropic conduction (RKL2 STS): build the ParabolicOperator here (in
   // the constructor) rather than in AssembleHydroTasks because it needs `pin` to allocate

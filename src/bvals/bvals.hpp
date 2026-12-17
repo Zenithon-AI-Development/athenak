@@ -190,6 +190,11 @@ class MeshBoundaryValuesCC : public MeshBoundaryValues {
   void FillCoarseInBndryCC(DvceArray5D<Real> &a, DvceArray5D<Real> &ca,
        bool is_z4c=false);
   void ProlongateCC(DvceArray5D<Real> &a, DvceArray5D<Real> &ca, bool is_z4c=false);
+  // #309: fill the coarse ghost cells across an r=0 axis with the axis parity before
+  // ghost prolongation reads them; bit v of axis_odd_mask marks variable v odd across
+  // the axis (M_r, M_phi for hydro+MHD; B_phi for the resb copy); 0 = all even
+  void AxisParityCoarseCC(DvceArray5D<Real> &ca);
+  unsigned axis_odd_mask = 0u;
   void ConsToPrimCoarseBndry(const DvceArray5D<Real> &cons, DvceArray5D<Real> &prim);
   void PrimToConsFineBndry(const DvceArray5D<Real> &prim, DvceArray5D<Real> &cons);
   void ConsToPrimCoarseBndry(const DvceArray5D<Real> &cons, const DvceFaceFld4D<Real> &b,
@@ -215,6 +220,7 @@ class MeshBoundaryValuesFC : public MeshBoundaryValues {
   TaskStatus RecvAndUnpackFC(DvceFaceFld4D<Real> &b, DvceFaceFld4D<Real> &cb);
   void FillCoarseInBndryFC(DvceFaceFld4D<Real> &b, DvceFaceFld4D<Real> &cb);
   void ProlongateFC(DvceFaceFld4D<Real> &b, DvceFaceFld4D<Real> &cb);
+  void AxisParityCoarseFC(DvceFaceFld4D<Real> &cb);  // #309, B_r/B_phi odd, B_z even
 
   TaskStatus PackAndSendFluxFC(DvceEdgeFld4D<Real> &flx);
   TaskStatus RecvAndUnpackFluxFC(DvceEdgeFld4D<Real> &flx);
