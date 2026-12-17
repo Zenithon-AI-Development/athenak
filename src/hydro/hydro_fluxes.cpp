@@ -60,7 +60,7 @@ void Hydro::CalculateFluxes(Driver *pdriver, int stage) {
   // i-direction
 
   size_t scr_size = ScrArray2D<Real>::shmem_size(nvars, ncells1) * 2;
-  int scr_level = 0;
+  int scr_level = TeamScratchLevel(scr_size);
   auto &flx1_ = uflx.x1f;
 
   // set the loop limits for 1D/2D/3D problems
@@ -151,6 +151,7 @@ void Hydro::CalculateFluxes(Driver *pdriver, int stage) {
 
   if (pmy_pack->pmesh->multi_d) {
     scr_size = ScrArray2D<Real>::shmem_size(nvars, ncells1) * 3;
+    scr_level = TeamScratchLevel(scr_size);
     auto &flx2_ = uflx.x2f;
 
     // set the loop limits for 1D/2D/3D problems
@@ -253,6 +254,7 @@ void Hydro::CalculateFluxes(Driver *pdriver, int stage) {
 
   if (pmy_pack->pmesh->three_d) {
     scr_size = ScrArray2D<Real>::shmem_size(nvars, ncells1) * 3;
+    scr_level = TeamScratchLevel(scr_size);
     auto &flx3_ = uflx.x3f;
 
     // set the loop limits

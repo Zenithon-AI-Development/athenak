@@ -9,6 +9,7 @@
 //  \brief contains Athena++ general purpose types, structures, enums, etc.
 
 #include <string>
+#include <type_traits>
 
 #include <Kokkos_Core.hpp>
 #include <Kokkos_DualView.hpp>
@@ -349,6 +350,71 @@ inline void par_for(const std::string &name, DevExeSpace exec_space,
 }
 
 //------------------------------------------
+// Team scratch on CUDA (#297).  Level 0 is on-chip shared memory: a block may use at most
+// sharedMemPerBlock (48 KiB), of which Kokkos reserves 8*(team_size+2) bytes, so a
+// row-length scratch (e.g. the MHD flux kernels, (nvars+3)*(nx1+2*ng)*2 Reals) overflows
+// it for long MeshBlock rows (nx1 = 512 with a passive scalar) and Kokkos throws
+// "insufficient shared memory".  Level 1 is device-global memory with no such limit.
+//  * TeamScratchLevel(): the level a kernel should request.  The requested level is
+//    kept whenever level 0 can hold the request with a team of at least one warp; only a
+//    request that cannot fit at all moves to level 1.  On host back-ends both levels are
+//    host memory and nothing is enforced, so the requested level is returned unchanged
+//    (CPU builds behave exactly as before).  Other device back-ends use Kokkos' own
+//    guaranteed level-0 maximum, TeamPolicy::scratch_size_max(0).
+//  * FitTeamScratch(): for a level-0 request above scratch_size_max(0) (which assumes
+//    the largest team, 1024 threads), cap the AUTO team size so that the request plus
+//    the reserved 8*(team_size+2) bytes fits.  Requests within scratch_size_max(0), the
+//    common case, keep the policy untouched.
+namespace team_scratch {
+constexpr int kMinTeam = 32;           // one warp
+inline size_t Level0Limit() {
+#if defined(KOKKOS_ENABLE_CUDA)
+  if constexpr (std::is_same<DevExeSpace, Kokkos::Cuda>::value) {
+    const size_t shmem = Kokkos::Cuda().cuda_device_prop().sharedMemPerBlock;
+    // reserved team-reduction space for a one-warp team, plus Kokkos' static int64 id
+    return shmem - (kMinTeam + 2)*sizeof(double) - sizeof(int64_t);
+  }
+#endif
+  return static_cast<size_t>(Kokkos::TeamPolicy<DevExeSpace>::scratch_size_max(0));
+}
+}  // namespace team_scratch
+
+inline int TeamScratchLevel(size_t scr_size, int requested_level = 0) {
+  if constexpr (!Kokkos::SpaceAccessibility<DevExeSpace, Kokkos::HostSpace>::accessible) {
+    if (requested_level == 0 && scr_size > team_scratch::Level0Limit()) {
+      return 1;
+    }
+  }
+  return requested_level;
+}
+
+template <typename Function>
+inline Kokkos::TeamPolicy<> FitTeamScratch(const Kokkos::TeamPolicy<> &policy,
+                                           size_t scr_size, int scr_level,
+                                           const Function &function) {
+#if defined(KOKKOS_ENABLE_CUDA)
+  if constexpr (std::is_same<DevExeSpace, Kokkos::Cuda>::value) {
+    const size_t lmax0 =
+        static_cast<size_t>(Kokkos::TeamPolicy<DevExeSpace>::scratch_size_max(0));
+    if (scr_level == 0 && scr_size > lmax0) {
+      const size_t shmem = Kokkos::Cuda().cuda_device_prop().sharedMemPerBlock;
+      const int cap = static_cast<int>((shmem - sizeof(int64_t) - scr_size)
+                                       /sizeof(double)) - 2;
+      int ts = policy.team_size_recommended(function, Kokkos::ParallelForTag());
+      if (ts > cap) {
+        ts = (cap/team_scratch::kMinTeam)*team_scratch::kMinTeam;
+        Kokkos::TeamPolicy<> fit(policy.space(), policy.league_size(), ts);
+        fit.set_scratch_size(0, Kokkos::PerTeam(scr_size));
+        return fit;
+      }
+    }
+  }
+#endif
+  (void) scr_size; (void) scr_level; (void) function;   // unused on host back-ends
+  return policy;
+}
+
+//------------------------------------------
 // 1D outer parallel loop using Kokkos Teams
 template <typename Function>
 inline void par_for_outer(const std::string &name, DevExeSpace exec_space,
@@ -356,11 +422,12 @@ inline void par_for_outer(const std::string &name, DevExeSpace exec_space,
                           const int kl, const int ku, const Function &function) {
   const int nk = ku - kl + 1;
   Kokkos::TeamPolicy<> policy(exec_space, nk, Kokkos::AUTO);
-  Kokkos::parallel_for(name, policy.set_scratch_size(scr_level,Kokkos::PerTeam(scr_size)),
-  KOKKOS_LAMBDA(TeamMember_t tmember) {
+  policy.set_scratch_size(scr_level, Kokkos::PerTeam(scr_size));
+  auto f = KOKKOS_LAMBDA(TeamMember_t tmember) {
     const int k = tmember.league_rank() + kl;
     function(tmember, k);
-  });
+  };
+  Kokkos::parallel_for(name, FitTeamScratch(policy, scr_size, scr_level, f), f);
 }
 
 //------------------------------------------
@@ -374,12 +441,13 @@ inline void par_for_outer(const std::string &name, DevExeSpace exec_space,
   const int nj = ju - jl + 1;
   const int nkj = nk*nj;
   Kokkos::TeamPolicy<> policy(exec_space, nkj, Kokkos::AUTO);
-  Kokkos::parallel_for(name, policy.set_scratch_size(scr_level,Kokkos::PerTeam(scr_size)),
-  KOKKOS_LAMBDA(TeamMember_t tmember) {
+  policy.set_scratch_size(scr_level, Kokkos::PerTeam(scr_size));
+  auto f = KOKKOS_LAMBDA(TeamMember_t tmember) {
     const int k = tmember.league_rank()/nj + kl;
     const int j = tmember.league_rank()%nj + jl;
     function(tmember, k, j);
-  });
+  };
+  Kokkos::parallel_for(name, FitTeamScratch(policy, scr_size, scr_level, f), f);
 }
 
 //------------------------------------------
@@ -395,15 +463,16 @@ inline void par_for_outer(const std::string &name, DevExeSpace exec_space,
   const int nkj  = nk*nj;
   const int nnkj = nn*nk*nj;
   Kokkos::TeamPolicy<> policy(exec_space, nnkj, Kokkos::AUTO);
-  Kokkos::parallel_for(name, policy.set_scratch_size(scr_level,Kokkos::PerTeam(scr_size)),
-  KOKKOS_LAMBDA(TeamMember_t tmember) {
+  policy.set_scratch_size(scr_level, Kokkos::PerTeam(scr_size));
+  auto f = KOKKOS_LAMBDA(TeamMember_t tmember) {
     int n = (tmember.league_rank())/nkj;
     int k = (tmember.league_rank() - n*nkj)/nj;
     int j = (tmember.league_rank() - n*nkj - k*nj) + jl;
     n += nl;
     k += kl;
     function(tmember, n, k, j);
-  });
+  };
+  Kokkos::parallel_for(name, FitTeamScratch(policy, scr_size, scr_level, f), f);
 }
 
 //------------------------------------------
@@ -422,8 +491,8 @@ inline void par_for_outer(const std::string &name, DevExeSpace exec_space,
   const int nnkj  = nn*nk*nj;
   const int nmnkj = nm*nn*nk*nj;
   Kokkos::TeamPolicy<> policy(exec_space, nmnkj, Kokkos::AUTO);
-  Kokkos::parallel_for(name, policy.set_scratch_size(scr_level,Kokkos::PerTeam(scr_size)),
-  KOKKOS_LAMBDA(TeamMember_t tmember) {
+  policy.set_scratch_size(scr_level, Kokkos::PerTeam(scr_size));
+  auto f = KOKKOS_LAMBDA(TeamMember_t tmember) {
     int m = (tmember.league_rank())/nnkj;
     int n = (tmember.league_rank() - m*nnkj)/nkj;
     int k = (tmember.league_rank() - m*nnkj - n*nkj)/nj;
@@ -432,7 +501,8 @@ inline void par_for_outer(const std::string &name, DevExeSpace exec_space,
     n += nl;
     k += kl;
     function(tmember, m, n, k, j);
-  });
+  };
+  Kokkos::parallel_for(name, FitTeamScratch(policy, scr_size, scr_level, f), f);
 }
 
 //---------------------------------------------
