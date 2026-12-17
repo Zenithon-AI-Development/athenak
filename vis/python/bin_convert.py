@@ -403,9 +403,13 @@ def read_coarsened_binary(filename):
     filedata["cycle"] = cycle
     filedata["var_names"] = var_list
 
-    filedata["Nx1"] = Nx1 // coarsen_factor
-    filedata["Nx2"] = Nx2 // coarsen_factor
-    filedata["Nx3"] = Nx3 // coarsen_factor
+    # only active directions (more than one cell) are coarsened (#346: 2-D, (r,z))
+    def _coarsened(n):
+        return n // coarsen_factor if n > 1 else n
+
+    filedata["Nx1"] = _coarsened(Nx1)
+    filedata["Nx2"] = _coarsened(Nx2)
+    filedata["Nx3"] = _coarsened(Nx3)
     filedata["nvars"] = nvars
     filedata["number_of_moments"] = int(pheader["number of moments"])
 
@@ -417,9 +421,9 @@ def read_coarsened_binary(filename):
     filedata["x3max"] = x3max
 
     filedata["n_mbs"] = mb_count
-    filedata["nx1_mb"] = nx1 // coarsen_factor
-    filedata["nx2_mb"] = nx2 // coarsen_factor
-    filedata["nx3_mb"] = nx3 // coarsen_factor
+    filedata["nx1_mb"] = _coarsened(nx1)
+    filedata["nx2_mb"] = _coarsened(nx2)
+    filedata["nx3_mb"] = _coarsened(nx3)
     filedata["nx1_out_mb"] = (mb_index[0][1] - mb_index[0][0]) + 1
     filedata["nx2_out_mb"] = (mb_index[0][3] - mb_index[0][2]) + 1
     filedata["nx3_out_mb"] = (mb_index[0][5] - mb_index[0][4]) + 1

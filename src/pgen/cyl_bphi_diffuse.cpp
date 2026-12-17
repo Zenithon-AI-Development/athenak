@@ -88,16 +88,33 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   const Real amp     = pin->GetOrAddReal("problem", "amp", 1.0);
   const int  nsuper  = pin->GetOrAddInteger("problem", "n_super", 60);
   const Real dt_fac  = pin->GetOrAddReal("problem", "dt_fac", 200.0);
+  // #346 (axial-flux follow-up): axial mode number n of a z-dependent eigenmode
+  // J_1(k r) cos(k_z (z - z_min)), k_z = n pi / L_z.  0 (default) keeps the z-uniform
+  // mode and the 1-D output.
+  const int  kz_mode = pin->GetOrAddInteger("problem", "kz_mode", 0);
 
   auto &indcs = pmy_mesh_->mb_indcs;
   const int is = indcs.is, ie = indcs.ie;
   const int js = indcs.js;
-  const int ks = indcs.ks;
+  const int ks = indcs.ks, ke = indcs.ke;
   const int N1 = indcs.nx1;
   const Real x1min = pin->GetReal("mesh", "x1min");
   const Real x1max = pin->GetReal("mesh", "x1max");
   const Real dx1 = (x1max - x1min)/static_cast<Real>(N1);
   const Real kwave = kJ11/(x1max - x1min);   // J_1 node at the outer radius
+  const Real x3min = pin->GetReal("mesh", "x3min");
+  const Real x3max = pin->GetReal("mesh", "x3max");
+  const int N3 = indcs.nx3;
+  const Real dx3 = (x3max - x3min)/static_cast<Real>(N3);
+  const Real kz = (kz_mode > 0) ? M_PI*static_cast<Real>(kz_mode)/(x3max - x3min) : 0.0;
+  // the z-dependent mode needs the (r,z) branch and one MeshBlock: the IC uses the mesh
+  // x3min and the profile file is written from block 0 only
+  if (kz_mode > 0 && (!pmy_mesh_->rz_d || pmy_mesh_->nmb_total != 1)) {
+    std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+              << std::endl << "cyl_bphi_diffuse kz_mode > 0 needs an (r,z) mesh "
+              << "(nx2 = 1, nx3 > 1) on a single MeshBlock" << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
 
   // cell-centre radius of radial index i (uniform grid; valid in ghosts too).
   auto rc = [&](int i) -> Real {
@@ -105,6 +122,15 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   };
   auto b_init = [&](Real r) -> Real {
     return amp*static_cast<Real>(BesselJ1(static_cast<double>(kwave*r)));
+  };
+  // cell-centre z of axial index k, and the axial factor of the eigenmode.  cos(k_z (z -
+  // z_min)) has zero slope at both z ends, so the operator's zero-gradient (copy) axial
+  // ghosts are its exact Neumann boundary condition (cell-centred DCT-II mode).
+  auto zc = [&](int k) -> Real {
+    return x3min + (static_cast<Real>(k - ks) + 0.5)*dx3;
+  };
+  auto zfac = [&](int k) -> Real {
+    return (kz_mode > 0) ? std::cos(kz*(zc(k) - x3min)) : 1.0;
   };
 
   // ---- single-component B_phi work field + cell-centred eta field (constant) ----
@@ -122,7 +148,7 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     for (int k = 0; k < n3; ++k) {
       for (int j = 0; j < n2; ++j) {
         for (int i = 0; i < n1; ++i) {
-          h_bphi(m,ResistiveBphiOperator::IBPHI,k,j,i) = b_init(rc(i));
+          h_bphi(m,ResistiveBphiOperator::IBPHI,k,j,i) = b_init(rc(i))*zfac(k);
           h_eta(m,k,j,i) = eta;
         }
       }
@@ -147,7 +173,7 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
 
   // analytic eigenmode decay over the elapsed physical time t = n_super * dt_super.
   const Real t_total = static_cast<Real>(nsuper)*dt_super;
-  const Real decay = std::exp(-eta*kwave*kwave*t_total);
+  const Real decay = std::exp(-eta*(kwave*kwave + kz*kz)*t_total);
 
   // ---- write the diagnostic radial profile (rank 0; single-block 1D verification) ----
   if (global_variable::my_rank == 0) {
@@ -160,9 +186,26 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     for (int i = is; i <= ie; ++i) {
       Real r = rc(i);
       f << r << "  " << h_bphi(0,ResistiveBphiOperator::IBPHI,ks,js,i) << "  "
-        << b_init(r) << "  " << decay*b_init(r) << "\n";
+        << b_init(r)*zfac(ks) << "  " << decay*b_init(r)*zfac(ks) << "\n";
     }
     f.close();
+    if (kz_mode > 0) {
+      // #346: the full (r,z) field of the z-dependent mode (single MeshBlock).
+      std::ofstream g("cyl_bphi_diffuse_rz.dat");
+      g << "# (r,z) J_1(k r) cos(k_z (z - z_min)) decay: kwave=" << kwave << " kz=" << kz
+        << " eta=" << eta << " t_total=" << t_total << " decay=" << decay
+        << " dt_exp=" << dt_exp << "\n";
+      g << "# r  z  B_phi_numerical  B_phi_initial  B_phi_analytic\n";
+      for (int k = ks; k <= ke; ++k) {
+        for (int i = is; i <= ie; ++i) {
+          Real r = rc(i);
+          Real b0 = b_init(r)*zfac(k);
+          g << r << "  " << zc(k) << "  " << h_bphi(0,ResistiveBphiOperator::IBPHI,k,js,i)
+            << "  " << b0 << "  " << decay*b0 << "\n";
+        }
+      }
+      g.close();
+    }
     std::cout << "### cyl_bphi_diffuse: wrote cyl_bphi_diffuse.dat (" << (ie - is + 1)
               << " radial cells, eta=" << eta << ", analytic decay=" << decay << ")."
               << std::endl;

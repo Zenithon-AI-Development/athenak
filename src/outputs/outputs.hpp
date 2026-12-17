@@ -303,6 +303,13 @@ class CoarsenedBinaryOutput : public BaseTypeOutput {
   //                            const int coarsen_factor);
   void LoadOutputData(Mesh *pm) override;
   void WriteOutputFile(Mesh *pm, ParameterInput *pin) override;
+
+ private:
+  //! \brief Output extent of a direction with n fine cells: n/coarsen_factor when the
+  //! direction is active (n > 1), else n (#346: 2-D and (r,z) meshes keep nx = 1).
+  int CoarsenedExtent(int n) const {
+    return (n > 1) ? n/out_params.coarsen_factor : n;
+  }
 };
 
 //----------------------------------------------------------------------------------------
