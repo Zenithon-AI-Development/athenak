@@ -200,8 +200,9 @@ total mass +0.2 % at 63 ns, +10.9 % at 114 ns, 2.6x by 130 ns; the gap density a
 57 ns is 20x `d_vac` (7.4e-4 vs 3.7e-5 code) and keeps rising, so the "vacuum" the MRT
 interface sees is a growing snowplowed layer. The same deck with
 `problem/ox1_inflow_guard=true` keeps the gap at `d_vac` and conserves mass to
-+0.057 % at 114 ns (+0.089 % at 130 ns). The remaining drift is the open-boundary vent and the
-floors, not a reservoir.
++0.057 % at 114 ns (+0.089 % at 130 ns). The remaining drift is a slow monotone gain (floors, or a
+residual LLF inflow through the static v = 0 ghost; not yet attributed, #327), 120x
+smaller than the guard-off gain at 114 ns.
 
 **Root cause.** A zero-gradient (outflow) copy of the conserved hydro state at a boundary
 whose adjacent flow turns inward is an unbounded mass source: the ghost reproduces the
@@ -213,9 +214,9 @@ exact `mu0 I / 2 pi r`); the hydro ghost is.
 
 **Decision.** The faithful B1 deck sets `ox1_inflow_guard = true`. The code default stays
 off (the other maglif decks are unchanged by this decision; whether they need the guard
-is a per-deck question, tracked in FOLLOWUP_ISSUE). The B1 GPU test binds total-mass
-conservation, `max |M(t) - M(0)| / M(0) < 1 %` over the baseline window t <= 115 ns, on both
-the seeded run and the pert_amp = 0 control, so a deck or BC change that reopens the
+is a per-deck question, tracked in #327). The B1 GPU test binds total-mass
+conservation, `max |M(t) - M(0)| / M(0) < 0.2 %` over the whole run, on both the seeded
+run and the pert_amp = 0 control (guard off crosses 0.2 % by about 63 ns), so a deck or BC change that reopens the
 reservoir fails at once. The oracle is the initial mass (a conserved-quantity identity),
 not a captured number.
 
@@ -225,6 +226,18 @@ vacuum Alfven speed is about 4.5x higher and the CFL step about 4x smaller (dt 1
 The B1 GPU test takes correspondingly longer.
 
 **Consequence for the B1 baseline.** The #214 baseline (t <= 115 ns) was captured on the
-mass-gaining run. It is recaptured with the guard on; every moved value is listed in the
-#291 PR. The `GROWTH_MIN` gate is not changed here (#292 needs the owner's decision); the
-#291 evidence for it is posted on #292.
+mass-gaining run. It is recaptured once with the guard on, at the end of the #325 train,
+and every moved value is listed in the #291 PR.
+
+**Consequence for the growth gate (#292).** With the guard on, the old gate (a_outer,
+the mode-4 Fourier amplitude of the outer half-max interface, peak over the whole run
+> 1.5x) reaches only 1.9x before stagnation: the outer half-max interface loses the seed
+at about 36-39 ns, when the surface first moves outward, and the fundamental then
+carries little of the interface structure. The old pass rested on post-stagnation and
+mass-gaining samples. Following the owner's decision on #292, the gate now uses the
+run-in window found from the solution (the inner face has not yet come within 2 cells of
+the axis), checks mass conservation over the same window, and measures a_sb (the
+band-limited radiograph spike-bubble amplitude, which is what Sinars measured). The
+growth must exceed half the e-folds of the committed Sinars Series-1 curve. Guard-on
+A100 run: window t <= 120 ns, a_sb 0.0203 -> 0.522 mm = 25.8x, against a floor of
+6.8x.

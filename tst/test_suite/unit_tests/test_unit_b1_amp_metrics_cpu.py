@@ -25,6 +25,11 @@ needs a band:
                             well-posed)
   _spike_bubble_amp(rz, k_max=...) = the same excursion measured on that band
 
+#292 adds the growth-gate helpers: the run-in window (_run_in_mask, ends when the inner
+face reaches the axis), the growth floor from the committed Sinars curve
+(_sinars_growth_floor, checked against hand arithmetic on the published points) and the
+seeded-harmonic share of a limb trace (_seeded_harmonic_share).
+
 Pure-python metric tests: no build, no run.
 
 Oracle: Layer 1 -- analytic. Each reduction is checked on synthetic traces with a known
@@ -202,3 +207,73 @@ def test_band_limit_is_nan_robust():
     assert np.all(np.isfinite(banded))
     a = b1._spike_bubble_amp(holed, k_max=b1.K_MAX_BAND)
     assert abs(a - 0.02) < 5.0e-2 * 0.02
+
+
+# --- #292: run-in window, experiment-anchored growth floor, seeded-harmonic share ---
+
+def test_run_in_mask_ends_when_the_inner_face_reaches_the_axis():
+    """The window stops at the first snapshot within AXIS_CELLS cells of r = 0, and a
+    later outward bounce does not reopen it (stagnation is not run-in)."""
+    dr = 0.0125
+    r_in_min = np.array([2.85, 2.6, 1.9, 0.68, 0.0063, 0.0063, 0.4])
+    mask = b1._run_in_mask(r_in_min, dr, axis_cells=2)
+    assert mask.tolist() == [True, True, True, True, False, False, False]
+    # just outside 2 cells is still run-in; exactly on the threshold is "reached"
+    assert b1._run_in_mask(np.array([1.0, 2.01 * dr]), dr, 2).tolist() == [True, True]
+    assert b1._run_in_mask(np.array([1.0, 2.0 * dr]), dr, 2).tolist() == [True, False]
+
+
+def test_run_in_mask_treats_a_lost_liner_as_reached():
+    """No dense liner left (NaN) cannot count as an ongoing run-in."""
+    mask = b1._run_in_mask(np.array([2.8, np.nan, 2.0]), 0.0125)
+    assert mask.tolist() == [True, False, False]
+
+
+def test_sinars_growth_floor_from_the_committed_curve():
+    """Hand arithmetic on the published Sinars Series-1 curve: seed 0.0197 mm (first
+    point, 1.88 ns), peak 0.9133 mm -> 46.4x = 3.84 e-folds; half of that is
+    exp(1.92) = 6.81x."""
+    import test_suite.verification.ground_truth_oracle as gto
+    pts = gto.GroundTruthOracle.from_committed().get(
+        "B1", "single_mode_amplitude_growth").points
+    floor, measured = b1._sinars_growth_floor(pts, efold_frac=0.5)
+    assert abs(measured - 0.9133 / 0.0197) < 1.0e-9
+    assert abs(floor - np.sqrt(0.9133 / 0.0197)) < 1.0e-9
+    assert 6.7 < floor < 6.9
+    # the floor is order-independent and the seed is the EARLIEST point, not the min
+    rev = list(reversed(pts))
+    assert b1._sinars_growth_floor(rev, 0.5) == (floor, measured)
+
+
+def test_seeded_harmonic_share_separates_seed_from_grid_noise():
+    """A nonlinear seeded mode (fundamental + harmonics) keeps share ~1; the same
+    amplitude in a non-harmonic (grid-seeded) mode drives it down."""
+    zn = np.linspace(0.0, 1.0, 128, endpoint=False)
+    seeded = (3.0 + 0.05 * np.cos(2 * np.pi * 4 * zn)
+              + 0.03 * np.cos(2 * np.pi * 8 * zn) + 0.01 * np.cos(2 * np.pi * 12 * zn))
+    assert b1._seeded_harmonic_share(seeded, 4) > 0.999
+    noisy = seeded + 0.06 * np.cos(2 * np.pi * 7 * zn)
+    assert b1._seeded_harmonic_share(noisy, 4) < 0.6
+    # flat trace: no variance, share 0 (cannot pass the gate by default)
+    assert b1._seeded_harmonic_share(np.full(128, 3.0), 4) == 0.0
+
+
+def test_mass_drift_reads_the_mass_column_by_label(tmp_path, monkeypatch):
+    """#291: the mass gate reads the 'mass' column by its header label (a 'massr' column
+    next to it must not be picked), uses the first sample as M0, and honours t_max.
+    Oracle: hand arithmetic on the fixture."""
+    hst = tmp_path / "fake.user.hst"
+    hst.write_text(
+        "# Athena++ history data\n"
+        "#  [1]=time      [2]=dt       [3]=massr    [4]=mass    [5]=etot\n"
+        "  0.0  0.1  9.0  2.000  1.0\n"
+        "  3.0  0.1  9.5  2.002  1.0\n"
+        "  6.0  0.1  9.9  1.996  1.0\n"
+        "  9.0  0.1  9.9  2.100  1.0\n"
+    )
+    monkeypatch.setattr(b1, "_hst_path", lambda name: str(hst))
+    drift, t, m = b1._mass_drift("fake", 6.0)
+    assert t.tolist() == [0.0, 3.0, 6.0]
+    assert abs(drift - 0.004 / 2.0) < 1.0e-12          # |1.996 - 2| / 2
+    drift_all = b1._mass_drift("fake", np.inf)[0]
+    assert abs(drift_all - 0.100 / 2.0) < 1.0e-12      # the 9 ns jump is seen

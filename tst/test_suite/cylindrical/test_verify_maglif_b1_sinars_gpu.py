@@ -53,11 +53,14 @@ GPU-only (``_gpu`` suffix): built+run with CUDA; auto-collected by ``run_test_su
 
 Oracle: Layer 2 -- self-snapshot. Binding: the harness.verify baseline plus the
 qualitative single-mode signature (finite state, convergence, front inward, seed
-amplitude, a_outer growth > GROWTH_MIN = 1.5x, seeded-mode dominance, radiograph
+amplitude, run-in growth of the radiograph spike-bubble amplitude above a floor taken
+from the Sinars curve (#292), seeded mode + harmonics dominate the limb, radiograph
 modulation grows, pert_amp = 0 control stays 1-D) and total-mass conservation to
-MASS_RTOL = 1% over t <= T_VERIFY_MAX on both runs (#291; oracle: the initial mass, a
-conserved-quantity identity, so this gate is Layer 1). The Sinars-2011 curve comparison
-(Phys. Plasmas 18, 056301) is REPORTED only (binding=False). Method-correctness anchors:
+MASS_RTOL = 0.2% over the whole run on both runs (#291; oracle: the initial mass, a
+conserved-quantity identity, so this gate is Layer 1). The growth floor is Layer 1
+too: it is computed from the committed Sinars Series-1 curve (Phys. Plasmas 18,
+056301), not from a captured run. The full Sinars-2011 curve comparison (absolute ns
+and mm) is REPORTED only (binding=False). Method-correctness anchors:
 test_unit_maglif_si_calibration_cpu and test_verify_driven_liner_cpu. TODO(#120): flip
 the Sinars curve verdict to a binding assert.
 """
@@ -119,12 +122,36 @@ CONTOUR_THRESHOLDS_GCC = (0.05, 0.1, 0.2)   # the paper's insensitivity band [g/
 # They stay conservative sign/shape gates (converges, seed grows, control stays 1-D), not
 # magnitude matches (the magnitude is the reported oracle verdict).
 CONV_FRAC = 0.85       # require >= 15% bulk convergence (R_liner shrinks)
-DOM_FRAC = 0.2         # seeded mode holds >= 20% of interface z-variance at its peak
 T_VERIFY_MAX = 115.0   # ns: baseline window end -- keeps the 114 ns sample, stops before
 #                        the inner face reaches the axis (~117 ns); see harness.verify
-GROWTH_MIN = 1.5       # seeded-mode amplitude grows >= 1.5x at peak (MRT feed)
+# #292 growth gate, re-anchored to the physically valid window and the experiment.
+# WINDOW: the run-in, i.e. the snapshots before the inner (fuel-side) liner face first
+# reaches the axis.  "Reached" is read from the solution: the smallest per-z inner
+# half-max radius is within AXIS_CELLS cells of r = 0 (_run_in_mask).  After that the
+# empty-liner collapse stagnates on the axis and is no longer an MRT run-in.
+# PROVISIONAL (#292 review): the observable, the threshold and the seeded-share check
+# below are re-derived on #320's transmission-edge limb before #326 merges.
+# OBSERVABLE: a_sb, the band-limited synthetic-radiograph limb spike-bubble amplitude,
+# which is the quantity Sinars 2011 measured (a_outer, the mode-4 Fourier amplitude of
+# the outer half-max interface, loses the seed at ~36-39 ns when that interface
+# switches features as the outer surface decompresses; reported only).
+# THRESHOLD: the run-in growth a_sb_peak / a_sb(0) must reach at least
+# GROWTH_EFOLD_FRAC of the e-folds measured on the Sinars Series-1 400 um curve
+# (committed datum, ln(0.913/0.0197) = 3.84 e-folds -> floor exp(1.92) = 6.8x; see
+# _sinars_growth_floor).  Half the measured e-folds is the tolerance because the
+# reference model set (ideal MHD + tabulated EOS, no strength / resistivity /
+# radiation; ADR-0011) is expected to under-predict the measured growth by an O(1)
+# factor in the exponent, while a stack that suppresses MRT (e.g. the pre-#192
+# over-damped runs) stays near one e-fold.  The floor is also well above the purely
+# geometric convergence of the liner over the run-in (R0/R ~3x, reported).
+AXIS_CELLS = 2            # inner face "on the axis" once within 2 cells of r = 0
+GROWTH_EFOLD_FRAC = 0.5   # run-in growth >= this fraction of the measured e-folds
+HARM_SHARE_MIN = 0.9      # seeded mode + harmonics hold >= 90% of the limb variance
 FLAT_TOL = 1.0e-6      # pert_amp=0 control seeded-mode amplitude stays below
-MASS_RTOL = 1.0e-2     # #291: total mass conserved to 1% over t <= T_VERIFY_MAX
+MASS_RTOL = 2.0e-3     # #291: total mass conserved to 0.2% over the whole run.
+#                        Guard-on A100: +0.057% at 114 ns, +0.089% at 130 ns.  Guard off
+#                        (ghost-fed ox1) crosses 0.2% by ~63 ns, when the vacuum gap is
+#                        already ~20x d_vac, and reaches +10.9% at 114 ns.
 
 # GPU build flags (athenakdev / A100); overridable for other runners (#123 generalizes).
 GPU_ARCH = os.environ.get("ATHENAK_GPU_ARCH", "Kokkos_ARCH_AMPERE80")
@@ -220,6 +247,52 @@ def _mass_drift(basename, t_max):
     t, m = _mass_history(basename)
     win = t <= t_max
     return float(np.max(np.abs(m[win] - m[0])) / m[0]), t[win], m[win]
+
+
+def _run_in_mask(r_in_min, dr, axis_cells=AXIS_CELLS):
+    """Boolean mask of the run-in snapshots (#292).
+
+    r_in_min[i] is the smallest per-z inner half-max radius at snapshot i (NaN when no
+    dense liner is left).  The run-in ends at the first snapshot whose inner face is
+    within axis_cells cells of the axis (or has no dense liner); that snapshot and every
+    later one are excluded, even if the face later moves outward again.
+    """
+    r = np.asarray(r_in_min, dtype=float)
+    on_axis = ~(r > axis_cells * dr)          # NaN counts as "reached"
+    mask = np.ones(r.size, dtype=bool)
+    if np.any(on_axis):
+        mask[int(np.argmax(on_axis)):] = False
+    return mask
+
+
+def _sinars_growth_floor(points, efold_frac=GROWTH_EFOLD_FRAC):
+    """Growth floor from the committed Sinars curve (#292).
+
+    The measured growth is peak / seed, where the seed is the earliest point.  The floor
+    is exp(efold_frac * ln(measured growth)): the run must show at least that fraction
+    of the measured e-folds.
+    """
+    pts = sorted(points, key=lambda q: float(q["x"]))
+    measured = max(float(q["y"]) for q in pts) / float(pts[0]["y"])
+    return float(np.exp(efold_frac * np.log(measured))), float(measured)
+
+
+def _seeded_harmonic_share(rz, k_seed=PERT_MODE, k_max=None):
+    """Fraction of an axial trace's variance in the seeded mode and its harmonics.
+
+    Power at k = k_seed, 2 k_seed, ... (k <= k_max if given) over all k >= 1.  A
+    seed-driven single mode keeps this near 1 even when nonlinear (power moves into
+    harmonics); grid-seeded or noise structure at other k lowers it.
+    """
+    r = _band_limit(rz, k_max) if k_max is not None else np.asarray(rz, dtype=float)
+    r = r[np.isfinite(r)]
+    pw = np.abs(np.fft.rfft(r - r.mean())) ** 2
+    pw[0] = 0.0
+    tot = float(pw.sum())
+    if tot <= 0.0:
+        return 0.0
+    k = np.arange(pw.size)
+    return float(pw[(k % k_seed == 0) & (k > 0)].sum() / tot)
 
 
 def _cross(r, p, i, j, level=HALF):
@@ -413,7 +486,10 @@ def _contour_threshold_spread(d, thresholds_gcc=CONTOUR_THRESHOLDS_GCC):
 
 def _trajectory(files):
     """Reduce a run's snapshots to (z, zn, times, R_liner, R_front, a_outer, rad_mod,
-    a_sb, a_sb_raw, a_contour).
+    a_sb, a_sb_raw, a_contour, r_in_min).
+
+    r_in_min is the smallest per-z inner half-max radius (the inner face's closest
+    approach to the axis), which sets the run-in window (#292).
 
     a_sb is the radiograph limb-edge spike-bubble amplitude [mm] band-limited to the
     instrument resolution (#212) -- the quantity compared against Sinars.  a_sb_raw is
@@ -424,6 +500,7 @@ def _trajectory(files):
     """
     z = zn = None
     times, r_liner, r_front, a_outer, rad_mod = [], [], [], [], []
+    r_in_min = []
     a_sb, a_sb_raw, a_contour = [], [], []
     for fp in files:
         d = bin_convert.read_binary_as_athdf(fp)
@@ -435,6 +512,7 @@ def _trajectory(files):
         times.append(float(d["Time"]))
         r_liner.append(float(np.nanmean(r_mw)))
         r_front.append(float(np.nanmean(r_in)))
+        r_in_min.append(float(np.nanmin(r_in)) if np.any(np.isfinite(r_in)) else np.nan)
         a_outer.append(_mode_amp(r_out, zn, PERT_MODE))
         rad_mod.append(_radiograph_mod(xrad, sigma, zn, PERT_MODE))
         edge = _limb_edge(xrad, sigma)
@@ -443,7 +521,7 @@ def _trajectory(files):
         a_contour.append(_contour_amp(_contour_edge(d)))
     return (z, zn, np.array(times), np.array(r_liner), np.array(r_front),
             np.array(a_outer), np.array(rad_mod), np.array(a_sb),
-            np.array(a_sb_raw), np.array(a_contour))
+            np.array(a_sb_raw), np.array(a_contour), np.array(r_in_min))
 
 
 def _plot_snapshot(files, z):
@@ -475,7 +553,7 @@ def test_verify_maglif_b1_sinars_gpu():
     try:
         files = _run("maglif_b1_sinars")
         (z, zn, times, r_liner, r_front, a_outer, rad_mod, a_sb,
-         a_sb_raw, a_contour) = _trajectory(files)
+         a_sb_raw, a_contour, r_in_min) = _trajectory(files)
 
         # Final snapshot is finite and stable (the implosion ran in cleanly, no blow-up).
         fin = bin_convert.read_binary_as_athdf(files[-1])
@@ -495,11 +573,11 @@ def test_verify_maglif_b1_sinars_gpu():
         # fed by the ghosts: +11% mass by 114 ns, 2.6x by 130 ns.  The deck now pins
         # inflowing columns (ox1_inflow_guard = true, ADR-0015).  The oracle is the
         # initial mass itself (a conserved-quantity identity, not a captured number).
-        drift, mt, mm = _mass_drift("maglif_b1_sinars", T_VERIFY_MAX)
-        print(f"[B1] total mass drift over t <= {T_VERIFY_MAX:g} ns: {drift:.3e} "
+        drift, mt, mm = _mass_drift("maglif_b1_sinars", np.inf)
+        print(f"[B1] total mass drift over the whole run: {drift:.3e} "
               f"(M0 {mm[0]:.6f}, M({mt[-1]:.1f} ns) {mm[-1]:.6f})")
         assert drift < MASS_RTOL, (
-            f"total mass not conserved over the run-in: max |dM|/M0 = {drift:.3e} >= "
+            f"total mass not conserved: max |dM|/M0 = {drift:.3e} >= "
             f"{MASS_RTOL} (ghost-fed inflow through ox1? #291)"
         )
 
@@ -519,31 +597,56 @@ def test_verify_maglif_b1_sinars_gpu():
             f"initial driven-surface amplitude {a_outer[0]:.4f} != seed {PERT_AMP}"
         )
 
-        # (4) The seeded mode GROWS under the sustained acceleration (the MRT feed).  The
-        # measure is the PEAK amplitude over the run-in: in this idealized ideal-MHD
-        # implosion the single mode e-folds order-unity times during the magnetic run-in,
-        # then deep convergence (compression-dominated, no material strength) crushes it
-        # back -- the documented ceiling -- so the peak, not the final, is the growth
-        # signal (the quantitative shortfall vs Sinars is the reported oracle verdict).
-        i_peak = int(np.argmax(a_outer))
-        growth = a_outer[i_peak] / a_outer[0]
-        assert growth > GROWTH_MIN, (
-            f"seeded mode did not grow: peak a_outer {a_outer[i_peak]:.4f} vs seed "
-            f"{a_outer[0]:.4f} (= {growth:.2f}x < {GROWTH_MIN}x)"
+        # (4) #292: the seeded mode GROWS during the run-in, by an amount anchored to
+        # the experiment.  Window: snapshots before the inner face first reaches the
+        # axis (_run_in_mask, read from the solution), and inside the mass-conserving
+        # part of the run (gate 0 is re-checked over the same window).  Observable:
+        # a_sb, the band-limited radiograph spike-bubble amplitude Sinars measured.
+        # Threshold: GROWTH_EFOLD_FRAC of the e-folds on the committed Sinars Series-1
+        # curve (see the constants block for the rationale).
+        r0 = np.asarray(bin_convert.read_binary_as_athdf(files[0])["x1v"], dtype=float)
+        run_in = _run_in_mask(r_in_min, r0[1] - r0[0])
+        assert run_in.sum() >= 3, (
+            f"run-in window too short ({run_in.sum()} snapshots): the inner face "
+            f"reached the axis at t={times[~run_in][0]:.1f} ns"
         )
-        # The seeded mode carries a substantial share of the driven-interface axial
-        # structure at its growth peak.  By the peak the single mode has gone NONLINEAR
-        # (mushroom head + harmonics spread power off the fundamental), so it no longer
-        # holds a majority of the variance, but its fundamental power is still a sizeable
-        # fraction (calibrated ~0.27) -- versus the pert_amp=0 control's exactly-zero
-        # structure (below), this is the seed-driven single-mode signature.
-        peak_file = files[i_peak]
-        r_out_pk = _interfaces(bin_convert.read_binary_as_athdf(peak_file))[1]
-        ro = r_out_pk[np.isfinite(r_out_pk)]
-        var_tot = float(np.mean((ro - ro.mean()) ** 2))
-        dom = (0.5 * a_outer[i_peak] ** 2) / var_tot if var_tot > 0.0 else 0.0
-        assert dom > DOM_FRAC, (
-            f"seeded mode share at growth peak too small: {dom:.2f} < {DOM_FRAC}"
+        t_run_in = float(times[run_in][-1])
+        drift_ri = _mass_drift("maglif_b1_sinars", t_run_in)[0]
+        assert drift_ri < MASS_RTOL, (
+            f"mass not conserved over the run-in window (t <= {t_run_in:.1f} ns): "
+            f"{drift_ri:.3e} >= {MASS_RTOL} (#291)"
+        )
+        sinars = gto.GroundTruthOracle.from_committed().get(
+            "B1", "single_mode_amplitude_growth")
+        assert not sinars.is_pending, "the Sinars B1 curve is committed (#154)"
+        growth_min, growth_exp = _sinars_growth_floor(sinars.points)
+        i_peak = int(np.flatnonzero(run_in)[np.argmax(a_sb[run_in])])
+        growth = a_sb[i_peak] / a_sb[0]
+        i_ao = int(np.flatnonzero(run_in)[np.argmax(a_outer[run_in])])
+        conv = r_liner[0] / r_liner[i_peak]
+        print(f"[B1 #292] run-in window t <= {t_run_in:.1f} ns (inner face reaches the "
+              f"axis next); mass drift {drift_ri:.2e}; a_sb {a_sb[0]:.4f} -> "
+              f"{a_sb[i_peak]:.4f} mm at t={times[i_peak]:.1f} ns = {growth:.1f}x "
+              f"(floor {growth_min:.2f}x = {GROWTH_EFOLD_FRAC:g} of the Sinars "
+              f"{growth_exp:.1f}x); a_outer run-in peak "
+              f"{a_outer[i_ao] / a_outer[0]:.2f}x "
+              f"at t={times[i_ao]:.1f} ns; liner convergence R0/R {conv:.2f} (reported)")
+        assert growth > growth_min, (
+            f"seeded mode did not grow enough over the run-in: a_sb peak "
+            f"{a_sb[i_peak]:.4f} mm vs seed {a_sb[0]:.4f} (= {growth:.2f}x < floor "
+            f"{growth_min:.2f}x, {GROWTH_EFOLD_FRAC:g} of the measured e-folds)"
+        )
+        # The growth is the SEEDED mode: at the run-in peak the band-limited limb keeps
+        # its variance in the seeded mode and its harmonics (k = 4, 8, ...).  Once
+        # nonlinear the fundamental alone loses its share to the harmonics, so the
+        # harmonic family is the right measure.  The pert_amp=0 control (gate 6) shows
+        # the numerics alone make no axial structure.
+        xr_pk, sg_pk = _synthetic_radiograph(
+            bin_convert.read_binary_as_athdf(files[i_peak]))
+        share = _seeded_harmonic_share(_limb_edge(xr_pk, sg_pk), k_max=K_MAX_BAND)
+        assert share > HARM_SHARE_MIN, (
+            f"seeded mode + harmonics hold only {share:.2f} of the limb variance at "
+            f"the run-in peak (< {HARM_SHARE_MIN})"
         )
 
         # (5) The synthetic-radiograph limb modulation (the observable MRT signal) grows
@@ -557,7 +660,7 @@ def test_verify_maglif_b1_sinars_gpu():
         # exactly 1-D (no axial structure) -- proving the growth comes from the seed, not
         # the numerics.  This is the binding control.
         cfiles = _run("maglif_b1_sinars_ctl", 0.0)
-        _, _, ctimes, cr_liner, _, ca_outer, _, _, _, _ = _trajectory(cfiles)
+        _, _, ctimes, cr_liner, _, ca_outer, _, _, _, _, _ = _trajectory(cfiles)
         assert ca_outer.max() < FLAT_TOL, (
             f"pert_amp=0 control developed axial structure (max a_outer="
             f"{ca_outer.max():.3e} >= {FLAT_TOL}); not 1-D without the seed"
@@ -565,7 +668,7 @@ def test_verify_maglif_b1_sinars_gpu():
         assert cr_liner[-1] < CONV_FRAC * cr_liner[0], (
             f"control liner did not converge: {cr_liner[0]:.4f} -> {cr_liner[-1]:.4f}"
         )
-        cdrift = _mass_drift("maglif_b1_sinars_ctl", T_VERIFY_MAX)[0]
+        cdrift = _mass_drift("maglif_b1_sinars_ctl", np.inf)[0]
         assert cdrift < MASS_RTOL, (
             f"control run total mass not conserved: max |dM|/M0 = {cdrift:.3e} (#291)"
         )

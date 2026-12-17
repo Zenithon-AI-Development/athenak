@@ -265,7 +265,7 @@ ox1_inflow_guard = true            # #291: pin open ox1 against ghost-fed inflow
                                    #   ghosts on inflowing columns, ADR-0015).  With the plain
                                    #   zero-gradient copy (false) the inward vacuum-gap wind was
                                    #   fed by the ghosts and total mass grew 11 pct by 114 ns and
-                                   #   2.6x by 130 ns.  The B1 GPU test gates mass to 1 pct.
+                                   #   2.6x by 130 ns.  The B1 GPU test gates mass to 0.2 pct.
 # ---- seed: single axial sinusoid (Sinars single-mode MRT) ----
 perturbation     = single_mode     # one axial mode on the liner interfaces
 pert_amp         = 0.002           # radial seed amplitude 20 um (CGS cm; Sinars initial)
