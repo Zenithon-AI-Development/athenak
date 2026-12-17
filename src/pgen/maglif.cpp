@@ -118,6 +118,7 @@ Real ox1_vac_ei_ = 0.0;    // vacuum ghost internal-energy density (code units)
 // whether the conservation block is on (problem/user_hist).
 int fuel_scalar_ = -1;
 bool br_hist_ = false;
+bool br_mass_ = false;   // #286: also write the mass-coordinate R_fuel_m, BR_m
 bool cons_hist_ = false;
 
 //----------------------------------------------------------------------------------------
@@ -403,6 +404,8 @@ void MagLIFAppendCircuitHistory(HistoryData *pdata, Mesh *pm) {
 //! Both are axial means over the mesh (maglif_magnetization.hpp).  They are NONLINEAR in
 //! the per-rank partial sums, so the helper reduces globally (MPI_Allreduce) and only
 //! rank 0 writes the value (others 0): the history's cross-rank SUM is then exact.
+//! #286: with problem/br_mass two more columns follow, R_fuel_m and BR_m, from the
+//! mass coordinate (enclosed mass = fuel mass per axial column).
 
 void MagLIFAppendBRHistory(HistoryData *pdata, Mesh *pm) {
   int n0 = pdata->nhist;
@@ -414,6 +417,17 @@ void MagLIFAppendBRHistory(HistoryData *pdata, Mesh *pm) {
   bool root = (global_variable::my_rank == 0);
   pdata->hdata[n0+0] = root ? fm.radius : 0.0;
   pdata->hdata[n0+1] = root ? fm.br     : 0.0;
+  // #286 (problem/br_mass): the mass-coordinate radius R_fuel_m (enclosed mass = fuel
+  // mass, per axial column) and BR_m = Phi(R_fuel_m)/(pi R_fuel_m), appended after BR
+  if (br_mass_) {
+    pdata->nhist = n0 + 4;
+    pdata->label[n0+2] = "R_fuel_m";
+    pdata->label[n0+3] = "BR_m";
+    maglif_mag::FuelMagnetization fmm =
+        maglif_mag::ComputeFuelMagnetizationMass(pm, fuel_scalar_);
+    pdata->hdata[n0+2] = root ? fmm.radius : 0.0;
+    pdata->hdata[n0+3] = root ? fmm.br     : 0.0;
+  }
   for (int n=pdata->nhist; n<NHISTORY_VARIABLES; ++n) { pdata->hdata[n] = 0.0; }
 }
 
@@ -548,6 +562,8 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
                  ? pin->GetInteger("problem", "fuel_scalar") : -1;
   br_hist_ = pin->DoesParameterExist("problem", "br_hist")
              ? pin->GetBoolean("problem", "br_hist") : false;
+  br_mass_ = pin->DoesParameterExist("problem", "br_mass")
+             ? pin->GetBoolean("problem", "br_mass") : false;
   {
     int nscal_chk = pmbp->pmhd->nscalars;
     bool tab = pmbp->pmhd->peos->eos_data.is_tabulated;
@@ -602,6 +618,15 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
       std::cout << "### maglif BR history: columns R_fuel [code length] and BR [code "
                 << "B x code length]; 1 code BR = "
                 << ulen/maglif_mag::TeslaToCode(urho, uvel) << " T cm" << std::endl;
+    }
+    const bool rod_br = (pin->GetOrAddReal("problem", "r_rod", 0.0) > 0.0);
+    if (br_mass_ && (!br_hist_ || pmy_mesh_->multilevel || rod_br)) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                << std::endl << "problem/br_mass=true needs problem/br_hist=true, a "
+                << "uniform mesh (no SMR/AMR: the mass-coordinate columns are global "
+                << "index ranges) and no rod target (r_rod > 0: the rod, not fuel, is "
+                << "the innermost mass)" << std::endl;
+      exit(EXIT_FAILURE);
     }
     if (br_hist_ && fuel_scalar_ < 0) {
       std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
