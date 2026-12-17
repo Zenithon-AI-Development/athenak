@@ -33,7 +33,7 @@
       "confidence": "low",
       "unit": "mm",
       "x_unit": "ns",
-      "extraction_method": "digitized (WebPlotDigitizer) from Sinars 2011 single-mode MRT amplitude-vs-time figure (blue '+' experiment series), human-QC'd GOOD (11 points); source figure + reproducible extraction committed under verification/ground_truth/digitization_review/ (figures/sinars_mrt_growth_rate.png, extracted/extracted_points_v3.json key B1_single_mode_amplitude). No fabricated points; per-point error bars are documented estimates (see each point's *_error basis).",
+      "extraction_method": "digitized from Sinars 2011 / Ellison 2025 single-mode MRT amplitude-vs-time figure (blue '+' experiment series, 9 points: t = 0 and the 8 radiograph times). #338: re-extracted with digitization_review/fix_b1.py using the figure's own axis ticks; the earlier v2/v3 extraction had a wrong x calibration (times compressed to 1.88 + 0.8195 t) and included two of Sinars's simulation squares. x = the radiograph times stated in Ellison arXiv:2504.10760 SS3.1 (30.5, 42.7, 45.8, 57.0, 63.6, 67.7, 79.0, 83.0 ns); y = re-extracted amplitudes (extracted/extracted_points_v4.json). No fabricated points.",
       "oracle_kind": "experiment",
       "source": {
         "paper": "Measurements of magneto-Rayleigh-Taylor instability growth during the implosion of initially solid metal liners",
@@ -42,167 +42,137 @@
       },
       "points": [
         {
-          "x": 1.88,
-          "y": 0.0197,
+          "x": 0.0,
+          "y": 0.0204,
           "experimental_error": {
             "value": 0.15,
             "kind": "relative",
             "basis": "PLACEHOLDER ~15%: Sinars 2011 radiographic single-mode amplitude measurement uncertainty; exact published per-point error bars not transcribed (paywalled, DOI 10.1063/1.3560911) -- refine from the paper"
           },
           "digitization_error": {
-            "value": 0.07,
+            "value": 0.05,
             "kind": "relative",
-            "basis": "estimated WebPlotDigitizer reading error on the log-scaled amplitude axis of sinars_mrt_growth_rate.png (marker-centroid / pixel resolution); refine if re-digitized"
+            "basis": "re-extracted (#338, digitization_review/fix_b1.py) with the figure's own tick calibration (164.5 px/decade on the log amplitude axis, 7x7 px marker): about 1 px in y, ~1.4 % in amplitude, plus marker-centroid and figure-rendering uncertainty; x is the radiograph time stated in Ellison 2025 SS3.1 (the marker centroid agrees to < 0.2 ns)"
           },
           "confidence": "low"
         },
         {
-          "x": 26.97,
-          "y": 0.0162,
+          "x": 30.5,
+          "y": 0.0168,
           "experimental_error": {
             "value": 0.15,
             "kind": "relative",
             "basis": "PLACEHOLDER ~15%: Sinars 2011 radiographic single-mode amplitude measurement uncertainty; exact published per-point error bars not transcribed (paywalled, DOI 10.1063/1.3560911) -- refine from the paper"
           },
           "digitization_error": {
-            "value": 0.07,
+            "value": 0.05,
             "kind": "relative",
-            "basis": "estimated WebPlotDigitizer reading error on the log-scaled amplitude axis of sinars_mrt_growth_rate.png (marker-centroid / pixel resolution); refine if re-digitized"
+            "basis": "re-extracted (#338, digitization_review/fix_b1.py) with the figure's own tick calibration (164.5 px/decade on the log amplitude axis, 7x7 px marker): about 1 px in y, ~1.4 % in amplitude, plus marker-centroid and figure-rendering uncertainty; x is the radiograph time stated in Ellison 2025 SS3.1 (the marker centroid agrees to < 0.2 ns)"
           },
           "confidence": "low"
         },
         {
-          "x": 36.86,
-          "y": 0.043,
+          "x": 42.7,
+          "y": 0.0447,
           "experimental_error": {
             "value": 0.15,
             "kind": "relative",
             "basis": "PLACEHOLDER ~15%: Sinars 2011 radiographic single-mode amplitude measurement uncertainty; exact published per-point error bars not transcribed (paywalled, DOI 10.1063/1.3560911) -- refine from the paper"
           },
           "digitization_error": {
-            "value": 0.07,
+            "value": 0.05,
             "kind": "relative",
-            "basis": "estimated WebPlotDigitizer reading error on the log-scaled amplitude axis of sinars_mrt_growth_rate.png (marker-centroid / pixel resolution); refine if re-digitized"
+            "basis": "re-extracted (#338, digitization_review/fix_b1.py) with the figure's own tick calibration (164.5 px/decade on the log amplitude axis, 7x7 px marker): about 1 px in y, ~1.4 % in amplitude, plus marker-centroid and figure-rendering uncertainty; x is the radiograph time stated in Ellison 2025 SS3.1 (the marker centroid agrees to < 0.2 ns)"
           },
           "confidence": "low"
         },
         {
-          "x": 39.51,
-          "y": 0.0537,
+          "x": 45.8,
+          "y": 0.0559,
           "experimental_error": {
             "value": 0.15,
             "kind": "relative",
             "basis": "PLACEHOLDER ~15%: Sinars 2011 radiographic single-mode amplitude measurement uncertainty; exact published per-point error bars not transcribed (paywalled, DOI 10.1063/1.3560911) -- refine from the paper"
           },
           "digitization_error": {
-            "value": 0.07,
+            "value": 0.05,
             "kind": "relative",
-            "basis": "estimated WebPlotDigitizer reading error on the log-scaled amplitude axis of sinars_mrt_growth_rate.png (marker-centroid / pixel resolution); refine if re-digitized"
+            "basis": "re-extracted (#338, digitization_review/fix_b1.py) with the figure's own tick calibration (164.5 px/decade on the log amplitude axis, 7x7 px marker): about 1 px in y, ~1.4 % in amplitude, plus marker-centroid and figure-rendering uncertainty; x is the radiograph time stated in Ellison 2025 SS3.1 (the marker centroid agrees to < 0.2 ns)"
           },
           "confidence": "low"
         },
         {
-          "x": 48.57,
-          "y": 0.1207,
+          "x": 57.0,
+          "y": 0.126,
           "experimental_error": {
             "value": 0.15,
             "kind": "relative",
             "basis": "PLACEHOLDER ~15%: Sinars 2011 radiographic single-mode amplitude measurement uncertainty; exact published per-point error bars not transcribed (paywalled, DOI 10.1063/1.3560911) -- refine from the paper"
           },
           "digitization_error": {
-            "value": 0.07,
+            "value": 0.05,
             "kind": "relative",
-            "basis": "estimated WebPlotDigitizer reading error on the log-scaled amplitude axis of sinars_mrt_growth_rate.png (marker-centroid / pixel resolution); refine if re-digitized"
+            "basis": "re-extracted (#338, digitization_review/fix_b1.py) with the figure's own tick calibration (164.5 px/decade on the log amplitude axis, 7x7 px marker): about 1 px in y, ~1.4 % in amplitude, plus marker-centroid and figure-rendering uncertainty; x is the radiograph time stated in Ellison 2025 SS3.1 (the marker centroid agrees to < 0.2 ns)"
           },
           "confidence": "low"
         },
         {
-          "x": 52.25,
-          "y": 0.1488,
+          "x": 63.6,
+          "y": 0.2332,
           "experimental_error": {
             "value": 0.15,
             "kind": "relative",
             "basis": "PLACEHOLDER ~15%: Sinars 2011 radiographic single-mode amplitude measurement uncertainty; exact published per-point error bars not transcribed (paywalled, DOI 10.1063/1.3560911) -- refine from the paper"
           },
           "digitization_error": {
-            "value": 0.07,
+            "value": 0.05,
             "kind": "relative",
-            "basis": "estimated WebPlotDigitizer reading error on the log-scaled amplitude axis of sinars_mrt_growth_rate.png (marker-centroid / pixel resolution); refine if re-digitized"
+            "basis": "re-extracted (#338, digitization_review/fix_b1.py) with the figure's own tick calibration (164.5 px/decade on the log amplitude axis, 7x7 px marker): about 1 px in y, ~1.4 % in amplitude, plus marker-centroid and figure-rendering uncertainty; x is the radiograph time stated in Ellison 2025 SS3.1 (the marker centroid agrees to < 0.2 ns)"
           },
           "confidence": "low"
         },
         {
-          "x": 54.01,
-          "y": 0.2231,
+          "x": 67.7,
+          "y": 0.3356,
           "experimental_error": {
             "value": 0.15,
             "kind": "relative",
             "basis": "PLACEHOLDER ~15%: Sinars 2011 radiographic single-mode amplitude measurement uncertainty; exact published per-point error bars not transcribed (paywalled, DOI 10.1063/1.3560911) -- refine from the paper"
           },
           "digitization_error": {
-            "value": 0.07,
+            "value": 0.05,
             "kind": "relative",
-            "basis": "estimated WebPlotDigitizer reading error on the log-scaled amplitude axis of sinars_mrt_growth_rate.png (marker-centroid / pixel resolution); refine if re-digitized"
+            "basis": "re-extracted (#338, digitization_review/fix_b1.py) with the figure's own tick calibration (164.5 px/decade on the log amplitude axis, 7x7 px marker): about 1 px in y, ~1.4 % in amplitude, plus marker-centroid and figure-rendering uncertainty; x is the radiograph time stated in Ellison 2025 SS3.1 (the marker centroid agrees to < 0.2 ns)"
           },
           "confidence": "low"
         },
         {
-          "x": 57.35,
-          "y": 0.3207,
+          "x": 79.0,
+          "y": 0.735,
           "experimental_error": {
             "value": 0.15,
             "kind": "relative",
             "basis": "PLACEHOLDER ~15%: Sinars 2011 radiographic single-mode amplitude measurement uncertainty; exact published per-point error bars not transcribed (paywalled, DOI 10.1063/1.3560911) -- refine from the paper"
           },
           "digitization_error": {
-            "value": 0.07,
+            "value": 0.05,
             "kind": "relative",
-            "basis": "estimated WebPlotDigitizer reading error on the log-scaled amplitude axis of sinars_mrt_growth_rate.png (marker-centroid / pixel resolution); refine if re-digitized"
+            "basis": "re-extracted (#338, digitization_review/fix_b1.py) with the figure's own tick calibration (164.5 px/decade on the log amplitude axis, 7x7 px marker): about 1 px in y, ~1.4 % in amplitude, plus marker-centroid and figure-rendering uncertainty; x is the radiograph time stated in Ellison 2025 SS3.1 (the marker centroid agrees to < 0.2 ns)"
           },
           "confidence": "low"
         },
         {
-          "x": 60.09,
-          "y": 0.3778,
+          "x": 83.0,
+          "y": 0.9589,
           "experimental_error": {
             "value": 0.15,
             "kind": "relative",
             "basis": "PLACEHOLDER ~15%: Sinars 2011 radiographic single-mode amplitude measurement uncertainty; exact published per-point error bars not transcribed (paywalled, DOI 10.1063/1.3560911) -- refine from the paper"
           },
           "digitization_error": {
-            "value": 0.07,
+            "value": 0.05,
             "kind": "relative",
-            "basis": "estimated WebPlotDigitizer reading error on the log-scaled amplitude axis of sinars_mrt_growth_rate.png (marker-centroid / pixel resolution); refine if re-digitized"
-          },
-          "confidence": "low"
-        },
-        {
-          "x": 66.55,
-          "y": 0.7006,
-          "experimental_error": {
-            "value": 0.15,
-            "kind": "relative",
-            "basis": "PLACEHOLDER ~15%: Sinars 2011 radiographic single-mode amplitude measurement uncertainty; exact published per-point error bars not transcribed (paywalled, DOI 10.1063/1.3560911) -- refine from the paper"
-          },
-          "digitization_error": {
-            "value": 0.07,
-            "kind": "relative",
-            "basis": "estimated WebPlotDigitizer reading error on the log-scaled amplitude axis of sinars_mrt_growth_rate.png (marker-centroid / pixel resolution); refine if re-digitized"
-          },
-          "confidence": "low"
-        },
-        {
-          "x": 69.9,
-          "y": 0.9133,
-          "experimental_error": {
-            "value": 0.15,
-            "kind": "relative",
-            "basis": "PLACEHOLDER ~15%: Sinars 2011 radiographic single-mode amplitude measurement uncertainty; exact published per-point error bars not transcribed (paywalled, DOI 10.1063/1.3560911) -- refine from the paper"
-          },
-          "digitization_error": {
-            "value": 0.07,
-            "kind": "relative",
-            "basis": "estimated WebPlotDigitizer reading error on the log-scaled amplitude axis of sinars_mrt_growth_rate.png (marker-centroid / pixel resolution); refine if re-digitized"
+            "basis": "re-extracted (#338, digitization_review/fix_b1.py) with the figure's own tick calibration (164.5 px/decade on the log amplitude axis, 7x7 px marker): about 1 px in y, ~1.4 % in amplitude, plus marker-centroid and figure-rendering uncertainty; x is the radiograph time stated in Ellison 2025 SS3.1 (the marker centroid agrees to < 0.2 ns)"
           },
           "confidence": "low"
         }

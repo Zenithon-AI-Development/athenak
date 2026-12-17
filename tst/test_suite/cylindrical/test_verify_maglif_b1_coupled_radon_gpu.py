@@ -81,7 +81,7 @@ COUPLED_ARGS_RADON = [
     "problem/ox1_inflow_guard=true",
 ]
 
-TLIM = 70.0           # ns; the Sinars experiment window (last committed datum 69.9 ns)
+TLIM = 70.0           # ns; Sinars points to 67.7 ns (#338: last two at 79, 83 ns)
 RHO_MAX_CODE = 1.0e3  # bounded-density gate, code units (solid Al = 1.0)
 # max|div B| (cyl FV) gate; clean ~1e-13.  Same value as the radiation-OFF gate.
 DIVB_MAX = 1.0e-6

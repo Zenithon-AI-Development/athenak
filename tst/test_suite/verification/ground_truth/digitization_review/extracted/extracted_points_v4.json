@@ -1,0 +1,80 @@
+{
+ "B1_single_mode_amplitude": {
+  "figure": "sinars_mrt_growth_rate.png",
+  "x_axis": "time (ns)",
+  "y_axis": "mode amplitude (mm, log)",
+  "series": "experiment (blue '+')",
+  "calibration": {
+   "x_tick_cols_0_20_40_60_80ns": [
+    113,
+    230,
+    348,
+    465,
+    583
+   ],
+   "y_decade_rows_1_0.1_0.01mm": [
+    32,
+    197,
+    361
+   ]
+  },
+  "excluded_simulation_squares": [
+   [
+    61.52,
+    0.1554
+   ],
+   [
+    71.09,
+    0.3956
+   ]
+  ],
+  "note": "#338: re-extracted with the figure's own tick calibration; t_ns = the radiograph time stated in Ellison 2025 SS3.1 (t_ns_extracted agrees to <0.2 ns); supersedes extracted_points_v3.json B1_single_mode_amplitude",
+  "points": [
+   {
+    "t_ns": 0.0,
+    "t_ns_extracted": 0.0,
+    "amp_mm": 0.0204
+   },
+   {
+    "t_ns": 30.5,
+    "t_ns_extracted": 30.64,
+    "amp_mm": 0.0168
+   },
+   {
+    "t_ns": 42.7,
+    "t_ns_extracted": 42.72,
+    "amp_mm": 0.0447
+   },
+   {
+    "t_ns": 45.8,
+    "t_ns_extracted": 45.96,
+    "amp_mm": 0.0559
+   },
+   {
+    "t_ns": 57.0,
+    "t_ns_extracted": 57.02,
+    "amp_mm": 0.126
+   },
+   {
+    "t_ns": 63.6,
+    "t_ns_extracted": 63.66,
+    "amp_mm": 0.2332
+   },
+   {
+    "t_ns": 67.7,
+    "t_ns_extracted": 67.74,
+    "amp_mm": 0.3356
+   },
+   {
+    "t_ns": 79.0,
+    "t_ns_extracted": 78.98,
+    "amp_mm": 0.735
+   },
+   {
+    "t_ns": 83.0,
+    "t_ns_extracted": 83.06,
+    "amp_mm": 0.9589
+   }
+  ]
+ }
+}

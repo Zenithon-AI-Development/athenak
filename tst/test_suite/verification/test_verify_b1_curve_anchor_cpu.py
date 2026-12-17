@@ -7,13 +7,14 @@ dispatch the B1 ``_cpu`` benchmark (``cylindrical/test_verify_maglif_mrt_cpu.py`
 into -- without running a simulation, so it stays in the fast CPU component band.
 
 Unlike the B2 anchor (``test_verify_b2_curve_anchor_cpu.py``, still pending the paywalled
-McBride figure), the Sinars-2011 single-mode amplitude-growth curve **has been digitized
-and human-QC'd GOOD** (11 points; ``digitization_review/extracted/
-extracted_points_v3.json`` key ``B1_single_mode_amplitude``) and promoted into the
-committed datum here.  This test
-is therefore the inverse of the B2 one: it proves the committed B1 datum is **no longer
-pending** and that the oracle compares the sim growth curve against it without raising
-``PendingDatumError`` (PRD #138 story 8 -- "the bar is the experiment").
+McBride figure), the Sinars-2011 single-mode amplitude-growth curve **has been
+digitized** (9 points since #338: t = 0 and the 8 radiograph times;
+``digitization_review/fix_b1.py`` -> ``extracted/extracted_points_v4.json`` key
+``B1_single_mode_amplitude``, which supersedes the mis-calibrated v3 extraction) and
+promoted into the committed datum here.  This test is therefore the inverse of the B2
+one: it proves the committed B1 datum is **no longer pending** and that the oracle
+compares the sim growth curve against it without raising ``PendingDatumError``
+(PRD #138 story 8 -- "the bar is the experiment").
 
 It proves:
 
@@ -123,3 +124,21 @@ def test_b1_curve_overlay_writes_png_cpu(tmp_path):
         unit=datum.unit, outdir=str(tmp_path))
     assert os.path.isfile(out)
     assert os.path.getsize(out) > 0
+
+
+def test_b1_points_sit_at_the_published_radiograph_times_cpu():
+    """#338: the experiment points are at the radiograph times the paper states, not on a
+    compressed axis, and carry no simulation points.
+
+    Oracle: Ellison et al. arXiv:2504.10760 SS3.1, verbatim: "6.151 keV x-ray radiographs
+    were taken at 30.5, 42.7, 45.8, 57.0, 63.6, 67.7, 79.0, and 83.0 ns", plus the t = 0
+    pre-shot seed.  The earlier extraction (digitize_v2.py) put the last point at 69.9 ns
+    (t = 1.88 + 0.8195 t_true) and included two simulation squares (11 points)."""
+    paper_times = [0.0, 30.5, 42.7, 45.8, 57.0, 63.6, 67.7, 79.0, 83.0]
+    datum = gto.GroundTruthOracle.from_committed().get(B1_BENCH, B1_DATUM)
+    xs = [p["x"] for p in datum.points]
+    assert xs == pytest.approx(paper_times, abs=1.0e-9)
+    ys = [p["y"] for p in datum.points]
+    # The seed is the 20 um machined amplitude (Ellison SS3.1: "20-um amplitude").
+    assert ys[0] == pytest.approx(0.020, rel=0.1)
+    assert all(b > a for a, b in zip(ys[2:], ys[3:])), "monotone growth after 30 ns"

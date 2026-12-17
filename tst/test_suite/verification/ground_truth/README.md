@@ -62,7 +62,7 @@ treated as `extracted` by the loader). Only `pending_digitization` raises
 
 | Benchmark | Datum `id` | `kind` | `status` | Value / points | Confidence |
 |-----------|------------|--------|----------|----------------|------------|
-| B1 | `single_mode_amplitude_growth` | curve | `digitized` (promoted from `pending_digitization` in #154) | 11 points (mm vs ns) | low |
+| B1 | `single_mode_amplitude_growth` | curve | `digitized` (promoted from `pending_digitization` in #154) | 9 points (mm vs ns; re-extracted in #338) | low |
 | B2 | `multimode_growth_fraction` | band | `digitized` (verbatim text) | band | high |
 | B2 | `multimode_amplitude_law` | linear_law | `digitized` (printed fit law, Fig. 7a) | fit law | high |
 | B2 | `multimode_wavelength_law` | linear_law | `digitized` (printed fit law, Fig. 7b) | fit law | high |

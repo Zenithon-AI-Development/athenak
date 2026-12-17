@@ -156,7 +156,7 @@ COUPLED_ARGS = [
     "problem/ox1_inflow_guard=true",
 ]
 
-TLIM = 70.0          # ns; the Sinars experiment window (last committed datum 69.9 ns)
+TLIM = 70.0          # ns; Sinars points to 67.7 ns (#338: last two at 79, 83 ns)
 SNAP_MIN = 20        # >= 20 of the ~24 expected 3-ns snapshots (run reached tlim)
 RHO_MAX_CODE = 1.0e3  # bounded-density gate, code units (solid Al = 1.0); see docstring
 
