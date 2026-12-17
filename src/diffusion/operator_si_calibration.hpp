@@ -54,10 +54,12 @@ constexpr Real kEvToKelvin = braginskii::kElectronVolt/braginskii::kBoltzmann;  
 //!  eta_|| ~= 5.2e-5 Z lnL T_e[eV]^(-3/2) Ohm m (density-independent, as Spitzer is).
 //!  Pure wrapper over braginskii::{ElectronCollisionTime, ResistivityParElectron}.
 KOKKOS_INLINE_FUNCTION
-Real SpitzerResistivityParSI(Real T_e_eV, Real n_e, Real Z, Real lnL) {
+Real SpitzerResistivityParSI(Real T_e_eV, Real n_e, Real Z, Real lnL,
+                             bool alpha0_z = false) {
   Real T_K   = T_e_eV * kEvToKelvin;
   Real tau_e = braginskii::ElectronCollisionTime(n_e, T_K, Z, lnL);
-  return braginskii::ResistivityParElectron(n_e, tau_e);   // Ohm m
+  return alpha0_z ? braginskii::ResistivityParElectronZ(n_e, tau_e, Z)   // Ohm m
+                  : braginskii::ResistivityParElectron(n_e, tau_e);
 }
 
 //----------------------------------------------------------------------------------------
@@ -66,8 +68,10 @@ Real SpitzerResistivityParSI(Real T_e_eV, Real n_e, Real Z, Real lnL) {
 //!  resistive operator (`resb`) diffuses (d_t B = (eta/mu0) grad^2 B) -- at the reference
 //!  state.  This is the SI value the code-unit `resb_eta` is converted FROM.
 KOKKOS_INLINE_FUNCTION
-Real SpitzerMagneticDiffusivitySI(Real T_e_eV, Real n_e, Real Z, Real lnL) {
-  return braginskii::MagneticDiffusivity(SpitzerResistivityParSI(T_e_eV, n_e, Z, lnL));
+Real SpitzerMagneticDiffusivitySI(Real T_e_eV, Real n_e, Real Z, Real lnL,
+                                  bool alpha0_z = false) {
+  return braginskii::MagneticDiffusivity(SpitzerResistivityParSI(T_e_eV, n_e, Z, lnL,
+                                                                 alpha0_z));
 }
 
 //----------------------------------------------------------------------------------------
@@ -172,6 +176,7 @@ struct OperatorReferenceState {
   Real rho_gcc;           //!< reference mass density [g/cc] (opacity-coefficient scale)
   Real kappa_planck_cm2g; //!< representative IONMIX Planck-absorption opacity [cm^2/g]
   Real kappa_ross_cm2g;   //!< representative IONMIX Rosseland transport opacity [cm^2/g]
+  bool alpha0_z = false;  //!< #277: Z-dependent alpha0(Z) for the Spitzer eta (else Z=1)
 };
 
 //----------------------------------------------------------------------------------------
@@ -184,7 +189,8 @@ inline OperatorSiCoefficients CalibrateSiOperators(Real length_cgs, Real density
                                                    Real velocity_cgs,
                                                    const OperatorReferenceState &s) {
   OperatorSiCoefficients c;
-  Real eta_m2s = SpitzerMagneticDiffusivitySI(s.t_e_ev, s.n_e_m3, s.z_bar, s.ln_lambda);
+  Real eta_m2s = SpitzerMagneticDiffusivitySI(s.t_e_ev, s.n_e_m3, s.z_bar, s.ln_lambda,
+                                              s.alpha0_z);
   c.resb_eta         = EtaCodeFromSI(eta_m2s, length_cgs, velocity_cgs);
   c.acond_dens_conv  = AcondDensConv(density_cgs, s.m_i_kg);
   c.acond_temp_conv  = AcondTempConv();

@@ -180,6 +180,29 @@ Real ConductivityPerpIon(Real n_i, Real T_i, Real tau_i, Real m_i, Real x_i) {
 }
 
 //----------------------------------------------------------------------------------------
+//! \fn Real Alpha0Electron
+//! \brief Z-dependent parallel resistivity coefficient alpha0(Z) (#277), so that
+//!  eta_par = alpha0(Z) eta0.  Braginskii (1965), Table 2 (Rev. Plasma Phys. 1, p. 251):
+//!  alpha0 = 0.5129 (Z=1), 0.4408 (Z=2), 0.3965 (Z=3), 0.3752 (Z=4), 0.2949 (Z->inf).
+//!  Between the tabulated charges it is interpolated linearly in 1/Z (the variable the
+//!  table converges in; Z->inf is 1/Z = 0).  alpha0 is concave in 1/Z, so between
+//!  Z = 4 and infinity this sits ~1% below finer tabulations.  Z < 1 is clamped to
+//!  Z = 1.  kAlpha0e is the Z = 1 value and stays the default everywhere; callers
+//!  opt in to this function.
+KOKKOS_INLINE_FUNCTION
+Real Alpha0Electron(Real Z) {
+  const Real x = (Z > 1.0) ? 1.0/Z : 1.0;   // 1/Z in (0, 1]
+  if (x <= 0.25) {
+    return 0.2949 + (0.3752 - 0.2949)*(x/0.25);
+  } else if (x <= 1.0/3.0) {
+    return 0.3752 + (0.3965 - 0.3752)*((x - 0.25)/(1.0/3.0 - 0.25));
+  } else if (x <= 0.5) {
+    return 0.3965 + (0.4408 - 0.3965)*((x - 1.0/3.0)/(0.5 - 1.0/3.0));
+  }
+  return 0.4408 + (0.5129 - 0.4408)*((x - 0.5)/0.5);
+}
+
+//----------------------------------------------------------------------------------------
 //! \fn Real ResistivityParElectron / ResistivityPerpElectron
 //! \brief Braginskii electrical resistivity eta [Ohm m].  Base scale eta0 = m_e/(n_e e^2
 //! tau_e) (= the unmagnetized perpendicular / Lorentz value); parallel is alpha0 * eta0
@@ -190,6 +213,12 @@ KOKKOS_INLINE_FUNCTION
 Real ResistivityParElectron(Real n_e, Real tau_e) {
   Real eta0 = kElectronMass / (n_e * SQR(kElementaryCharge) * tau_e);
   return kAlpha0e * eta0;
+}
+//! Parallel resistivity with the Z-dependent alpha0(Z) (#277; opt-in).
+KOKKOS_INLINE_FUNCTION
+Real ResistivityParElectronZ(Real n_e, Real tau_e, Real Z) {
+  Real eta0 = kElectronMass / (n_e * SQR(kElementaryCharge) * tau_e);
+  return Alpha0Electron(Z) * eta0;
 }
 KOKKOS_INLINE_FUNCTION
 Real ResistivityPerpElectron(Real n_e, Real tau_e, Real x_e) {

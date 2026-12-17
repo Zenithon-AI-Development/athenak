@@ -204,6 +204,24 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   test.CheckTrue(h_out(3) >= 1.0e2*h_out(2),
                  "(D) hot corona >= 1e2 x more diffusive than the cold solid liner");
 
+  // (H) #277 opt-in Z-dependent alpha0(Z): hot dilute Spitzer scales by
+  //     alpha0(Z)/alpha0(1) (Braginskii Table 2: 0.3965/0.5129 at Z = 3); the solid
+  //     branch still returns the measured eta_melt*T/T_melt (alpha0 cancels in it).
+  {
+    resistivity::LocalEtaParams lp_z = lp_d;
+    lp_z.var.alpha0_z = true;
+    h_z(0) = 3.0;
+    auto h_z1 = eval(lp_d);
+    auto h_zz = eval(lp_z);
+    test.CheckNear(h_zz(0), h_z1(0)*0.3965/0.5129, 1.0e-4, 0.0,
+                   "(H) alpha0_z: hot dilute eta(Z=3) == Z=1 eta x 0.3965/0.5129");
+    test.CheckNear(h_zz(2), h_z1(2), 1.0e-12, 0.0,
+                   "(H) alpha0_z leaves the solid-branch eta_melt*T/T_melt unchanged");
+    test.CheckNear(h_zz(1), h_z1(1), 1.0e-12, 0.0,
+                   "(H) alpha0_z leaves the Lee-More saturated liner eta unchanged");
+    h_z(0) = 6.65;
+  }
+
   // (E) vacuum floor.
   resistivity::LocalEtaParams lp_v = base;
   lp_v.var.rho_floor = 1.0e-6;
@@ -227,19 +245,22 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     FillTwoZone(u0, eos, eidx, rho_l, te_l, rho_r, te_r);
   };
 
-  // (B) uniform-state equivalence with the SI-calibrated constant.
-  {
+  // (B) uniform-state equivalence with the SI-calibrated constant (and again with the
+  //     #277 alpha0(Z) option on in both: resb_eta_alpha0_z follows si_calib_alpha0_z).
+  for (int ia = 0; ia < 2; ++ia) {
     const Real z_ref = pin->GetReal("mhd", "si_calib_zbar");
     const Real lnl_ref = pin->GetReal("mhd", "si_calib_lnlam");
     op_si_calib::OperatorReferenceState s;
     s.t_e_ev = 100.0; s.z_bar = z_ref; s.ln_lambda = lnl_ref; s.m_i_kg = m_i_kg;
     s.n_e_m3 = z_ref*(u_rho*1.0e3)/m_i_kg; s.rho_gcc = u_rho;
     s.kappa_planck_cm2g = 1.0; s.kappa_ross_cm2g = 1.0;
+    s.alpha0_z = (ia == 1);
     Real eta_const = op_si_calib::CalibrateSiOperators(u_len, u_rho, u_vel, s).resb_eta;
     fill(1.0, 100.0, 1.0, 100.0);
     resistivity::LocalEtaParams lp_b = base;
     lp_b.zbar_fixed = z_ref;
     lp_b.var.ln_lambda = lnl_ref;
+    lp_b.var.alpha0_z = (ia == 1);
     DvceArray4D<Real> eta_b("eta_b", nmb1+1, n3, n2, n1);
     resistivity::RefreshResbEtaField(u0, eidx, eos, lp_b, nmb1+1, eta_b);
     auto h_b = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), eta_b);
@@ -250,11 +271,17 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     }
     test.CheckTrue(maxrel < 1.0e-6,
                    "(B) uniform reference state reproduces the calibrated constant "
-                   "(max rel dev " + std::to_string(maxrel) + ")");
+                   + std::string(ia ? "with alpha0(Z) " : "")
+                   + "(max rel dev " + std::to_string(maxrel) + ")");
   }
 
   // (F) wiring through the production member path.
   test.CheckTrue(pmhd->resb_eta_local, "(F) resb_eta_local knob parsed true");
+  // #277: the wrapper's second run sets si_calib_alpha0_z=true (and expect_alpha0_z);
+  // resb_eta_alpha0_z must follow it.
+  const bool expect_a0 = pin->GetOrAddBoolean("problem", "expect_alpha0_z", false);
+  test.CheckTrue(pmhd->resb_eta_params.var.alpha0_z == expect_a0,
+                 "(F) resb_eta_alpha0_z read from the deck (default si_calib_alpha0_z)");
   test.CheckTrue(pmhd->presb_op->VariableEta(),
                  "(F) local eta turns on the variable-eta operator mode");
   {

@@ -167,6 +167,39 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   test.CheckNear(h_vals(ICLOG_COLD), 1.0, 1.0e-12, 0.0,
                  "CoulombLog floored at 1 in cold/dense limit");
 
+  // (11) #277: Z-dependent parallel resistivity coefficient alpha0(Z).  Oracle: the
+  //      Braginskii (1965) Table 2 values, typed here independently of the source.
+  {
+    const double zs[]  = {0.5, 1.0, 2.0, 3.0, 4.0, 1.0e8, 6.65, 1.5, 2.5, 3.5, 13.0};
+    const double tab[] = {0.5129, 0.5129, 0.4408, 0.3965, 0.3752, 0.2949};
+    constexpr int NZ = 11;
+    DvceArray1D<Real> d_a("alpha0z", NZ + 2);
+    auto h_a = Kokkos::create_mirror_view(d_a);
+    DvceArray1D<Real> d_z("zs", NZ);
+    auto h_z = Kokkos::create_mirror_view(d_z);
+    for (int n = 0; n < NZ; ++n) { h_z(n) = zs[n]; }
+    Kokkos::deep_copy(d_z, h_z);
+    par_for("alpha0z_fill", DevExeSpace(), 0, 0, KOKKOS_LAMBDA(const int) {
+      for (int n = 0; n < NZ; ++n) { d_a(n) = bt::Alpha0Electron(d_z(n)); }
+      Real tau_e = bt::ElectronCollisionTime(n_e, T_K, 3.0, lnL);
+      d_a(NZ)     = bt::ResistivityParElectronZ(n_e, tau_e, 3.0);
+      d_a(NZ + 1) = bt::kElectronMass/(n_e*SQR(bt::kElementaryCharge)*tau_e);
+    });
+    Kokkos::deep_copy(h_a, d_a);
+    for (int n = 0; n < 6; ++n) {
+      test.CheckNear(h_a(n), tab[n], 1.0e-4, 0.0,
+                     "alpha0(Z=" + std::to_string(zs[n]) + ") == Braginskii Table 2");
+    }
+    test.CheckTrue(h_a(6) > tab[5] && h_a(6) < tab[4],
+                   "alpha0(Z=6.65) lies between the Z=4 and Z=inf values");
+    test.CheckTrue(h_a(7) < tab[1] && h_a(7) > tab[2] && h_a(8) < tab[2] &&
+                   h_a(8) > tab[3] && h_a(9) < tab[3] && h_a(9) > tab[4] &&
+                   h_a(10) < h_a(6),
+                   "alpha0(Z) strictly decreasing between the tabulated charges");
+    test.CheckNear(h_a(NZ), 0.3965*h_a(NZ + 1), 1.0e-4, 0.0,
+                   "ResistivityParElectronZ(Z=3) == 0.3965 * eta0");
+  }
+
   test.Finish();
   return;
 }

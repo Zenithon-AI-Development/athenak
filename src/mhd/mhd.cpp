@@ -274,6 +274,8 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
     s.t_e_ev    = pin->GetOrAddReal("mhd","si_calib_te_ev", 100.0);
     s.z_bar     = pin->GetOrAddReal("mhd","si_calib_zbar", 1.0);
     s.ln_lambda = pin->GetOrAddReal("mhd","si_calib_lnlam", 5.0);
+    // #277: Z-dependent Braginskii alpha0(Z) (default false => the Z=1 0.5129).
+    s.alpha0_z  = pin->GetOrAddBoolean("mhd","si_calib_alpha0_z", false);
     s.m_i_kg    = m_i_g*1.0e-3;
     // reference electron density: the liner solid density (code density 1.0 = rho unit).
     Real n_i    = (u_rho*1.0e3)/s.m_i_kg;             // ion number density [m^-3]
@@ -639,6 +641,11 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
                              pin->GetOrAddReal("mhd","si_calib_lnlam", 5.0));
       lp.var.ln_lambda_min = pin->GetOrAddReal("mhd","resb_eta_lnlam_min", 2.0);
       lp.var.lee_more = pin->GetOrAddBoolean("mhd","resb_eta_saturate", true);
+      // #277: Z-dependent Braginskii alpha0(Z) (default false => the Z=1 0.5129).
+      // Defaults to si_calib_alpha0_z so a uniform state at the SI node still equals the
+      // calibrated constant (the same rule as resb_eta_lnlam / si_calib_lnlam).
+      lp.var.alpha0_z = pin->GetOrAddBoolean("mhd","resb_eta_alpha0_z",
+                            pin->GetOrAddBoolean("mhd","si_calib_alpha0_z", false));
       const Real tmelt_ev = pin->GetOrAddReal("mhd","resb_eta_tmelt_ev", -1.0);
       lp.var.t_melt_k = (tmelt_ev > 0.0) ? tmelt_ev*op_si_calib::kEvToKelvin : -1.0;
       lp.var.eta_melt_si = pin->GetOrAddReal("mhd","resb_eta_melt_ohm_m", 0.0);

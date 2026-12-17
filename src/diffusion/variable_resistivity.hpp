@@ -46,6 +46,8 @@ struct VarResistivityParams {
   bool lee_more = false;     // minimum-mean-free-path saturation of tau_e (Lee-More)
   Real t_melt_k  = -1.0;     // melt temperature [K]; > 0 enables the solid branch
   Real eta_melt_si = 0.0;    // solid resistivity AT the melt temperature [Ohm m]
+  bool alpha0_z = false;     // #277: alpha0(Z) for the Spitzer eta_par (else Z=1); the
+                             //   perpendicular fit stays Z=1 (isotropic callers only)
 };
 
 //----------------------------------------------------------------------------------------
@@ -96,14 +98,25 @@ void SpitzerMagneticDiffusivity(const VarResistivityParams &p, Real rho_code,
   // which caps eta in warm dense matter at ~1e-6 Ohm m for Al near solid density.
   if (p.t_melt_k > 0.0 && T_e < p.t_melt_k && p.eta_melt_si > 0.0) {
     Real eta_solid = p.eta_melt_si*(T_e/p.t_melt_k);
-    tau_e = braginskii::kAlpha0e*braginskii::kElectronMass
+    const Real a0 = p.alpha0_z ? braginskii::Alpha0Electron(p.zbar)
+                               : braginskii::kAlpha0e;
+    tau_e = a0*braginskii::kElectronMass
             /(n_e*SQR(braginskii::kElementaryCharge)*eta_solid);
   }
+  // #277: alpha0(Z) is the Braginskii (Lorentz-gas) coefficient, so it applies to the
+  // collisional Spitzer branch and to the solid branch (where it cancels, see above).
+  // When the Lee-More saturation binds, the Z=1 coefficient of #207 is kept: Lee & More
+  // use a degeneracy-dependent A(mu) there, not Braginskii's alpha0(Z).
+  bool use_alpha0_z = p.alpha0_z;
   if (p.lee_more) {
-    tau_e = Kokkos::fmax(tau_e, LeeMoreMinCollisionTime(n_i, n_e, T_e));
+    const Real tau_min = LeeMoreMinCollisionTime(n_i, n_e, T_e);
+    if (tau_min > tau_e) { use_alpha0_z = false; }
+    tau_e = Kokkos::fmax(tau_e, tau_min);
   }
 
-  Real eta_par_si  = braginskii::ResistivityParElectron(n_e, tau_e);   // Ohm m
+  Real eta_par_si  = use_alpha0_z                                        // Ohm m
+                     ? braginskii::ResistivityParElectronZ(n_e, tau_e, p.zbar)
+                     : braginskii::ResistivityParElectron(n_e, tau_e);
   Real eta_perp_si = eta_par_si;
   if (p.anisotropic) {
     Real x_e = braginskii::ElectronGyroFrequency(B_si) * tau_e;        // omega_ce*tau_e
