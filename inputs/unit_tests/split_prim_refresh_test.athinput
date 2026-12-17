@@ -1,0 +1,69 @@
+<comment>
+problem   = stage-1 Fluxes see the operator-split update (#287 item 1)
+
+<job>
+basename  = split_prim_refresh_test
+
+<mesh>
+nghost    = 2
+nx1       = 64
+x1min     = 0.0
+x1max     = 1.0
+ix1_bc    = axis
+ox1_bc    = reflect
+nx2       = 1
+x2min     = 0.0
+x2max     = 0.5        # phi extent [rad]
+ix2_bc    = periodic
+ox2_bc    = periodic
+nx3       = 1
+x3min     = 0.0
+x3max     = 1.0
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<meshblock>
+nx1       = 64
+nx2       = 1
+nx3       = 1
+
+<coord>
+system    = cylindrical
+
+<units>
+length_cgs   = 1.0
+density_cgs  = 1.0
+velocity_cgs = 1.0
+
+<time>
+evolution  = dynamic
+integrator = rk2       # the check runs on the stage-1 (even-numbered) user-source calls
+cfl_number = 0.3
+nlim       = 10
+tlim       = 1.0
+ndiag      = 1000
+
+<mhd>
+eos         = ideal
+reconstruct = plm
+rsolver     = hlld
+gamma       = 1.6666666666666667
+nscalars    = 1        # scalar 0 = e_ele
+ele_pdv     = true
+strang_split = false   # Strang legs: wrapper sets true
+eiq_coupling = false   # e-i exchange leg: wrapper sets true
+
+<preheat>
+units     = code
+energy    = 0.8        # total energy over a full 2 pi turn
+radius    = 0.37       # heated core: a pressure jump the hydro step must see
+z_min     = 0.0
+z_max     = 1.0
+t_start   = 0.0
+duration  = 1.0
+f_ele     = 0.6
+
+<problem>
+rho0        = 1.0
+p0          = 0.1
+fele0       = 0.5

@@ -77,6 +77,8 @@ struct MHDTaskIDs {
   TaskID cplmgb;     // multigroup matter-radiation coupling, before (Strang, #230)
   TaskID cplmga;     // multigroup matter-radiation coupling, after  (Strang, #230)
   TaskID hedsrc;     // operator-split HED energy sources (preheat #235), once per step
+  TaskID prefb;      // #287: ghost exchange + ConsToPrim after the before-side split
+  TaskID prefa;      // #287: the same after the after-side split tasks
   TaskID irecv;
   TaskID copyu;
   TaskID flux;
@@ -438,6 +440,7 @@ class MHD {
   void ApplyEIEquilibration(const Real dt);
   // ...in "before_timeintegrator" list (HED energy sources: preheat #235)
   TaskStatus HEDSourceStep(Driver *d, int stage);
+  TaskStatus RefreshPrimAfterSplit(Driver *d, int stage);   // #287
   // ...in "before_stagen_tl" task list
   TaskStatus InitRecv(Driver *d, int stage);
   // ...in "stagen_tl" task list

@@ -141,6 +141,36 @@ void MHD::AssembleMHDTasks(std::map<std::string, std::shared_ptr<TaskList>> tl) 
     id.hedsrc = tl["before_timeintegrator"]->AddTask(&MHD::HEDSourceStep, this, dep);
   }
 
+  // #287: the split tasks above change u0/b0 (active cells) after the last ConsToPrim,
+  // so stage-1 Fluxes would reconstruct from w0 (and ghost u0) that saw none of them.
+  // When a split task can change u0/b0, refresh ghosts + primitives once after the
+  // before-side chain.  After the Strang after-side chain only ConsToPrim is needed (the
+  // next step's refresh does the exchange): it lets outputs see the final state.  No
+  // such task => no refresh => byte-identical default runs.  (Lie FLD/MG FLD change only
+  // erad/erad_mg, and an uncoupled resb only its own bphi.)
+  const bool split_mod_u = (pacond_op != nullptr) ||
+                           ((presb_op != nullptr) && resb_couple_b0) || eiq_coupling ||
+                           (phed != nullptr) ||
+                           (strang_split && (mrad_coupling || mgfld_coupling));
+  if (split_mod_u && (pmy_pack->pdyngr == nullptr)) {
+    TaskID dep = id.savest;
+    if (strang_split) {
+      dep = dep | id.strangb;
+    } else {
+      if (pfld_op != nullptr)   { dep = dep | id.opsfld; }
+      if (pmg_op != nullptr)    { dep = dep | id.opsmgfld; }
+      if (pacond_op != nullptr) { dep = dep | id.opsacond; }
+      if (presb_op != nullptr)  { dep = dep | id.opsresb; }
+      if (eiq_coupling)         { dep = dep | id.opseiq; }
+    }
+    if (phed != nullptr) { dep = dep | id.hedsrc; }
+    id.prefb = tl["before_timeintegrator"]->AddTask(&MHD::RefreshPrimAfterSplit, this,
+                                                    dep);
+    if (strang_split) {
+      id.prefa = tl["after_timeintegrator"]->AddTask(&MHD::ConToPrim, this, id.eiqa);
+    }
+  }
+
   // assemble "before_stagen" task list
   id.irecv = tl["before_stagen"]->AddTask(&MHD::InitRecv, this, none);
 
@@ -1339,6 +1369,36 @@ TaskStatus MHD::Prolongate(Driver *pdrive, int stage) {
       pbval_b->ProlongateFC(b0, coarse_b0);
     }
   }
+  return TaskStatus::complete;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn TaskStatus MHD::RefreshPrimAfterSplit
+//! \brief #287: the operator-split tasks (e-i exchange, matter-radiation coupling, the
+//! parabolic super-steps, HED sources) update u0/b0 in active cells only and run after
+//! the last ConsToPrim.  Refill the ghost zones (the same synchronous sequence as
+//! Driver::InitBoundaryValuesAndPrimitives) and recompute w0/bcc0 everywhere, so the
+//! next stage-1 Fluxes and any output see the split-updated state.
+
+TaskStatus MHD::RefreshPrimAfterSplit(Driver *pdrive, int /*stage*/) {
+  (void) RestrictU(pdrive, 0);
+  (void) RestrictB(pdrive, 0);
+  (void) InitRecv(pdrive, -1);   // stage < 0 suppresses InitFluxRecv
+  (void) SendU(pdrive, 0);
+  (void) SendB(pdrive, 0);
+  (void) ClearSend(pdrive, -1);
+  (void) ClearRecv(pdrive, -1);
+  (void) RecvU(pdrive, 0);
+  (void) RecvB(pdrive, 0);
+  (void) SendU_Shr(pdrive, 0);
+  (void) SendB_Shr(pdrive, 0);
+  (void) ClearSend(pdrive, -4);
+  (void) ClearRecv(pdrive, -4);
+  (void) RecvU_Shr(pdrive, 0);
+  (void) RecvB_Shr(pdrive, 0);
+  (void) ApplyPhysicalBCs(pdrive, 0);
+  (void) Prolongate(pdrive, 0);
+  (void) ConToPrim(pdrive, 0);
   return TaskStatus::complete;
 }
 
