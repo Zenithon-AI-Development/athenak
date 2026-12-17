@@ -167,12 +167,28 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   test.CheckNear(h_vals(ICLOG_COLD), 1.0, 1.0e-12, 0.0,
                  "CoulombLog floored at 1 in cold/dense limit");
 
-  // (11) #277: Z-dependent parallel resistivity coefficient alpha0(Z).  Oracle: the
-  //      Braginskii (1965) Table 2 values, typed here independently of the source.
+  // (11) #277/#329: Z-dependent parallel resistivity coefficient alpha0(Z).
+  //      Oracle 1: Braginskii (1965) Table II with the two entries Hunana et al. (2022,
+  //      ApJS 260, 26, Sec. 3.3 after Eq. 60) identify as misprints
+  //      corrected (Z = 2: 0.4408 -> 0.4309, Z = 3: 0.3965 -> 0.3954; Z = 4 is 0.3751
+  //      there, printed 0.3752), typed here.  Tolerance: 1.5 units of the last digit, as
+  //      in (12).
+  //      Oracle 2 (independent of Braginskii's table): the exact Spitzer & Haerm (1953,
+  //      Phys. Rev. 89, 977) parallel resistivity, alpha0_SH(Z) = (3 pi/32)/gamma_E(Z)
+  //      with gamma_E = 0.5816, 0.6833, 0.7849, 0.9225 at Z = 1, 2, 4, 16 (also in
+  //      Spitzer 1962, Physics of Fully Ionized Gases, ch. 5).  Braginskii's two-
+  //      polynomial expansion is least accurate at Z = 1, where electron-electron
+  //      collisions matter most (1.27 % here; 0.04 %, 0.03 %, 0.008 % at Z = 2, 4, 16;
+  //      0.13 % at Z = inf, where it gives 0.2949 vs 3 pi/32 = 0.2945).  The gate is
+  //      that at Z = 2, 4, 16 the error is no larger than the expansion's own Z = 1
+  //      error (computed below, not typed): a loose bound that the misprinted 0.4408
+  //      (2.3 % off at Z = 2) fails.  Z = 3 has no Spitzer-Haerm value; it is covered by
+  //      Oracle 1.
   {
-    const double zs[]  = {0.5, 1.0, 2.0, 3.0, 4.0, 1.0e8, 6.65, 1.5, 2.5, 3.5, 13.0};
-    const double tab[] = {0.5129, 0.5129, 0.4408, 0.3965, 0.3752, 0.2949};
-    constexpr int NZ = 11;
+    const double zs[]  = {0.5, 1.0, 2.0, 3.0, 4.0, 1.0e8, 6.65, 1.5, 2.5, 3.5, 13.0,
+                          16.0};
+    const double tab[] = {0.5129, 0.5129, 0.4309, 0.3954, 0.3751, 0.2949};
+    constexpr int NZ = 12;
     DvceArray1D<Real> d_a("alpha0z", NZ + 2);
     auto h_a = Kokkos::create_mirror_view(d_a);
     DvceArray1D<Real> d_z("zs", NZ);
@@ -187,17 +203,69 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     });
     Kokkos::deep_copy(h_a, d_a);
     for (int n = 0; n < 6; ++n) {
-      test.CheckNear(h_a(n), tab[n], 1.0e-4, 0.0,
-                     "alpha0(Z=" + std::to_string(zs[n]) + ") == Braginskii Table 2");
+      test.CheckNear(h_a(n), tab[n], 0.0, 1.5e-4,
+                     "alpha0(Z=" + std::to_string(zs[n]) + ") == Braginskii Table II "
+                     "(Hunana et al. 2022 corrected)");
     }
     test.CheckTrue(h_a(6) > tab[5] && h_a(6) < tab[4],
                    "alpha0(Z=6.65) lies between the Z=4 and Z=inf values");
     test.CheckTrue(h_a(7) < tab[1] && h_a(7) > tab[2] && h_a(8) < tab[2] &&
                    h_a(8) > tab[3] && h_a(9) < tab[3] && h_a(9) > tab[4] &&
-                   h_a(10) < h_a(6),
+                   h_a(10) < h_a(6) && h_a(11) < h_a(10),
                    "alpha0(Z) strictly decreasing between the tabulated charges");
-    test.CheckNear(h_a(NZ), 0.3965*h_a(NZ + 1), 1.0e-4, 0.0,
-                   "ResistivityParElectronZ(Z=3) == 0.3965 * eta0");
+    test.CheckNear(h_a(NZ), 0.3954*h_a(NZ + 1), 0.0, 1.5e-4*h_a(NZ + 1),
+                   "ResistivityParElectronZ(Z=3) == 0.3954 * eta0");
+    // Spitzer-Haerm: indices into zs of Z = 1, 2, 4, 16
+    const double l0 = 3.0*bt::kPi/32.0;   // Lorentz-gas alpha0
+    const int    iz[4] = {1, 2, 4, 11};
+    const double gE[4] = {0.5816, 0.6833, 0.7849, 0.9225};
+    const double err1 = std::fabs(h_a(1)/(l0/gE[0]) - 1.0);
+    std::cout << "### #329 alpha0 vs Spitzer-Haerm: Z=1 err " << err1;
+    for (int k = 1; k < 4; ++k) {
+      const double e = std::fabs(h_a(iz[k])/(l0/gE[k]) - 1.0);
+      std::cout << ", Z=" << zs[iz[k]] << " err " << e;
+      test.CheckTrue(e <= err1, "alpha0(Z=" + std::to_string(zs[iz[k]]) + ") within the "
+                     "Z=1 error of the exact Spitzer-Haerm value");
+    }
+    std::cout << std::endl;
+  }
+
+  // (11b) #328: the default (Z = 1) perpendicular resistivity at moderate and strong
+  //      magnetization.  Oracle: Braginskii (1965) Table II, Z = 1 column, typed here:
+  //      alpha1' = 6.416, alpha0' = 1.837, delta1 = 14.79, delta0 = 3.7703 (Hunana et
+  //      al. 2022 Eq. 58 re-derive alpha1' = 6.4157).  The old default (alpha1' = 0.7796,
+  //      Braginskii's alpha0'') was 1.50x high at x = 1.  Tolerance 1e-12: the code
+  //      and the oracle are the same four numbers; rounding is not involved.  The
+  //      strong-field asymptote (1 - eta_perp/eta0) x^2 -> alpha1' is checked to 1e-3
+  //      (the O(1/x^2) correction at x = 1e3 is delta1/x^2 ~ 1.5e-5).
+  {
+    const double xs[3] = {0.3, 1.0, 2.0};
+    DvceArray1D<Real> d_p("perp328", 5);
+    auto h_p = Kokkos::create_mirror_view(d_p);
+    par_for("perp328_fill", DevExeSpace(), 0, 0, KOKKOS_LAMBDA(const int) {
+      Real tau_e = bt::ElectronCollisionTime(n_e, T_K, Zbar, lnL);
+      Real eta0 = bt::kElectronMass/(n_e*SQR(bt::kElementaryCharge)*tau_e);
+      d_p(0) = bt::ResistivityPerpElectron(n_e, tau_e, 0.3)/eta0;
+      d_p(1) = bt::ResistivityPerpElectron(n_e, tau_e, 1.0)/eta0;
+      d_p(2) = bt::ResistivityPerpElectron(n_e, tau_e, 2.0)/eta0;
+      const Real xb = 1.0e3;
+      d_p(3) = (1.0 - bt::ResistivityCoeffPerpElectron(xb))*xb*xb;
+      d_p(4) = bt::ResistivityCoeffPerpElectronZ(1.0, 1.0);
+    });
+    Kokkos::deep_copy(h_p, d_p);
+    for (int k = 0; k < 3; ++k) {
+      const double x2 = xs[k]*xs[k];
+      const double expect = 1.0 - (6.416*x2 + 1.837)/(x2*x2 + 14.79*x2 + 3.7703);
+      test.CheckNear(h_p(k), expect, 1.0e-12, 0.0,
+                     "default eta_perp/eta0 at x=" + std::to_string(xs[k]) +
+                     " == Braginskii Table II Z=1 fit");
+    }
+    test.CheckNear(h_p(3), 6.416, 1.0e-3, 0.0,
+                   "default (1 - eta_perp/eta0) x^2 -> alpha1' = 6.416 (strong field)");
+    // the default and the opt-in Z form agree at Z = 1 to the printed rounding of
+    // Table II (the closed forms give 6.41568, 1.83661, 14.7898, 3.77017)
+    test.CheckNear(h_p(1), h_p(4), 2.0e-4, 0.0,
+                   "default eta_perp(x=1) == ResistivityCoeffPerpElectronZ(x=1, Z=1)");
   }
 
   // (12) #311: Z-dependent electron conduction + perpendicular coefficients.  Oracle:
@@ -208,8 +276,8 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   //      is up to 1.3 units: delta0(Z=1) is printed 3.7703, the closed form gives
   //      3.77017).  Z = inf is evaluated at Z = 1e6 (corrections are O(1/Z)).  The
   //      printed alpha0 at Z = 2, 3 (0.4408, 0.3965) contradict the same table's
-  //      1 - alpha0'/delta0 (0.4309, 0.3954); the closed-form alpha0 is checked against
-  //      the latter, and the #277 Alpha0Electron() keeps the printed values.
+  //      1 - alpha0'/delta0 (0.4309, 0.3954) and are misprints (Hunana et al. 2022,
+  //      Sec. 3.3); the closed-form alpha0 is checked against the latter (#329).
   {
     constexpr int NT = 5;
     const double zs[NT]    = {1.0, 2.0, 3.0, 4.0, 1.0e6};
@@ -289,10 +357,12 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
       // identities: the perpendicular multipliers reduce to the parallel ones at x = 0
       test.CheckNear(q[6], q[0], 1.0e-12, 0.0,
                      "kappa_perp,e(x=0) == kappa_par,e at Z=" + zl);
-      const double a0z = (n == 0) ? 0.5129 : (n == 1) ? 0.4408 : (n == 2) ? 0.3965
-                       : (n == 3) ? 0.3752 : 0.2949;   // the #277 table (Alpha0Electron)
-      test.CheckNear(q[7], a0z, 2.0e-4, 0.0,
-                     "eta_perp(x=0)/eta0 == alpha0(Z) (#277 parallel) at Z=" + zl);
+      const double a0z = (n == 0) ? 0.5129 : (n == 1) ? 0.4309 : (n == 2) ? 0.3954
+                       : (n == 3) ? 0.3751 : 0.2949;   // Table II, corrected (#329)
+      test.CheckNear(q[7], a0z, 0.0, 1.5e-4,
+                     "eta_perp(x=0)/eta0 == alpha0(Z) (corrected Table II) at Z=" + zl);
+      test.CheckNear(q[7], q[13], 1.0e-12, 0.0,
+                     "eta_perp(x=0)/eta0 == closed-form alpha0(Z) (parallel) at Z=" + zl);
       // strong-field asymptotes: kappa_perp ~ gamma1'/x^2, eta_perp ~ (1 - alpha1'/x^2)
       test.CheckNear(q[8], g1p[n], 2.0e-3, 0.0,
                      "kappa_perp,e x^2 -> gamma1' (strong field) at Z=" + zl);
@@ -302,9 +372,8 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
       test.CheckNear(q[10], g0[n]/3.1616, tol, 0.0,
                      "ConductivityParElectronZ/ConductivityParElectron == "
                      "gamma0(Z)/3.1616 at Z=" + zl);
-      // eta_perp/eta0 at x = 2 from the typed Table II rows (the code's alpha0' is
-      // (1 - alpha0) delta0 with the #277 alpha0, within 0.2% of the printed alpha0'
-      // and weighted by 1/Delta ~ 0.02 here, so the two agree to ~1e-4)
+      // eta_perp/eta0 at x = 2 from the typed Table II rows (printed-digit rounding of
+      // the four entries carried through the fit is < 1e-4 here)
       const double x2 = 4.0;
       const double den = x2*x2 + d1[n]*x2 + d0[n];
       const double expect = 1.0 - (a1p[n]*x2 + a0p[n])/den;

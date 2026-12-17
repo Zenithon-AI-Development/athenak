@@ -205,7 +205,9 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
                  "(D) hot corona >= 1e2 x more diffusive than the cold solid liner");
 
   // (H) #277 opt-in Z-dependent alpha0(Z): hot dilute Spitzer scales by
-  //     alpha0(Z)/alpha0(1) (Braginskii Table 2: 0.3965/0.5129 at Z = 3); the solid
+  //     alpha0(Z)/alpha0(1) (Braginskii Table II: 0.3954/0.5129 at Z = 3; the printed
+  //     0.3965 is a misprint, Hunana et al. 2022 Sec. 3.3, #329; tolerance = half-digit
+  //     rounding of both entries carried through the ratio, 2.3e-4); the solid
   //     branch still returns the measured eta_melt*T/T_melt (alpha0 cancels in it).
   {
     resistivity::LocalEtaParams lp_z = lp_d;
@@ -213,8 +215,8 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     h_z(0) = 3.0;
     auto h_z1 = eval(lp_d);
     auto h_zz = eval(lp_z);
-    test.CheckNear(h_zz(0), h_z1(0)*0.3965/0.5129, 1.0e-4, 0.0,
-                   "(H) alpha0_z: hot dilute eta(Z=3) == Z=1 eta x 0.3965/0.5129");
+    test.CheckNear(h_zz(0), h_z1(0)*0.3954/0.5129, 2.3e-4, 0.0,
+                   "(H) alpha0_z: hot dilute eta(Z=3) == Z=1 eta x 0.3954/0.5129");
     test.CheckNear(h_zz(2), h_z1(2), 1.0e-12, 0.0,
                    "(H) alpha0_z leaves the solid-branch eta_melt*T/T_melt unchanged");
     test.CheckNear(h_zz(1), h_z1(1), 1.0e-12, 0.0,
