@@ -345,5 +345,107 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
                    "old mean), |M(B)| = " + std::to_string(res_a));
   }
 
+  // (I) #278: the EOS table limits are the model's limits.  The Al IONMIX table starts at
+  //     1 eV, so a cold liner (true Te ~ 0.025 eV at 293 K) reads Te = Tmin and gets the
+  //     Lee-More
+  //     saturated eta; the solid branch is unreachable with this table by design.
+  //     Check the clamp is clean: an energy at or below e(Tmin) (half, zero, negative)
+  //     inverts to exactly Tmin, the forward lookups below Tmin return the edge values
+  //     (no extrapolation), off-table densities return the density-edge values, and the
+  //     production refresh gives a finite eta equal to the independent Lee & More (1984)
+  //     closed form at (rho, Tmin, Z = max(table Zbar, zbar_min)).  The exact == checks
+  //     hold because Tmin = 1 exactly (log10(1) = 0 is exact in IEEE and CUDA math); a
+  //     table whose Tmin is not a power of 10 would need a tolerance.
+  {
+    const Real tmin = eos.TempMin();
+    test.CheckTrue(std::fabs(tmin - 1.0) < 1.0e-6,
+                   "(I) Al IONMIX table floor is 1 eV (Tmin = " + std::to_string(tmin)
+                   + " eV)");
+    const Real rho_c = 1.0;
+    DvceArray1D<Real> d_i("edge", 24);
+    par_for("edge_clamp", DevExeSpace(), 0, 0, KOKKOS_LAMBDA(const int) {
+      const Real ef = eos.EnergyEle(rho_c, tmin);
+      d_i(0) = eos.Te(rho_c, ef);
+      d_i(1) = eos.Te(rho_c, 0.5*ef);
+      d_i(2) = eos.Te(rho_c, 0.0);
+      d_i(3) = eos.Te(rho_c, -ef);
+      d_i(4) = eos.EnergyEle(rho_c, 0.5*tmin)/ef;
+      d_i(5) = eos.Zbar(rho_c, 0.5*tmin) - eos.Zbar(rho_c, tmin);
+      d_i(6) = eos.CvEle(rho_c, 0.5*tmin)/eos.CvEle(rho_c, tmin);
+      d_i(7) = eos.Te(10.0*eos.RhoMax(), ef);
+      d_i(8) = eos.Te(0.1*eos.RhoMin(), ef);
+      d_i(9) = eos.Te(rho_c, 1.0e3*eos.EnergyEle(rho_c, eos.TempMax()));
+      d_i(10) = eos.TempMax();
+      d_i(11) = eos.Te(rho_c, 2.0*ef);
+      // density edges: off-table rho returns the edge row (Interp clamps the rho index)
+      const Real rmx = eos.RhoMax(), rmn = eos.RhoMin();
+      d_i(12) = eos.Te(10.0*rmx, ef) - eos.Te(rmx, ef);
+      d_i(13) = eos.Te(0.1*rmn, ef) - eos.Te(rmn, ef);
+      d_i(14) = eos.EnergyEle(10.0*rmx, tmin) - eos.EnergyEle(rmx, tmin);
+      d_i(15) = eos.EnergyEle(0.1*rmn, tmin) - eos.EnergyEle(rmn, tmin);
+      // the other species/fields below Tmin: edge values, and T_i clamps like T_e
+      d_i(16) = eos.PressureEle(rho_c, 0.5*tmin)/eos.PressureEle(rho_c, tmin);
+      d_i(17) = eos.EnergyIon(rho_c, 0.5*tmin)/eos.EnergyIon(rho_c, tmin);
+      d_i(18) = eos.CvIon(rho_c, 0.5*tmin)/eos.CvIon(rho_c, tmin);
+      d_i(19) = eos.PressureIon(rho_c, 0.5*tmin)/eos.PressureIon(rho_c, tmin);
+      const Real efi = eos.EnergyIon(rho_c, tmin);
+      d_i(20) = eos.Ti(rho_c, 0.5*efi);
+      d_i(21) = eos.Ti(rho_c, 0.0);
+      d_i(22) = eos.Zbar(rho_c, tmin);
+      d_i(23) = 0.0;
+    });
+    auto h_i = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), d_i);
+    bool fin = true;
+    for (int n = 0; n < 24; ++n) { if (!std::isfinite(h_i(n))) { fin = false; } }
+    test.CheckTrue(fin, "(I) every edge query is finite (no NaN/inf)");
+    test.CheckNear(h_i(0), tmin, 1.0e-12, 0.0, "(I) Te(e(Tmin)) == Tmin");
+    test.CheckTrue(h_i(1) == tmin && h_i(2) == tmin && h_i(3) == tmin,
+                   "(I) Te of an energy below e(Tmin) (half, zero, negative) is exactly "
+                   "Tmin: clamped, no extrapolation");
+    test.CheckTrue(h_i(4) == 1.0 && h_i(5) == 0.0 && h_i(6) == 1.0,
+                   "(I) e, Zbar, c_v below Tmin return the Tmin edge values");
+    test.CheckTrue(h_i(12) == 0.0 && h_i(13) == 0.0 && h_i(14) == 0.0 && h_i(15) == 0.0,
+                   "(I) density off the table (10 rho_max, 0.1 rho_min): Te and e equal "
+                   "the density-edge values (no extrapolation)");
+    test.CheckTrue(h_i(16) == 1.0 && h_i(17) == 1.0 && h_i(18) == 1.0 && h_i(19) == 1.0,
+                   "(I) p_ele, e_ion, c_v,ion, p_ion below Tmin return the edge values");
+    test.CheckTrue(h_i(20) == tmin && h_i(21) == tmin,
+                   "(I) Ti of an ion energy below e_ion(Tmin) (half, zero) is exactly "
+                   "Tmin");
+    test.CheckTrue(h_i(9) == h_i(10), "(I) energy above e(Tmax) clamps to Tmax");
+    test.CheckTrue(h_i(11) > tmin, "(I) an energy above e(Tmin) is not clamped");
+
+    // production refresh of a cold liner: left half at half the floor energy, right
+    // half at zero electron energy; both must read Te = Tmin.
+    par_for("fill_cold", DevExeSpace(), 0, nmb1, 0, n3-1, 0, n2-1, 0, n1-1,
+    KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+      const Real ef = eos.EnergyEle(rho_c, tmin);
+      u0(m, IDN, k, j, i) = rho_c;
+      u0(m, eidx, k, j, i) = (i < n1/2) ? 0.5*rho_c*ef : 0.0;
+    });
+    auto lp = pmhd->resb_eta_params;
+    DvceArray4D<Real> eta_c("eta_c", nmb1+1, n3, n2, n1);
+    resistivity::RefreshResbEtaField(u0, eidx, eos, lp, nmb1+1, eta_c);
+    // independent oracle: the Lee & More (1984) minimum-mean-free-path closed form
+    // (host, this file's LeeMoreEtaOhm, as battery C) at (rho_c, Tmin, Z), with Z the
+    // table Zbar at Tmin floored by resb_eta_zbar_min, as the refresh does.
+    const double z_c = std::fmax(h_i(22), lp.zbar_min);
+    const double n_i_c = rho_c*u_rho*1.0e3/m_i_kg;
+    const double eta_lm_c = LeeMoreEtaOhm(n_i_c, z_c, tmin);
+    const Real eta_ref = OhmToCode(eta_lm_c, u_len, u_vel);
+    auto h_c = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), eta_c);
+    bool fin_c = true, same_c = true;
+    for (int k = 0; k < n3; ++k) for (int j = 0; j < n2; ++j)
+      for (int i = 0; i < n1; ++i) {
+      if (!std::isfinite(h_c(0, k, j, i)) || !(h_c(0, k, j, i) > 0.0)) { fin_c = false; }
+      if (!(h_c(0, k, j, i) == h_c(0, 0, 0, 0))) { same_c = false; }
+    }
+    test.CheckTrue(fin_c && same_c, "(I) cold-liner refresh: eta finite, positive and "
+                   "the same in every cell (half-floor and zero energy both read Tmin)");
+    test.CheckNear(h_c(0, 0, 0, 0), eta_ref, 1.0e-10, 0.0,
+                   "(I) cold-liner eta == Lee-More closed form at (rho, 1 eV, Z = "
+                   + std::to_string(z_c) + "): " + std::to_string(eta_lm_c) + " Ohm m");
+  }
+
   test.Finish();
 }

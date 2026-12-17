@@ -8,15 +8,20 @@ runs it against the REAL committed aluminum IONMIX table (inputs/ionmix/al-imx-0
 at the B1 deck <units>, and asserts it exited 0.  The test verifies the resb per-cell
 eta refresh (diffusion/local_resistivity.hpp + the Lee-More bridge in
 diffusion/variable_resistivity.hpp), its <mhd> resb_eta_local wiring, and the harmonic
-face mean in ResistiveBphiOperator.
+face mean in ResistiveBphiOperator.  #278 battery (I): the table limits are the model's
+limits.  The Al table starts at 1 eV.  An energy at or below e(Tmin) (half, zero,
+negative) inverts to exactly Tmin, for T_e and T_i.  e, p, c_v and Zbar below Tmin, and
+off-table densities, return the edge values (no extrapolation).  The production refresh
+of a cold liner equals the Lee & More closed form at (rho, 1 eV, max(Zbar, zbar_min)).
 
 Oracle: Layer 1 -- analytic.  NRL/Spitzer eta_par = 5.2e-5 Z lnL T^-1.5 Ohm m in hot
 dilute plasma (NRL Plasma Formulary; Braginskii 1965); the Lee & More (1984)
 minimum-mean-free-path closed form alpha0 m_e v_e/(n_e e^2 R0) at the shocked-liner
 state; the Bloch-Grueneisen solid line below melt; the SI-calibrated constant at the
-reference node (anchored by test_unit_operator_si_calibration_cpu); and the exact
+reference node (anchored by test_unit_operator_si_calibration_cpu); the exact
 piecewise-linear two-layer steady state (continuous E = eta J) that the harmonic face
-mean reproduces to round-off and the arithmetic mean does not.
+mean reproduces to round-off and the arithmetic mean does not; and (#278) the table's
+own edge values, which every lookup outside the table must return exactly.
 """
 
 # Modules
