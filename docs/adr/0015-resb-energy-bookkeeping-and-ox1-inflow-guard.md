@@ -187,3 +187,57 @@ of the re-pointed three-leg gate; the bracket itself was the **#195** study deli
 #195 can close on this. The paper 288×4×128 grid (the FLASH-paper resolution) remains the
 honest comparison point for paper-vs-AthenaK figures and is unaffected by this gate decision.
 
+
+## Addendum 3 (#291, 2026-12-17): the faithful B1 deck enables the ox1 inflow guard
+
+**Finding.** The guard stayed opt-in (default off, "decks whose outer boundary is meant to
+feed mass (none today) simply leave it off"), and the faithful B1 deck
+(`tst/inputs/maglif_b1_sinars.athinput`) left it off so that its operators-OFF baseline
+stayed byte-identical. That deck then showed Defect 2 without any operator: the ideal-MHD
+drive alone raises the inward vacuum-gap wind, and the zero-gradient ox1 ghosts feed it.
+Reproduced on an A100 (main de778d0c, guard off) bit-for-bit against the #214 capture:
+total mass +0.2 % at 63 ns, +10.9 % at 114 ns, 2.6x by 130 ns; the gap density at
+57 ns is 20x `d_vac` (7.4e-4 vs 3.7e-5 code) and keeps rising, so the "vacuum" the MRT
+interface sees is a growing snowplowed layer. The same deck with
+`problem/ox1_inflow_guard=true` keeps the gap at `d_vac` and conserves mass to
++0.057 % at 114 ns (+0.089 % at 130 ns). The remaining drift is a slow monotone gain (floors, or a
+residual LLF inflow through the static v = 0 ghost; not yet attributed, #327), 120x
+smaller than the guard-off gain at 114 ns.
+
+**Root cause.** A zero-gradient (outflow) copy of the conserved hydro state at a boundary
+whose adjacent flow turns inward is an unbounded mass source: the ghost reproduces the
+interior cell's density and inward momentum every stage, so the LLF mass flux through the
+face is the full interior `rho*v_r`, supplied from outside the domain. The circuit drive
+makes this inevitable at the driven face: the magnetic pressure pushes the gap plasma
+inward from t = 0. Nothing in the drive or the field BC is wrong (the B_phi ghost is the
+exact `mu0 I / 2 pi r`); the hydro ghost is.
+
+**Decision.** The faithful B1 deck sets `ox1_inflow_guard = true`. The code default stays
+off (the other maglif decks are unchanged by this decision; whether they need the guard
+is a per-deck question, tracked in #327). The B1 GPU test binds total-mass
+conservation, `max |M(t) - M(0)| / M(0) < 0.2 %` over the whole run, on both the seeded
+run and the pert_amp = 0 control (guard off crosses 0.2 % by about 63 ns), so a deck or BC change that reopens the
+reservoir fails at once. The oracle is the initial mass (a conserved-quantity identity),
+not a captured number.
+
+**Cost.** With the gap at its intended `d_vac` instead of a ghost-fed 20x denser layer, the
+vacuum Alfven speed is about 4.5x higher and the CFL step about 4x smaller (dt 1.5e-3 vs
+7.7e-3 ns at 57-70 ns). The guard-off run was cheap only because of the spurious mass.
+The B1 GPU test takes correspondingly longer.
+
+**Consequence for the B1 baseline.** The #214 baseline (t <= 115 ns) was captured on the
+mass-gaining run. It is recaptured once with the guard on, at the end of the #325 train,
+and every moved value is listed in the #291 PR.
+
+**Consequence for the growth gate (#292).** With the guard on, the old gate (a_outer,
+the mode-4 Fourier amplitude of the outer half-max interface, peak over the whole run
+> 1.5x) reaches only 1.9x before stagnation: the outer half-max interface loses the seed
+at about 36-39 ns, when the surface first moves outward, and the fundamental then
+carries little of the interface structure. The old pass rested on post-stagnation and
+mass-gaining samples. Following the owner's decision on #292, the gate now uses the
+run-in window found from the solution (the inner face has not yet come within 2 cells of
+the axis), checks mass conservation over the same window, and measures a_sb (the
+band-limited radiograph spike-bubble amplitude, which is what Sinars measured). The
+growth must exceed half the e-folds of the committed Sinars Series-1 curve. Guard-on
+A100 run: window t <= 120 ns, a_sb 0.0203 -> 0.522 mm = 25.8x, against a floor of
+6.8x.
