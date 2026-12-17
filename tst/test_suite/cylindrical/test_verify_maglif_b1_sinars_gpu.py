@@ -46,7 +46,10 @@ PHYSICS SCOPE: the single-mode MRT feed is a magneto-HYDRODYNAMIC instability se
 inward acceleration (magnetic pressure) and the Atwood number across the liner/vacuum
 interface -- carried by the cylindrical MHD core (ADR-0004) with the tabulated 3T Al EOS
 (#162/#174) + the SI-calibrated prescribed-I(t) circuit drive (ADR-0005 mode A, ADR-0010).
-The coupled radiation-conduction stack is OFF here (see inputs/maglif_b1_sinars.athinput).
+The coupled radiation-conduction stack is OFF here (see inputs/maglif_b1_sinars.athinput);
+the electron-ion equilibration (``eiq_coupling``) is ON in the deck since #283.  The
+committed snapshot predates that; its recapture is deferred to the B1 recapture
+train (#325).
 
 GPU-only (``_gpu`` suffix): built+run with CUDA; auto-collected by ``run_test_suite.py
 --gpu`` (excluded from CPU CI).  Heavy GPU CI harness is #123/[C6].

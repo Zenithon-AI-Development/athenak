@@ -8,6 +8,14 @@ radiation diffusion -- in the faithful tabulated-3T single-mode-MRT B1 run
 amplitude(t) growth gap closes (which would flip the #120 AC#2 comparison to binding) or
 survives (in which case the residual is documented per-operator, still NOT strength).
 
+EXCHANGE HELD FIXED (#283): the deck turns on the electron-ion equilibration
+(``eiq_coupling``; ``mrad_ele_energy`` acts only in the fld+mrad leg).  The e-i exchange
+is active in every run of the deck, so it is ON, with the same Strang half steps, in the
+baseline and in every operator leg alike (the baseline also runs ``strang_split=true``).
+Each leg's deviation from the baseline is therefore that operator's effect in the
+presence of the exchange (interaction included), not the exchange's own.  A separate
+``eiq`` leg turns the exchange off against the same baseline and records its effect.
+
 FINDING (ADR-0012), confirmed here on the GPU: with the faithful ``eos = tabulated_3t``
 closure, the originally-decoupled operators do not yet alter the implosion FAITHFULLY, for
 code-structural reasons. As the three model-set wiring gaps (#181/#182/#183) are closed,
@@ -136,13 +144,25 @@ OPERATORS = [
               "mhd/mrad_coupling=true"],
      "inert": False, "label": "gray FLD + matter-rad coupling (fld+mrad)",
      "why": "erad now sourced (#182/[P7b]) -> mrad has a real, structured field to "
-            "exchange against (erad<->IEN), changing the implosion; c_v now read "
-            "from the tabulated closure (mrad_eos_aware, #183/[P7c])"},
+            "exchange against, changing the implosion; with mrad_ele_energy (#233) "
+            "the exchange is solved on the table electron energy and applied to "
+            "e_ele and E"},
     {"key": "acond", "args": ["mhd/strang_split=true", "mhd/acond_operator_split=true"],
      "inert": False, "label": "conduction (acond)",
      "why": "acts on live IEN; T recovered from the tabulated_3t electron closure "
             "(acond_eos_aware, T_e=Te(rho,e_ele/rho), #183/[P7c]), not ideal-gamma"},
+    # #283: the electron-ion exchange itself, against the same Strang baseline (so the
+    # exchange's own effect is recorded too; a deck revert to eiq off would show INERT
+    # -> the ACTIVE assert fails)
+    {"key": "eiq", "args": ["mhd/strang_split=true", "mhd/eiq_coupling=false"],
+     "inert": False, "label": "e-i exchange (eiq, turned OFF vs baseline)",
+     "why": "the deck's eiq_coupling (#234) moves energy between e_ele and e_ion in "
+            "every cell; turning it off changes the implosion"},
 ]
+# Every leg (and the baseline) runs Strang-split: the exchange then takes the same half
+# steps everywhere, so each leg's deviation is its operator's effect in the presence of
+# the exchange, not a Lie -> Strang change of the exchange (#283).
+BASE_ARGS = ["mhd/strang_split=true"]
 
 
 def _build_dir_is_cuda():
@@ -239,7 +259,7 @@ def test_verify_maglif_b1_operators_gpu():
         + [f"b1op_{o['key']}_ctl.*" for o in OPERATORS if not o["inert"]]
     try:
         # Baseline: faithful ideal-MHD core (operators OFF), same reduced grid.
-        bfiles = _run("b1op_base")
+        bfiles = _run("b1op_base", BASE_ARGS)
         assert _finite_final(bfiles), "baseline final state non-finite"
         _, a_base = _amp_trajectory(bfiles)
 

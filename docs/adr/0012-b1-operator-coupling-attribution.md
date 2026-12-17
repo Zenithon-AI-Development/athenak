@@ -170,14 +170,42 @@ operator-split source (Strang: half steps outside the coupling; Lie: one full st
 `Q_ei = 3(m_e/m_i) n_e k_B (T_e − T_i)/τ_e`, with the Braginskii/NRL `τ_e` and the Lee & More (1984)
 Coulomb logarithm `lnΛ = max(2, ½ ln(1 + b_max²/b_min²))` as in the paper's model set. Fidelity
 note: `λ_D` and `b_min` use the classical `T_e`; Lee & More replace it by `(T_e² + T_F²)^½` in
-degenerate matter, which matters for the cold, dense liner. On the tabulated path `T_e`, `T_i`,
+degenerate matter (see the decision below: the effect on `lnΛ` is small here). On the tabulated path `T_e`, `T_i`,
 `Z̄(ρ,T_e)` and `c_v,s` come from the table, and the step is capped at the exchange that equalises
 the table temperatures when the step is stiff (`dt K (1/C_e + 1/C_i) ≥ 1`). The cold IONMIX `Z̄` is
 ≈0 below ~1 eV (no free electrons, no coupling in the cold liner); `eiq_zbar_floor` (default
 `eos_deg_zstar`, #209) floors it. Like every split operator, the half steps that run after the
 last ConsToPrim do not refresh `w0` or the derived temperatures; the next hydro stage sees them
-only through `u0` (#283). Coulomb logs differ by operator: the exchange uses Lee–More (floor 2), while
-conduction and resistivity use the fixed `si_calib_lnlam`. **Deck decision:** the faithful B1
-model set has `eiq_coupling` and `mrad_ele_energy` on. The deck keeps both `false` until the B1
-Layer-2 baseline and the operator-attribution GPU tests are recaptured with them, because the
-exchange is active in every run of the deck (#283).
+only through `u0` (#287). Coulomb logs differ by operator: the exchange uses Lee–More (floor 2), while
+conduction and resistivity use the fixed `si_calib_lnlam`. **Deck decision (#283):** the faithful
+B1 model set has `eiq_coupling` and `mrad_ele_energy` on, and the deck now has both on.
+`mrad_ele_energy` acts only where `mrad_coupling` is on (the fld+mrad operator leg and the
+coupled radiation test), so in the B1 Layer-2 run the change comes from the exchange alone
+(the snapshot recapture is deferred to the B1 recapture train, #325). The operator-attribution GPU test holds the exchange fixed: it is
+on, with the same Strang half steps, in the baseline (now run `strang_split=true`) and in every
+operator leg, so each leg's change is that operator's effect in the presence of the exchange
+(interaction included). A separate `eiq` leg turns the exchange off against the same baseline
+and records its own effect.
+
+**Degeneracy (`T_F`) decision (#283):** keep the classical `T_e` in `λ_D` and `b_min`. Replacing
+it by `(T_e² + T_F²)^½`, `T_F = ħ²(3π²n_e)^{2/3}/(2 m_e k_B)`, changes `lnΛ` only where the
+classical value is already near the floor. Computed (Python, CODATA) for solid-density Al
+(`n_e = 1.8e29 m⁻³`, `Z = 3`, `T_F ≈ 11.6 eV`) at `T_e = T_i`: 1, 10 and 30 eV give 2 (the floor)
+in both forms; 100 eV gives 2.402 vs 2.409; 300 eV gives 3.497 vs 3.498. For `n_e = 6e28`,
+`Z = 1`, 30 eV: 2.298 vs 2.315. The largest change sits just above the floor: up to ~0.7% at
+solid density (`Z = 3`, ~67 eV), ~1.5% at 3x solid, ~3% at 10x and ~4% at 16x compression.
+At solid density the liner sits on the floor 2 in both forms below ~65 eV. A few percent in
+`lnΛ` is within the model error of the Spitzer/Lee–More rate, so it is not worth a second code
+path now. (The larger degeneracy effect is Pauli blocking in `τ_e`, also omitted; see the `Z̄`
+note below for why the cold liner is insensitive to the rate.)
+
+**`Z̄` floor decision (#283):** `eiq_zbar_floor` defaults to `eos_deg_zstar` (3 in the B1 deck),
+so the cold liner has 3 electrons per ion in the exchange. This is intended: solid Al has three
+free (conduction) electrons per atom, while the cold IONMIX `Z̄ ≈ 0` counts only thermally
+ionized ones. With the floor, `n_e` is the conduction-electron density and `lnΛ` sits at its
+floor of 2. The Spitzer form is an approximation there: the true cold-metal coupling is
+electron–phonon, and the Spitzer rate at the floor is orders of magnitude faster. Both
+equilibrate in well under a nanosecond (electron–phonon times are ~0.1–1 ps), far shorter
+than the hydro time, so the cold liner's `T_e = T_i` lock (which the stiff cap enforces) is
+the physically right outcome either way. The floor also gives 3 electrons per ion to cold,
+low-density vapour or gap material, where `Z̄ ≈ 0` is physical; the mass there is negligible.
