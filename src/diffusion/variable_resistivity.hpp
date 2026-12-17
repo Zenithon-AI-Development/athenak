@@ -40,7 +40,32 @@ struct VarResistivityParams {
   bool anisotropic = false;  // include omega_ce*tau_e magnetization (use eta_perp)
   Real rho_floor = -1.0;  // vacuum density threshold (code); < 0 disables the floor
   Real eta_vac   = 0.0;   // vacuum magnetic diffusivity (code) assigned below rho_floor
+  // ---- dense / cold-matter bridge (#207).  All default OFF => the plain Spitzer path,
+  // byte-identical for existing callers (Resistivity::ComputeEta, the unit test). ----
+  Real ln_lambda_min = 0.0;  // floor on ln(Lambda) (> 0 enables; Lee & More use 2)
+  bool lee_more = false;     // minimum-mean-free-path saturation of tau_e (Lee-More)
+  Real t_melt_k  = -1.0;     // melt temperature [K]; > 0 enables the solid branch
+  Real eta_melt_si = 0.0;    // solid resistivity AT the melt temperature [Ohm m]
 };
+
+//----------------------------------------------------------------------------------------
+//! \fn Real LeeMoreMinCollisionTime
+//! \brief Lee & More (1984) minimum electron collision time tau_min = R0 / v_e [s]: the
+//!  electron mean free path cannot drop below the interionic spacing (the ion-sphere
+//!  radius R0 = (3/(4 pi n_i))^(1/3)).  The electron speed combines thermal and Fermi
+//!  motion, v_e = sqrt(3 k_B T_e/m_e + v_F^2), v_F = (hbar/m_e)(3 pi^2 n_e)^(1/3), so the
+//!  bound holds in both the hot and the degenerate (metallic) limit.  Inputs SI:
+//!  n_i, n_e [m^-3], T_e [K].
+KOKKOS_INLINE_FUNCTION
+Real LeeMoreMinCollisionTime(Real n_i, Real n_e, Real T_e) {
+  constexpr Real kHbar = 1.054571817e-34;   // J s
+  const Real pi = braginskii::kPi;
+  Real r0  = Kokkos::cbrt(3.0/(4.0*pi*n_i));
+  Real v_f = (kHbar/braginskii::kElectronMass)*Kokkos::cbrt(3.0*pi*pi*n_e);
+  Real v_e = Kokkos::sqrt(3.0*braginskii::kBoltzmann*T_e/braginskii::kElectronMass
+                          + v_f*v_f);
+  return r0/v_e;
+}
 
 //----------------------------------------------------------------------------------------
 //! \fn void SpitzerMagneticDiffusivity
@@ -59,7 +84,24 @@ void SpitzerMagneticDiffusivity(const VarResistivityParams &p, Real rho_code,
 
   Real lnL = (p.ln_lambda > 0.0) ? p.ln_lambda
                                   : braginskii::CoulombLog(n_e, T_e, p.zbar);
+  if (p.ln_lambda_min > 0.0) { lnL = Kokkos::fmax(lnL, p.ln_lambda_min); }
   Real tau_e = braginskii::ElectronCollisionTime(n_e, T_e, p.zbar, lnL);
+
+  // #207 dense/cold-matter bridge (Lee & More 1984).  Raw Spitzer diverges as T_e -> 0
+  // (eta ~ T^-3/2), so a cold dense liner would be ~1e3 x MORE resistive than a hot
+  // corona -- the opposite of a metal.  (i) Solid branch, T_e < T_melt: Bloch-Grueneisen
+  // linear-in-T metallic resistivity eta_par = eta_melt*T_e/T_melt, expressed as the
+  // collision time that yields it (so the magnetized eta_perp below stays consistent).
+  // (ii) Saturation: tau_e >= tau_min = R0/v_e (mean free path >= interionic spacing),
+  // which caps eta in warm dense matter at ~1e-6 Ohm m for Al near solid density.
+  if (p.t_melt_k > 0.0 && T_e < p.t_melt_k && p.eta_melt_si > 0.0) {
+    Real eta_solid = p.eta_melt_si*(T_e/p.t_melt_k);
+    tau_e = braginskii::kAlpha0e*braginskii::kElectronMass
+            /(n_e*SQR(braginskii::kElementaryCharge)*eta_solid);
+  }
+  if (p.lee_more) {
+    tau_e = Kokkos::fmax(tau_e, LeeMoreMinCollisionTime(n_i, n_e, T_e));
+  }
 
   Real eta_par_si  = braginskii::ResistivityParElectron(n_e, tau_e);   // Ohm m
   Real eta_perp_si = eta_par_si;

@@ -260,6 +260,8 @@ TaskStatus MHD::OperatorSplitResistiveBphi(Driver *pdrive, int stage) {
   // write-back so resistivity diffuses the *live driven* B_phi (b0.x2f) rather than a
   // decoupled scratch field; off by default => byte-identical (the standalone bphi path).
   if (resb_couple_b0) { CoupleResbBphiFromB0(); }
+  // #207: refresh the per-cell eta(rho,Te) from the live state once per super-step.
+  if (resb_eta_local) { RefreshResbEtaLocal(); }
   parabolic::OperatorSplitStep(pdrive->pparabolic, *presb_op, bphi,
                                pmy_pack->pmesh->dt);
   if (resb_couple_b0) { CoupleResbBphiToB0(); }
@@ -426,6 +428,8 @@ TaskStatus MHD::StrangParabolicHalf(Driver *pdrive, int stage) {
       // #204: refresh the per-cell grey chi(rho,Te) from the live state once per
       // Strang half super-step (the erad composite wraps pfld_op).
       if (strang_field_ids[n] == SF_ERAD && fld_opacity_local) { RefreshFldLocalChi(); }
+      // #207: refresh the per-cell resb eta(rho,Te) once per Strang half super-step.
+      if (strang_field_ids[n] == SF_BPHI && resb_eta_local) { RefreshResbEtaLocal(); }
       parabolic::OperatorSplitStep(pdrive->pparabolic, *strang_comps[n], *field, half_dt);
       if (couple) { CoupleResbBphiToB0(); }
     }

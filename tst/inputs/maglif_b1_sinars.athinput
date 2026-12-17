@@ -172,6 +172,13 @@ resb_couple_b0       = true       # couple bphi <-> live driven b0.x2f (#181/[P7
 resb_deposit_heat    = false      # deposit resistively-dissipated B_phi energy as Ohmic heat on
                                   #   electrons (#193); default false => #192 drop-the-heat baseline
                                   #   byte-identical.  Read only when resb_operator_split is on.
+resb_eta_local       = false      # #207: per-cell eta(rho,Te) (Spitzer + Lee-More dense-matter
+                                  #   bridge, table Te/Zbar) + harmonic face mean + curl form, in
+                                  #   place of the single 100 eV constant.  Faithful model: true.
+                                  #   Kept off until #276 (outer resb ghost) is fixed and the
+                                  #   coupled GPU baselines are recaptured with it: the coupled
+                                  #   B1 GPU run with it on did not finish in 4.5 h on an A100.
+resb_eta_zbar_min    = 3.0        # Al valence: floor on the table Zbar (~0 below ~1 eV)
 acond_operator_split = false      # anisotropic Braginskii conduction on the gas energy (issue 108)
 acond_kappa_conv     = 0.05       # conduction coefficient (uncalibrated placeholder)
 acond_eos_aware      = true       # recover conducted T from the tabulated_3t electron closure

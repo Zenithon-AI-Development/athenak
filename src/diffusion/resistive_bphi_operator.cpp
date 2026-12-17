@@ -23,6 +23,7 @@
 #include "bvals/bvals.hpp"
 #include "diffusion/resistive_bphi_operator.hpp"
 
+
 //----------------------------------------------------------------------------------------
 //! \brief ResistiveBphiOperator constructor.
 
@@ -89,6 +90,7 @@ void ResistiveBphiOperator::OperatorAction(const DvceArray5D<Real> &u_in,
   auto size = pmy_pack->pmb->mb_size;
   auto csys = pmy_pack->pcoord->coord_system;
   auto eta = eta_;
+  const bool harm = variable_eta_;   // #207: variable-eta (curl-form) mode
   const int ib = IBPHI;
   auto &flx1 = bflx_.x1f;
   auto &flx2 = bflx_.x2f;
@@ -104,9 +106,30 @@ void ResistiveBphiOperator::OperatorAction(const DvceArray5D<Real> &u_in,
   // conservative form is applied by FluxDivX1 in the divergence below).
   par_for("resb_flx1", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie+1,
   KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
-    Real eta_f = 0.5*(eta(m,k,j,i-1) + eta(m,k,j,i));
-    Real dbdx1 = (u_in(m,ib,k,j,i) - u_in(m,ib,k,j,i-1))/size.d_view(m).dx1;
-    flx1(m,ib,k,j,i) = -eta_f*dbdx1;
+    Real eta_f = ResbFaceEta(eta(m,k,j,i-1), eta(m,k,j,i), harm);
+    Real dx1 = size.d_view(m).dx1;
+    if (harm && csys == CoordSystem::cylindrical) {
+      // #207 variable-eta mode: the face carries E_z = eta_f J_z with
+      // J_z = (1/r) d(r B_phi)/dr evaluated at the face radius r_f, so the update
+      // dB_phi/dt = d/dr[eta (1/r) d(r B_phi)/dr] (Faraday + Ohm) holds for ANY eta(r).
+      // The constant-eta form (1/r)d_r(r eta d_r B) - eta B/r^2 below drops the
+      // (d_r eta) B/r term and so does not keep a current-free B ~ 1/r field fixed.
+      Real x1min = size.d_view(m).x1min, x1max = size.d_view(m).x1max;
+      Real rf = LeftEdgeX(i-is, nx1, x1min, x1max);
+      Real rl = CellCenterX(i-1-is, nx1, x1min, x1max);
+      Real rr = CellCenterX(i-is,   nx1, x1min, x1max);
+      Real jz;
+      if (Kokkos::fabs(rf) > 1.0e-12*dx1) {
+        jz = (rr*u_in(m,ib,k,j,i) - rl*u_in(m,ib,k,j,i-1))/(rf*dx1);
+      } else {
+        // r = 0 axis face: B_phi ~ B'(0) r, so J_z(0) = 2 B'(0) ~ 2 B_phi(r1)/r1.
+        jz = 2.0*u_in(m,ib,k,j,i)/rr;
+      }
+      flx1(m,ib,k,j,i) = -eta_f*jz;
+    } else {
+      Real dbdx1 = (u_in(m,ib,k,j,i) - u_in(m,ib,k,j,i-1))/dx1;
+      flx1(m,ib,k,j,i) = -eta_f*dbdx1;
+    }
   });
 
   // x2 resistive flux F2 = -eta (1/r) dB_phi/dphi on the j-face (the physical azimuthal
@@ -118,7 +141,7 @@ void ResistiveBphiOperator::OperatorAction(const DvceArray5D<Real> &u_in,
       if (csys != CoordSystem::cartesian) {
         x1v = CellCenterX(i-is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
       }
-      Real eta_f = 0.5*(eta(m,k,j-1,i) + eta(m,k,j,i));
+      Real eta_f = ResbFaceEta(eta(m,k,j-1,i), eta(m,k,j,i), harm);
       Real dbdx2 = (u_in(m,ib,k,j,i) - u_in(m,ib,k,j-1,i))
                  /CenterWidth2(csys, size.d_view(m).dx2, x1v);
       flx2(m,ib,k,j,i) = -eta_f*dbdx2;
@@ -129,7 +152,7 @@ void ResistiveBphiOperator::OperatorAction(const DvceArray5D<Real> &u_in,
   if (x3on) {
     par_for("resb_flx3", DevExeSpace(), 0, nmb1, ks, ke+1, js, je, is, ie,
     KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
-      Real eta_f = 0.5*(eta(m,k-1,j,i) + eta(m,k,j,i));
+      Real eta_f = ResbFaceEta(eta(m,k-1,j,i), eta(m,k,j,i), harm);
       Real dbdx3 = (u_in(m,ib,k,j,i) - u_in(m,ib,k-1,j,i))/size.d_view(m).dx3;
       flx3(m,ib,k,j,i) = -eta_f*dbdx3;
     });
@@ -157,8 +180,12 @@ void ResistiveBphiOperator::OperatorAction(const DvceArray5D<Real> &u_in,
       rp  = LeftEdgeX(i+1-is, nx1, x1min, x1max);
       x1v = CellCenterX(i-is,  nx1, x1min, x1max);
     }
-    Real divf = FluxDivX1(csys, flx1(m,ib,k,j,i), flx1(m,ib,k,j,i+1),
-                          size.d_view(m).dx1, rm, rp);
+    // #207 variable-eta mode: the radial face flux is -E_z, and dB_phi/dt = d_r E_z is a
+    // PLAIN difference (no r-weighting, no separate -eta B/r^2 source term).
+    const bool curl = harm && (csys == CoordSystem::cylindrical);
+    Real divf = curl ? (flx1(m,ib,k,j,i+1) - flx1(m,ib,k,j,i))/size.d_view(m).dx1
+                     : FluxDivX1(csys, flx1(m,ib,k,j,i), flx1(m,ib,k,j,i+1),
+                                 size.d_view(m).dx1, rm, rp);
     if (x2on) {
       divf += FluxDivX2(csys, flx2(m,ib,k,j,i), flx2(m,ib,k,j+1,i),
                         size.d_view(m).dx2, x1v);
@@ -168,7 +195,7 @@ void ResistiveBphiOperator::OperatorAction(const DvceArray5D<Real> &u_in,
                         size.d_view(m).dx3);
     }
     Real rhs = -divf;
-    if (csys == CoordSystem::cylindrical) {
+    if (csys == CoordSystem::cylindrical && !curl) {
       rhs -= eta(m,k,j,i)*u_in(m,ib,k,j,i)/(x1v*x1v);   // -eta B_phi/r^2 (curl-curl)
     }
     rhs_out(m,ib,k,j,i) = rhs;
@@ -195,6 +222,7 @@ Real ResistiveBphiOperator::ExplicitStableDt() {
   auto size = pmy_pack->pmb->mb_size;
   auto csys = pmy_pack->pcoord->coord_system;
   auto eta = eta_;
+  const bool var = variable_eta_;
 
   Real dtnew = static_cast<Real>(std::numeric_limits<float>::max());
   Kokkos::parallel_reduce("resb_newdt", Kokkos::RangePolicy<>(DevExeSpace(), 0, nmkji),
@@ -211,17 +239,43 @@ Real ResistiveBphiOperator::ExplicitStableDt() {
       x1v = CellCenterX(i-is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
     }
     Real w1 = CenterWidth1(csys, size.d_view(m).dx1);
-    Real rate = 2.0*eta_c/(w1*w1);
-    if (multi_d) {
-      Real w2 = CenterWidth2(csys, size.d_view(m).dx2, x1v);
-      rate += 2.0*eta_c/(w2*w2);
-    }
-    if (three_d) {
-      Real w3 = CenterWidth3(csys, size.d_view(m).dx3);
-      rate += 2.0*eta_c/(w3*w3);
-    }
-    if (csys == CoordSystem::cylindrical) {
-      rate += eta_c/(x1v*x1v);
+    Real rate = 0.0;
+    if (!var) {
+      rate = 2.0*eta_c/(w1*w1);
+      if (multi_d) {
+        Real w2 = CenterWidth2(csys, size.d_view(m).dx2, x1v);
+        rate += 2.0*eta_c/(w2*w2);
+      }
+      if (three_d) {
+        Real w3 = CenterWidth3(csys, size.d_view(m).dx3);
+        rate += 2.0*eta_c/(w3*w3);
+      }
+      if (csys == CoordSystem::cylindrical) {
+        rate += eta_c/(x1v*x1v);
+      }
+    } else {
+      // #207 variable-eta mode: Gershgorin row sum of the face-based stencil (the same
+      // harmonic face eta the flux kernels use).  Radially, sum_j |A_ij| =
+      // (eta_- (r_{i-1}+r_i)/r_- + eta_+ (r_i+r_{i+1})/r_+)/dr^2 = 2(eta_- + eta_+)/dr^2
+      // (uniform dr; r_-=0 axis face: 2 eta_-/dr^2 * 4 bounds the 2 B/r1 axis closure).
+      Real em = ResbFaceEta(eta(m,k,j,i-1), eta_c, true);
+      Real ep = ResbFaceEta(eta_c, eta(m,k,j,i+1), true);
+      Real ax = 1.0;
+      if (csys == CoordSystem::cylindrical) {
+        Real rm = LeftEdgeX(i-is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
+        if (Kokkos::fabs(rm) <= 1.0e-12*size.d_view(m).dx1) { ax = 4.0; }
+      }
+      rate = (ax*em + ep)*2.0/(w1*w1);
+      if (multi_d) {
+        Real w2 = CenterWidth2(csys, size.d_view(m).dx2, x1v);
+        rate += 2.0*(ResbFaceEta(eta(m,k,j-1,i), eta_c, true)
+                     + ResbFaceEta(eta_c, eta(m,k,j+1,i), true))/(w2*w2);
+      }
+      if (three_d) {
+        Real w3 = CenterWidth3(csys, size.d_view(m).dx3);
+        rate += 2.0*(ResbFaceEta(eta(m,k-1,j,i), eta_c, true)
+                     + ResbFaceEta(eta_c, eta(m,k+1,j,i), true))/(w3*w3);
+      }
     }
     if (rate > 0.0) {
       min_dt = fmin(min_dt, 1.0/rate);

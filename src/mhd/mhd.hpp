@@ -20,6 +20,7 @@
 #include "eos/eos_table_3t.hpp"  // tabulated 3T (IONMIX) EOS state on the package (#159)
 #include "eos/ei_equilibration.hpp"  // electron-ion temperature equilibration (#234)
 #include "opacity/multigroup_opacity.hpp"  // per-cell grey chi(rho,Te) lookup (#204)
+#include "diffusion/local_resistivity.hpp"  // per-cell resb eta(rho,Te) params (#207)
 
 // forward declarations
 namespace parabolic {
@@ -223,6 +224,18 @@ class MHD {
   DvceArray5D<Real> bphi;
   DvceArray4D<Real> eta_resb;
   ResistiveBphiOperator *presb_op = nullptr;
+
+  // #207: per-cell eta(rho,Te) for resb in place of the single constant.  `<mhd>
+  // resb_eta_local=true` (requires eos=tabulated_3t) makes RefreshResbEtaLocal() re-fill
+  // `eta_resb` from the live u0 (rho + electron energy -> Te, Zbar -> Spitzer with the
+  // Lee-More bridge and vacuum floor) once per resb super-step, and switches the
+  // operator to the harmonic face mean.  Default off -> byte-identical constant eta.
+  bool resb_eta_local = false;
+  resistivity::LocalEtaParams resb_eta_params;
+  DvceArray5D<Real> resb_eta5;          // refresh scratch (nmb,1,n3,n2,n1)
+  DvceArray5D<Real> resb_eta5_coarse;   // coarse scratch for the SMR/AMR exchange
+  MeshBoundaryValuesCC *pbval_resb_eta = nullptr;   // eta ghost exchange (1 var)
+  void RefreshResbEtaLocal();
 
   // Couple the standalone resb `bphi` field to the live driven MHD face field `b0.x2f`
   // (#181/[P7a], ADR-0012 gap a).  Without this the `bphi` the operator diffuses is a

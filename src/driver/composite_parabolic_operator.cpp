@@ -77,7 +77,9 @@ void CompositeParabolicOperator::OperatorAction(const DvceArray5D<Real> &u_in,
 Real CompositeParabolicOperator::ExplicitStableDt() {
   Real dt = static_cast<Real>(std::numeric_limits<float>::max());
   for (auto *op : ops_) {
-    dt = (dt < op->ExplicitStableDt()) ? dt : op->ExplicitStableDt();
+    // call each sub-operator once (its dt can be an expensive per-cell reduction).
+    const Real dt_op = op->ExplicitStableDt();
+    dt = (dt < dt_op) ? dt : dt_op;
   }
 #if MPI_PARALLEL_ENABLED
   // global minimum dt over all MPI ranks (the same pattern as Mesh::NewTimeStep).

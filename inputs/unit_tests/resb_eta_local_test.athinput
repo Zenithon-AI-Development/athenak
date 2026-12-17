@@ -1,0 +1,68 @@
+# AthenaK input file for the per-cell resb magnetic diffusivity eta(rho,Te) unit test
+# (unit_tests/resb_eta_local_test, issue #207).
+#
+# All checks run in ProblemGenerator::UserProblem on a fully-initialized MHD package and
+# the program exits before any time integration (nlim = tlim = 0).  eos=tabulated_3t
+# reads the real aluminum IONMIX table (the Python wrapper passes its absolute path as
+# mhd/eos_table=...); resb_operator_split + resb_eta_local builds the resb operator in
+# local-eta mode.  The mesh is 16 x 4 x 4 Cartesian (one block) so battery G can place
+# a two-layer interface on a cell face.
+
+<comment>
+problem   = per-cell resb eta(rho,Te) unit test (#207)
+
+<job>
+basename  = resb_eta_local_test   # problem ID: basename of output filenames
+
+<mesh>
+nghost    = 2          # Number of ghost cells
+nx1       = 16         # Number of zones in X1-direction
+x1min     = -1.0       # minimum value of X1
+x1max     = 1.0        # maximum value of X1
+ix1_bc    = outflow    # inner-X1 boundary flag
+ox1_bc    = outflow    # outer-X1 boundary flag
+
+nx2       = 4          # Number of zones in X2-direction
+x2min     = -1.0       # minimum value of X2
+x2max     = 1.0        # maximum value of X2
+ix2_bc    = outflow    # inner-X2 boundary flag
+ox2_bc    = outflow    # outer-X2 boundary flag
+
+nx3       = 4          # Number of zones in X3-direction
+x3min     = -1.0       # minimum value of X3
+x3max     = 1.0        # maximum value of X3
+ix3_bc    = outflow    # inner-X3 boundary flag
+ox3_bc    = outflow    # outer-X3 boundary flag
+
+<meshblock>
+nx1       = 16         # Number of cells in each MeshBlock, X1-dir
+nx2       = 4          # Number of cells in each MeshBlock, X2-dir
+nx3       = 4          # Number of cells in each MeshBlock, X3-dir
+
+<time>
+evolution  = dynamic   # dynamic/kinematic/static
+integrator = rk2       # time integration algorithm
+cfl_number = 0.2       # The Courant, Friedrichs, & Lewy (CFL) Number
+nlim       = 0         # cycle limit (0: do no integration, just run UserProblem)
+tlim       = 0         # time limit
+ndiag      = 1         # cycles between diagnostic output
+
+<mhd>
+eos              = tabulated_3t                  # tabulated 3T (IONMIX) real-material EOS
+eos_table        = inputs/ionmix/al-imx-004.cn4  # IONMIX cn4 table (overridden by the test)
+eos_mass_per_ion = 4.4804e-23                    # Al ion mass [g]
+reconstruct      = plm                           # spatial reconstruction method
+rsolver          = hlld                          # Riemann solver (unused at nlim=0)
+gamma            = 1.6666666666666667            # ideal-gamma wave-speed bookkeeping (#162)
+nscalars         = 1                             # passive scalar 0 carries e_ele
+si_calib_zbar    = 6.65                          # B1 deck reference Z (battery B)
+si_calib_lnlam   = 5.0                           # B1 deck reference lnLambda (battery B)
+resb_operator_split = true                       # build the resb operator (eta_resb)
+resb_eta         = 1.0                           # constant (replaced by the local refresh)
+resb_eta_local   = true                          # #207: per-cell eta(rho,Te)
+resb_eta_zbar_min = 3.0                          # Al valence: floor on the cold table Zbar
+
+<units>
+length_cgs   = 0.1      # B1 deck units: 1 code length = 1 mm
+density_cgs  = 2.7      # 1 code density = solid aluminum
+velocity_cgs = 1.0e8    # 1 code time = 1 ns

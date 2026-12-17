@@ -33,6 +33,7 @@
 #include "diffusion/aniso_conduction_operator.hpp"
 #include "diffusion/braginskii_transport.hpp"
 #include "diffusion/operator_si_calibration.hpp"
+#include "diffusion/local_resistivity.hpp"
 #include "diffusion/resistive_bphi_operator.hpp"
 #include "driver/composite_parabolic_operator.hpp"
 #include "mhd/mhd.hpp"
@@ -519,6 +520,67 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
                                            : pin->GetOrAddReal("mhd","resb_eta", 1.0);
     Kokkos::deep_copy(eta_resb, resb_eta);
     presb_op = new ResistiveBphiOperator(ppack, pin, bphi, eta_resb);
+    // #207: per-cell eta(rho,Te) in place of the single constant (which made the solid
+    // liner, the corona and the vacuum fill all diffuse field at one rate).  Spitzer
+    // eta_par through variable_resistivity.hpp with the Lee-More dense-matter bridge
+    // (minimum-mean-free-path saturation + optional solid Bloch-Grueneisen branch) and
+    // the vacuum floor.  Requires the tabulated_3t closure for the per-cell Te and Zbar
+    // -- warn + ignore otherwise (the #183/#204 precedent).  Default off => the constant
+    // fill above and the arithmetic face mean, byte-identical.
+    resb_eta_local = pin->GetOrAddBoolean("mhd","resb_eta_local",false);
+    if (resb_eta_local && (eqn_of_state.compare("tabulated_3t") != 0)) {
+      std::cout << "### WARNING in " << __FILE__ << " at line " << __LINE__
+                << ": <mhd> resb_eta_local=true ignored (requires eos=tabulated_3t);"
+                << " resb uses the constant resb_eta." << std::endl;
+      resb_eta_local = false;
+    }
+    if (resb_eta_local) {
+      const Real u_len = pin->GetOrAddReal("units","length_cgs",1.0);
+      const Real u_rho = pin->GetOrAddReal("units","density_cgs",1.0);
+      const Real u_vel = pin->GetOrAddReal("units","velocity_cgs",1.0);
+      const Real m_i_g = pin->GetOrAddReal("mhd","eos_mass_per_ion",1.0);   // [g]
+      resistivity::LocalEtaParams lp;
+      lp.var.dens_si = u_rho*1.0e3;                    // code rho -> kg/m^3
+      lp.var.temp_si = op_si_calib::kEvToKelvin;       // tabulated Te is in eV
+      lp.var.eta_si  = op_si_calib::EtaCodeFromSI(1.0, u_len, u_vel);  // m^2/s -> code
+      lp.var.m_i     = m_i_g*1.0e-3;
+      // lnLambda: fixed (default: the SI-calibration value, so a uniform state at the
+      // reference node reproduces the calibrated constant), or <= 0 => NRL per cell.
+      lp.var.ln_lambda = pin->GetOrAddReal("mhd","resb_eta_lnlam",
+                             pin->GetOrAddReal("mhd","si_calib_lnlam", 5.0));
+      lp.var.ln_lambda_min = pin->GetOrAddReal("mhd","resb_eta_lnlam_min", 2.0);
+      lp.var.lee_more = pin->GetOrAddBoolean("mhd","resb_eta_saturate", true);
+      const Real tmelt_ev = pin->GetOrAddReal("mhd","resb_eta_tmelt_ev", -1.0);
+      lp.var.t_melt_k = (tmelt_ev > 0.0) ? tmelt_ev*op_si_calib::kEvToKelvin : -1.0;
+      lp.var.eta_melt_si = pin->GetOrAddReal("mhd","resb_eta_melt_ohm_m", 0.0);
+      lp.var.rho_floor = pin->GetOrAddReal("mhd","resb_eta_rho_floor", -1.0);
+      lp.var.eta_vac = op_si_calib::EtaCodeFromSI(braginskii::MagneticDiffusivity(
+                           pin->GetOrAddReal("mhd","resb_eta_vac_ohm_m", 0.0)),
+                           u_len, u_vel);
+      lp.zbar_fixed = pin->GetOrAddReal("mhd","resb_eta_zbar", -1.0);
+      lp.zbar_min   = pin->GetOrAddReal("mhd","resb_eta_zbar_min", 1.0);
+      if (!(lp.zbar_min > 0.0)) {
+        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                  << std::endl << "<mhd> resb_eta_zbar_min must be > 0 (the cold IONMIX"
+                  << " Zbar is ~0; n_e = 0 has no resistivity)" << std::endl;
+        std::exit(EXIT_FAILURE);
+      }
+      resb_eta_params = lp;
+      // variable-eta operator mode: harmonic face mean + the full curl-curl radial form
+      // d_r[eta (1/r) d_r(r B)] + MPI-global stability dt (ResistiveBphiOperator).
+      presb_op->EnableVariableEta(true);
+      // scratch + own ghost exchange for eta: internal-face ghosts are taken from the
+      // neighbour's active cells so both blocks see the same face eta.
+      Kokkos::realloc(resb_eta5, nmb, 1, ncells3, ncells2, ncells1);
+      pbval_resb_eta = new MeshBoundaryValuesCC(ppack, pin, false);
+      pbval_resb_eta->InitializeBuffers(1);
+      if (ppack->pmesh->multilevel) {
+        int c1 = indcs.cnx1 + 2*(indcs.ng);
+        int c2 = (indcs.cnx2 > 1) ? (indcs.cnx2 + 2*(indcs.ng)) : 1;
+        int c3 = (indcs.cnx3 > 1) ? (indcs.cnx3 + 2*(indcs.ng)) : 1;
+        Kokkos::realloc(resb_eta5_coarse, nmb, 1, c3, c2, c1);
+      }
+    }
     // Couple the standalone bphi to the live driven b0.x2f (#181/[P7a], ADR-0012 gap a).
     // Default off => the operator diffuses the decoupled scratch field as before (the
     // resb unit/verification pgens fill their own bphi IC, so they stay byte-identical);
@@ -1010,6 +1072,7 @@ MHD::~MHD() {
   if (pmg_op != nullptr) {delete pmg_op;}
   if (pacond_op != nullptr) {delete pacond_op;}
   if (presb_op != nullptr) {delete presb_op;}
+  if (pbval_resb_eta != nullptr) {delete pbval_resb_eta;}
   for (auto *c : strang_comps) {delete c;}
   if (psrc!= nullptr) {delete psrc;}
   if (pcond != nullptr) {delete pcond;}
@@ -1065,6 +1128,26 @@ void MHD::InitMGCouplingChi(const opacity::MultigroupOpacity &table, Real rho_bg
   par_for("mg_cpl_chi", DevExeSpace(), 0, table.ngroups - 1, KOKKOS_LAMBDA(const int ig) {
     chi(ig) = rho*tab.PlanckAbsorption(ig, rho, te);
   });
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn void MHD::RefreshResbEtaLocal()
+//! \brief Re-fill the per-cell resb magnetic diffusivity eta(rho,Te) from the live
+//! conserved state (#207; diffusion/local_resistivity.hpp).  Called once per resb
+//! super-step (per Strang half) at the operator-split call sites, ghosts included.
+
+void MHD::RefreshResbEtaLocal() {
+  // 1) eta from the live state on every cell of the active blocks (ghosts included:
+  //    physical-boundary ghosts keep this value);  2) internal-face (and coarse/fine)
+  //    ghosts replaced by the neighbour's ACTIVE eta, so both blocks sharing a face use
+  //    the same face eta even if u0's ghosts lag one operator (#207 review S2).
+  resistivity::RefreshResbEtaField(u0, nmhd, eos_tbl, resb_eta_params,
+                                   pmy_pack->nmb_thispack, eta_resb);
+  auto e5 = Kokkos::subview(resb_eta5, Kokkos::ALL, 0, Kokkos::ALL, Kokkos::ALL,
+                            Kokkos::ALL);
+  Kokkos::deep_copy(e5, eta_resb);
+  pbval_resb_eta->SyncParabolicGhosts(resb_eta5, resb_eta5_coarse);
+  Kokkos::deep_copy(eta_resb, e5);
 }
 
 }  // namespace mhd
