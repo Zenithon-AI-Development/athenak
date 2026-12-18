@@ -149,7 +149,11 @@ ImplicitMG::ImplicitMG(MeshBlockPack *pp, int nu) : pmy_pack(pp), nu_(nu), nbot_
     int flag = 0;
     MPI_Comm_get_attr(comm_, MPI_TAG_UB, &pub, &flag);
     const int tag_ub = (flag && pub != nullptr) ? *static_cast<int *>(pub) : 32767;
-    if (24*nmb > tag_ub) {
+    // a uniform mesh uses (lid*6 + side) tags, a composite one x 4 sub-faces; the tags
+    // carry the receiver's local index, so the largest block count of any rank counts
+    int nmb_max = nmb;
+    MPI_Allreduce(MPI_IN_PLACE, &nmb_max, 1, MPI_INT, MPI_MAX, comm_);
+    if ((multilevel_ ? 24 : 6)*nmb_max > tag_ub) {
       std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
                 << std::endl << "multigrid halo tags exceed MPI_TAG_UB (" << tag_ub
                 << "): too many MeshBlocks on rank " << me << std::endl;

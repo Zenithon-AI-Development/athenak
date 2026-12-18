@@ -58,8 +58,8 @@ npicard   = 1          # linearisations per step (1 = linearly implicit)
 picard_tol = 0.0       # > 0: stop Picard at max|dx| <= picard_tol S (fatal if not)
 precond   = jacobi     # jacobi | mg (geometric multigrid V-cycle, #330 stage 2)
 mg_nu     = 2          # multigrid pre- and post-smoothing sweeps
-richardson = false    # mode/rz: also 2N steps of dt/2, report 2E(dt/2) - E(dt) (#330 stage 3)
-patch_dir = 1         # patch battery: direction of the linear field (1, 2, 3 = x1, x2, x3)
+richardson = false    # mode/rz: also 2N steps of dt/2, report 2E(dt/2) - E(dt) (#330)
+patch_dir = 1         # patch battery: direction of the linear field (1, 2, 3)
 e0        = 1.0        # mode background
 eps       = 0.5        # mode amplitude
 t_end     = 2.0e5      # mode: D k^2 t_end = 0.66 for k = pi (1D)

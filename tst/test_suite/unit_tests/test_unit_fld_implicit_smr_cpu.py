@@ -21,7 +21,7 @@ Checked here:
 
 (a) patch test (battery=patch): with a uniform conductance a field linear in x_d has
     zero discrete flux divergence at every cell whose d-faces are internal.  quadratic:
-    any refinement (the interpolation is exact for linear fields), box refinement in 2D,
+    box refinement in 2D (the interpolation is exact for linear fields),
     3D and (r,z), and boxes on a physical face (2D, x1- and x2-linear) and in a corner
     (3D), where the tangential stencil is one-sided (in (r,z) only z-linear fields: in r
     a linear field has a nonzero divergence); two_point: strip refinement (every
@@ -53,8 +53,10 @@ Checked here:
 (g) positivity at a fine/coarse face: a steep front (e_hi/e_lo = 1e6, dt = 100 dt_exp)
     crossing it in both directions, 2D and (r,z), floor 1e-14 (it fires only on E < 0):
     quadratic (limited) and two_point need no floor energy at all; quadratic_unlimited
-    must go negative on the 2D fine -> coarse crossing (the case is sensitive: measured
-    floor energy 2.2e-3 of the total, from the -1/5 weight of the quadratic ghost).
+    must go negative on the fine -> coarse crossings (the cases are sensitive: measured
+    floor energy 2.2e-3 of the total in 2D, 2.7e-6 in (r,z), from the -1/5 weight of
+    the quadratic ghost), and there the limiter must have switched ghosts; also with
+    the cold side below the solver noise (e_lo = 1e-12) and with three Picard passes.
 
 Oracle: Layer 1 -- analytic: exactness of the closures for linear fields (patch test,
 Irons & Razzaque 1972), the M-matrix properties (Varga 1962) as in
@@ -134,8 +136,13 @@ def test_fld_implicit_smr():
                 v = base.run(run_dir, deck, args + op + pc + cf, "operator")
                 assert v["quad_cf"] == (1 if cfl == "quadratic" else 0)
                 print("operator", cfl, label, pc[0], {k: v[k] for k in (
-                    "ncell", "sym_err", "rowsum_err", "colsum_err", "spd",
+                    "ncell", "sym_err", "rowsum_err", "colsum_err", "inv_w", "spd",
                     "precond_sym_err", "precond_spd")})
+                if cfl == "quadratic":
+                    # regression guard, not a bound (none is proven for this matrix):
+                    # measured <= 1 + 1.3e-15; the stopping test's meaning (ADR-0001)
+                    # rests on it staying near 1
+                    assert v["inv_w"] <= 1.1, f"{label}: ||A^-1 W|| = {v['inv_w']}"
 
     # (c) insulated mode: conservation (pgen); two_point: multigrid == Jacobi within the
     # accumulated M-matrix bounds
@@ -202,25 +209,42 @@ def test_fld_implicit_smr():
     # need the floor at all, and the limiter must settle within its re-solve cap.
     fr = ["problem/battery=front", "problem/esrc_front=-1", "problem/e_lo=1e-6",
           "problem/fld_efloor=1e-14", "problem/dt_fac=100", "problem/nsteps=10"] + MG
+    # (label, deck, mesh, x_front, extra args, the unlimited closure goes negative)
+    m2, mrz = base.mesh_args(64, 8, 64, 8), base.mesh_args(64, 8, 1, 1, 64, 8)
     crossings = [
-        (DECK_SMR, base.mesh_args(64, 8, 64, 8), "0.24", "2d coarse->fine"),
-        (DECK_SMR, base.mesh_args(64, 8, 64, 8), "0.74", "2d fine->coarse"),
-        (DECK_RZ_SMR, base.mesh_args(64, 8, 1, 1, 64, 8), "0.45", "rz fine->coarse"),
-        (DECK_RZ_SMR, base.mesh_args(64, 8, 1, 1, 64, 8), "0.55", "rz coarse->fine"),
+        ("2d coarse->fine", DECK_SMR, m2, "0.24", [], False),
+        ("2d fine->coarse", DECK_SMR, m2, "0.74", [], True),
+        ("rz fine->coarse", DECK_RZ_SMR, mrz, "0.45", [], True),
+        ("rz coarse->fine", DECK_RZ_SMR, mrz, "0.55", [], False),
+        # cold side below the solver noise (e_lo = 1e-12 < tol e_hi = 1e-10)
+        ("2d fine->coarse cold", DECK_SMR, m2, "0.74", ["problem/e_lo=1e-12"], True),
+        # three Picard passes: the marks only tighten within the step (the re-linearised
+        # unlimited closure stays positive here, measured; this case guards the limiter
+        # path under Picard, not its sensitivity)
+        ("2d fine->coarse picard", DECK_SMR, m2, "0.74",
+         ["problem/npicard=3", "problem/picard_tol=0"], False),
     ]
-    for deck, args, xf, label in crossings:
-        for cf, cfl in CLOSURES + ((QUADU, "quadratic_unlimited"),):
-            v = base.run(run_dir, deck, args + fr + cf + [f"problem/x_front={xf}"],
-                         "front")
+    for label, deck, args, xf, extra, neg in crossings:
+        for cf, cfl in ((QUADU, "quadratic_unlimited"),) + CLOSURES:
+            if cfl == "two_point" and "cold" in label:
+                # e_lo below the solver bound: the pgen's maximum-principle check does not
+                # bind there (it refuses such a case), and the M-matrix needs no test
+                continue
+            v = base.run(run_dir, deck, args + fr + cf + extra
+                         + [f"problem/x_front={xf}"], "front")
             print("crossing", label, cfl, ": emin", v["emin"], "floor energy",
                   v["floor_injected"], "ghosts", v["cf_ghosts"], "switched",
                   v["cf_switched"], "re-solves", v["cf_resolves"], "floored at",
                   v["floor_at"])
             if cfl == "quadratic_unlimited":
-                if label == "2d fine->coarse":
+                # sensitivity: where marked, the case does drive the unlimited closure
+                # negative, so the checks below are not passed trivially
+                if neg:
                     assert v["floor_injected"] > 0.0, \
-                        "the crossing no longer drives the unlimited closure negative"
+                        f"{label}: the unlimited closure no longer goes negative"
             else:
+                if neg and cfl == "quadratic":
+                    assert v["cf_switched"] > 0, f"{label}: the limiter did nothing"
                 assert v["floor_injected"] == 0.0, \
                     f"{cfl} {label}: E went negative (floor energy " \
                     f"{v['floor_injected']})"

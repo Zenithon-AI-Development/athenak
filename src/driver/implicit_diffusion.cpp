@@ -384,9 +384,13 @@ void ImplicitDiffusionSolver::InjectCoarseGhosts(DvceArray5D<Real> &v) {
 //! to the coarse/fine interpolation as a limited prolongation is in Berger & Colella 1989
 //! (J. Comput. Phys. 82, 64).  The marks are fixed within each solve, so the operator is
 //! linear (Krylov) and conservative; smooth data keep the quadratic ghost.  At the
-//! committed solution every quadratic ghost is within its data range and built from
-//! non-negative values; this is not a proof of E >= 0 (the matrix is still not an
-//! M-matrix), so the operator's floor stays as the backstop, with its energy accounted.
+//! committed solution every quadratic ghost is non-negative, within its data range (to
+//! round-off and tol S) and built from non-negative values, unless the re-solve cap was
+//! reached (warned once, counted); this is not a proof of E >= 0 (the matrix is still
+//! not an M-matrix), so the operator's floor stays as the backstop, with its energy
+//! accounted.  In later Picard passes the marks only tighten.  The marks are tested on a
+//! solver iterate, so a ghost at the threshold can switch on one decomposition and not
+//! on another: the fields then differ by that switch, not by round-off.
 
 void ImplicitDiffusionSolver::QuadraticCoarseGhosts(DvceArray5D<Real> &v, int mode) {
   const int nmb = pmy_pack->nmb_thispack;
@@ -410,8 +414,9 @@ void ImplicitDiffusionSolver::QuadraticCoarseGhosts(DvceArray5D<Real> &v, int mo
   // allowance of the range test: the ghost is a weighted sum of at most 11 values with
   // sum |w| < 4, so its rounding error is below 16 eps max|value| (the inner-product
   // bound, Higham 2002, sec. 3.1, with margin); and the tested field is a solver
-  // iterate, known to tol S per cell (the stopping test), so a range excess below that
-  // is solver noise, not an overshoot
+  // iterate, whose residual is below tol S W per cell, i.e. an error below
+  // ||A^-1 W|| tol S (measured ~1, operator battery), so an excess below tol S is solver
+  // noise, not an overshoot (never below 0: see the lower end)
   const Real rtol = 16.0*std::numeric_limits<Real>::epsilon();
   const Real anoise = cf_noise_;
   Kokkos::TeamPolicy<> policy(DevExeSpace(), nmb*nnghbr, Kokkos::AUTO);
@@ -509,7 +514,10 @@ void ImplicitDiffusionSolver::QuadraticCoarseGhosts(DvceArray5D<Real> &v, int mo
                                 + anoise;
                 // out of range, or built from a negative value (a negative cell at
                 // the solution: there the two-point rows, an M-matrix, restore E >= 0)
-                use = (gquad >= mn - al && gquad <= mx + al && mn >= 0.0) ? 1.0 : 0.0;
+                // the lower end is never below 0: the allowance must not admit a
+                // negative ghost next to cold cells (E_cold < tol S)
+                use = (gquad >= Kokkos::fmax(mn - al, 0.0) && gquad <= mx + al &&
+                       mn >= 0.0) ? 1.0 : 0.0;
               }
               if (mode > 0) { lim(m,0,g[2],g[1],g[0]) = use; }
             }
@@ -540,8 +548,18 @@ void ImplicitDiffusionSolver::MarkLimitedGhosts(const DvceArray5D<Real> &u) {
   KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
     x(m,0,k,j,i) = ua(m,iv,k,j,i);
   });
-  Kokkos::deep_copy(cflim_, -1.0);
   cf_noise_ = tol_*MaxAbs(x_);
+  if (cf_keep_) {
+    // a later Picard pass: the marks of this step only tighten (no ghost returns to
+    // quadratic within the step), so the passes cannot alternate between mark sets
+    const int64_t before = CountSwitched();
+    cf_mode_ = 2;
+    FillGhosts(x_, false);
+    cf_mode_ = 0;
+    cf_switched_ += CountSwitched() - before;
+    return;
+  }
+  Kokkos::deep_copy(cflim_, -1.0);
   cf_mode_ = 1;
   FillGhosts(x_, false);
   cf_mode_ = 0;
@@ -942,7 +960,8 @@ int ImplicitDiffusionSolver::SolvePCG(Real dt, Real scale, Real &relres) {
 //! needs diagonal dominance), so tol is a residual
 //! tolerance here.
 
-int ImplicitDiffusionSolver::SolveBiCGStab(Real dt, Real scale, Real &relres) {
+int ImplicitDiffusionSolver::SolveBiCGStab(Real dt, Real scale, Real &relres,
+                                           bool setup) {
   constexpr int kRestart = 20;
   auto &indcs = pmy_pack->pmesh->mb_indcs;
   const int is = indcs.is, ie = indcs.ie, js = indcs.js, je = indcs.je;
@@ -957,9 +976,11 @@ int ImplicitDiffusionSolver::SolveBiCGStab(Real dt, Real scale, Real &relres) {
     }
     std::exit(EXIT_FAILURE);
   };
-  Diagonal(dt);
-  if (!std::isfinite(kappa_bound_)) { fatal("non-finite conductance or volume"); }
-  if (pmg_ != nullptr) { SetupMG(dt); }
+  if (setup) {
+    Diagonal(dt);
+    if (!std::isfinite(kappa_bound_)) { fatal("non-finite conductance or volume"); }
+    if (pmg_ != nullptr) { SetupMG(dt); }
+  }
   const Real bmax = MaxScaled(b_);
   if (!std::isfinite(bmax)) { fatal("non-finite right-hand side (state or BC data)"); }
   if (!(scale >= 0.0) || !std::isfinite(scale)) { fatal("tolerance scale S"); }
@@ -1024,7 +1045,13 @@ int ImplicitDiffusionSolver::SolveBiCGStab(Real dt, Real scale, Real &relres) {
       MatVec(sh_, t_, dt);                  // t = A sh
       const Real tt = Dot(t_, t_);
       if (!std::isfinite(tt)) { fatal("non-finite A s"); }
-      if (tt == 0.0) break;
+      if (tt == 0.0) {   // A sh = 0, so s = 0: keep the half step, then restart
+        par_for("imp_b_xt", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
+        KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+          x(m,0,k,j,i) += al*ph(m,0,k,j,i);
+        });
+        break;
+      }
       omega = Dot(t_, s_)/tt;
       const Real w = omega;
       par_for("imp_b_x", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
@@ -1145,7 +1172,9 @@ void ImplicitDiffusionSolver::Step(ParabolicOperator &op, DvceArray5D<Real> u, R
         ul(m,iv0,k,j,i) = x(m,0,k,j,i);
       });
     }
+    cf_keep_ = (pass > 0);
     Linearise(op, ulag_);
+    cf_keep_ = false;
     const int iv = ivar_;
     // b = V u^n/dt - V FluxDiv(F_D): the Dirichlet data enter through the fluxes of the
     // zero vector with inhomogeneous ghosts (2 g at Dirichlet faces, 0 elsewhere)
@@ -1201,7 +1230,7 @@ void ImplicitDiffusionSolver::Step(ParabolicOperator &op, DvceArray5D<Real> u, R
         if (TightenLimitedGhosts() == 0) break;
         ++cf_resolves_;
         Real rr = 0.0;
-        const int its2 = SolveBiCGStab(dt, scale_, rr);
+        const int its2 = SolveBiCGStab(dt, scale_, rr, false);   // same K, dt
         last_iters_ += its2;
         total_iters_ += its2;
         last_relres_ = rr;
@@ -1216,7 +1245,17 @@ void ImplicitDiffusionSolver::Step(ParabolicOperator &op, DvceArray5D<Real> u, R
           std::exit(EXIT_FAILURE);
         }
       }
-      if (rep == kTighten) { ++cf_unsettled_; }
+      if (rep == kTighten) {
+        // the last solve's marks were not re-checked: say so once
+        if (cf_unsettled_ == 0 && global_variable::my_rank == 0) {
+          std::cout << "### WARNING in " << __FILE__ << " at line " << __LINE__
+                    << std::endl << "implicit diffusion: the coarse/fine limiter did "
+                    << "not settle in " << kTighten << " re-solves; this step keeps the "
+                    << "last marks (positivity floor as backstop; further cases are "
+                    << "counted, not printed)" << std::endl;
+        }
+        ++cf_unsettled_;
+      }
     }
     if (pass > 0) {   // Picard change against the previous iterate, scaled like tol
       par_for("imp_dpic", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,

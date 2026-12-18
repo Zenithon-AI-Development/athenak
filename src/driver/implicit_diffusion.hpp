@@ -146,7 +146,8 @@ class ImplicitDiffusionSolver {
   void FatalNonFinite(const char *what);
   //! PCG from the current x_ for A x = b_, tolerance scale S = `scale` (see above)
   int SolvePCG(Real dt, Real scale, Real &relres);
-  int SolveBiCGStab(Real dt, Real scale, Real &relres);
+  // setup = false: reuse the preconditioner of the previous call (same K and dt)
+  int SolveBiCGStab(Real dt, Real scale, Real &relres, bool setup = true);
   void SetupMG(Real dt);      // level-0 operator of the multigrid preconditioner
   void Precondition();        // z = M^-1 r (Jacobi, or one V-cycle)
   void Precondition(const DvceArray5D<Real> &rin, const DvceArray5D<Real> &zout);
@@ -207,6 +208,7 @@ class ImplicitDiffusionSolver {
   int64_t cf_ghosts_ = 0, cf_switched_ = 0;   // summed over the Linearise calls
   int cf_mode_ = 0;           // FillGhosts: limiter mode of QuadraticCoarseGhosts
   Real cf_noise_ = 0.0;       // limiter: solver noise tol S of the tested field
+  bool cf_keep_ = false;      // Picard pass > 0: keep the step's marks (only tighten)
   int64_t cf_resolves_ = 0, cf_unsettled_ = 0;   // limiter re-solves; steps at the cap
   DvceArray5D<Real> rh_, s_, t_, sh_;   // BiCGStab vectors (quad_cf_ only)
   void Allocate();

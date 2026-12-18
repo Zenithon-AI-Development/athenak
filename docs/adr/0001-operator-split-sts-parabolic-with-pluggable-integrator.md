@@ -366,9 +366,15 @@ plus one `MPI_Allreduce`, so every rank takes the same iterations. Preconditione
    - Guaranteed for `two_point` only: the discrete maximum principle and positivity without the
      floor, to the solver bound (M-matrix), and `||A^-1 W||_inf <= 1`.
    - Observed for `quadratic` (limited): no floor energy and `E >= 0.9999 e_lo` in all the
-     crossing-front cases (2D both directions, (r,z) both directions, 3D, N = 32-128). This is
-     not proven: at the committed solution every quadratic ghost is within its data range and built
-     from non-negative values, but the matrix is still not an M-matrix.
+     crossing-front cases (2D both directions, (r,z) both directions, 3D, N = 32-128, also with
+     `e_lo = 1e-12 < tol e_hi` and with three Picard passes). This is not proven: at the committed
+     solution every quadratic ghost is non-negative, within its data range (to round-off and
+     `tol S`) and built from non-negative values, unless the re-solve cap was reached (a warning
+     is printed once and the steps are counted), but the matrix is still not an M-matrix.
+   - In later Picard passes the marks only tighten, so the passes cannot alternate between mark
+     sets. The marks are tested on a solver iterate, so a ghost at the threshold can switch on one
+     MPI decomposition and not on another; the fields then differ by that switch, not by
+     round-off.
 
    **Stopping test without the Varah bound.** The solver stops on the true residual,
    `max_i |r_i|/W_i <= tol S`. The committed field is the flux-form update, so conservation does not
@@ -385,11 +391,14 @@ plus one `MPI_Allreduce`, so every rank takes the same iterations. Preconditione
    | mesh | N = 32 | 64 | 128 | 256 | order |
    |---|---|---|---|---|---|
    | uniform 2D | 1.17e-3 | 2.71e-4 | 6.65e-5 | 1.65e-5 | 2.0 |
-   | SMR 2D, quadratic | 1.16e-3 | 2.67e-4 | 6.55e-5 | QUAD2D256 | QUAD2DORD |
+   | SMR 2D, quadratic | 1.16e-3 | 2.67e-4 | 6.55e-5 | 1.63e-5 | 2.0 |
    | SMR 2D, two_point | 9.94e-3 | 5.36e-3 | 2.87e-3 | 1.53e-3 | 0.9 |
-   | uniform (r,z) | 8.07e-4 | 1.98e-4 | | | 2.0 |
-   | SMR (r,z), quadratic | 8.06e-4 | 1.97e-4 | 4.90e-5 | QUADRZ256 | QUADRZORD |
+   | uniform (r,z) | 8.07e-4 | 1.98e-4 | 4.94e-5 | | 2.0 |
+   | SMR (r,z), quadratic | 8.06e-4 | 1.97e-4 | 4.90e-5 | 1.22e-5 | 2.0 |
    | SMR (r,z), two_point | 1.78e-3 | 9.53e-4 | 4.92e-4 | 2.50e-4 | 0.9-1.0 |
+
+   N = 256 (and the two_point column from 128) on the A100, the rest on CPU. The limited and
+   unlimited quadratic closures give the same errors here: no ghost switched on the smooth mode.
 
    The preconditioner is always built from the two_point matrix (symmetric positive definite):
    the composite V-cycle coarsens every block by the same factor, smooths with a sparse composite
@@ -398,8 +407,8 @@ plus one `MPI_Allreduce`, so every rank takes the same iterations. Preconditione
    fine/coarse faces) and a dense bottom with the fine/coarse couplings. It is bitwise independent
    of the decomposition. Its iteration counts grow slowly with resolution (A100, 10 stiff steps,
    PCG on two_point, 32^2 blocks: N = 64-1024: 76, 87, 95, 97, 104; Jacobi 1699 to 10228,
-   doubling; BiCGStab on the limited quadratic closure: 41, 52, 56, 58, 62 for N = 64-1024, Jacobi
-   1080, 1658, 3561 for N = 64-256). The solver rebuilds its arrays and the hierarchy when
+   doubling; BiCGStab on the limited quadratic closure: 52, 56, 58, 61 for N = 128-1024, Jacobi
+   1658, 3671 for N = 128, 256; (r,z): 60, 66 for N = 128, 256). The solver rebuilds its arrays and the hierarchy when
    `MeshRefinement::mesh_generation` changes (any regrid or load balance), at the start of the
    step; stage 4 tests it on AMR. 3D cylindrical (r,phi,z) composite meshes are refused: the x3
    flux correction there is a plain mean over sub-faces of different area.
