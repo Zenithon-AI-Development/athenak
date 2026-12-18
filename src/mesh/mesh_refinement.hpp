@@ -50,6 +50,10 @@ class MeshRefinement {
   int nmb_created;           // # of MeshBlocks created via AMR across all ranks
   int nmb_deleted;           // # of MeshBlocks deleted via AMR across all ranks
   int nmb_sent_thisrank;     // # of MeshBlocks sent during load balancing on this rank
+  // #363 statistics of SyncSharedFacesOfNewBlocks on this rank: block faces taken from
+  // a same-level neighbour (all, and over MPI) and the largest flux-matching shift
+  int nface_synced = 0, nface_synced_mpi = 0;
+  Real face_sync_maxshift = 0.0;
   int ncyc_check_amr;        // # of cycles between checking mesh for ref/derefinement
   int refinement_interval;   // # of cycles between allowing successive ref/derefinement
   bool prolong_prims;        // flag to enable prolongation of primitive vars
@@ -116,6 +120,7 @@ class MeshRefinement {
   void RefineCC(DualArray1D<int> &n2o, DvceArray5D<Real> &a, DvceArray5D<Real> &ca,
                 bool is_z4c=false);
   void RefineFC(DualArray1D<int> &n2o, DvceFaceFld4D<Real> &b, DvceFaceFld4D<Real> &cb);
+  void SyncSharedFacesOfNewBlocks(DvceFaceFld4D<Real> &b);  // #363
 
   void RestrictCC(DvceArray5D<Real> &a, DvceArray5D<Real> &ca, bool is_z4c=false);
   void RestrictFC(DvceFaceFld4D<Real> &b, DvceFaceFld4D<Real> &cb);

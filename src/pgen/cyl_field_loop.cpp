@@ -57,6 +57,10 @@
 //! maximum and "nmb" the total block count.  The div(B) formula mirrors the cyl mhd_divb
 //! derived variable (src/outputs/derived_variables.cpp), an independent oracle.
 
+namespace {
+bool hist_gface_ = false;   // (r,phi) face-ghost div(B) column (#363), default off
+}  // namespace
+
 void CylFieldLoopDivBHistory(HistoryData *pdata, Mesh *pm) {
   pdata->nhist = 2;
   pdata->label[0] = "max-divb";
@@ -198,6 +202,40 @@ void CylFieldLoopDivBHistory(HistoryData *pdata, Mesh *pm) {
     pdata->label[4] = "divb-ghost";
     pdata->hdata[4] = divb_ghost;
   }
+  // (r,phi) mode with <problem> hist_gface = true (#363): also max|div(B)| over the FACE
+  // ghost cells inside the domain (out of the active range in r or in phi, not both;
+  // r_min <= r_-, r_+ <= r_max; phi is periodic).  Next to a same-level neighbour such a
+  // cell is the neighbour's copy closed by this block's copy of the shared face, so its
+  // div(B) is the difference of the two copies over the cell width.
+  if (!pm->rz_d && hist_gface_) {
+    const int ng = indcs.ng;
+    const int n1 = nx1 + 2*ng, n2 = indcs.nx2 + 2*ng;
+    const Real rmin_mesh = pm->mesh_size.x1min, rmax_mesh = pm->mesh_size.x1max;
+    Real divb_gface = 0.0;
+    Kokkos::parallel_reduce("cylfl_divb_gface",
+    Kokkos::RangePolicy<>(DevExeSpace(), 0, nmb*n2*n1),
+    KOKKOS_LAMBDA(const int idx, Real &lmax) {
+      int m = idx/(n2*n1);
+      int j = (idx - m*n2*n1)/n1;
+      int i = idx - m*n2*n1 - j*n1;
+      const bool out1 = (i < is || i > ie), out2 = (j < js || j > je);
+      if (out1 == out2) { return; }   // active cell, or an edge/corner ghost
+      Real dx1 = size.d_view(m).dx1, dx2 = size.d_view(m).dx2;
+      Real dx3 = size.d_view(m).dx3;
+      Real rm = size.d_view(m).x1min + static_cast<Real>(i - is)*dx1;
+      Real rp = rm + dx1;
+      const Real eps = 1.0e-12*dx1;
+      if (rm < rmin_mesh - eps || rp > rmax_mesh + eps) { return; }
+      Real vol = CellVolume(csys, dx1, dx2, dx3, rm, rp);
+      Real divb = (Face1Area(csys, dx2, dx3, rp)*b0.x1f(m,ks,j,i+1)
+                 - Face1Area(csys, dx2, dx3, rm)*b0.x1f(m,ks,j,i))/vol
+                + Face2Area(csys, dx1, dx3)*(b0.x2f(m,ks,j+1,i) - b0.x2f(m,ks,j,i))/vol;
+      lmax = fmax(lmax, fabs(divb));
+    }, Kokkos::Max<Real>(divb_gface));
+    pdata->label[pdata->nhist] = "divb-gface";
+    pdata->hdata[pdata->nhist] = divb_gface;
+    pdata->nhist += 1;
+  }
   for (int n=pdata->nhist; n<NHISTORY_VARIABLES; ++n) { pdata->hdata[n] = 0.0; }
 }
 
@@ -225,6 +263,7 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   if (pin->GetOrAddBoolean("problem", "hist_divb", false)) {
     user_hist = true;
     user_hist_func = CylFieldLoopDivBHistory;
+    hist_gface_ = pin->GetOrAddBoolean("problem", "hist_gface", false);   // #363
     // the (r,z) divb-ghost column counts every z ghost as interior (periodic z only)
     if (pmy_mesh_->rz_d &&
         (pin->GetString("mesh", "ix3_bc") != "periodic" ||
@@ -346,6 +385,10 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     return;
   }
 
+  // (r,phi) density blob (#363), default off
+  Real blob_amp = pin->GetOrAddReal("problem", "blob_amp", 0.0);
+  Real blob_w = pin->GetOrAddReal("problem", "blob_w", 0.1);
+
   // z-directed vector potential A_z at cell corners (x1f, x2f).
   DvceArray4D<Real> az;
   int ncells1 = indcs.nx1 + 2*indcs.ng;
@@ -411,14 +454,23 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     Real bcc2 = 0.5*(b0.x2f(m,k,j,i) + b0.x2f(m,k,j+1,i));
     Real bcc3 = 0.5*(b0.x3f(m,k,j,i) + b0.x3f(m,k+1,j,i));
 
-    u0(m,IDN,k,j,i) = d0;
+    // optional density blob (default 0: none; #363): a Gaussian centred on the loop in
+    // physical (x,y), carried round by the rotation so a density-slope criterion
+    // refines ahead of it and de-refines behind it
+    Real rho = d0;
+    if (blob_amp != 0.0) {
+      Real x2v = CellCenterX(j-js, nx2, size.d_view(m).x2min, size.d_view(m).x2max);
+      Real dxx = x1v*std::cos(x2v) - xc, dyy = x1v*std::sin(x2v) - yc;
+      rho += d0*blob_amp*std::exp(-(dxx*dxx + dyy*dyy)/SQR(blob_w));
+    }
+    u0(m,IDN,k,j,i) = rho;
     u0(m,IM1,k,j,i) = 0.0;
-    u0(m,IM2,k,j,i) = d0*omega*x1v;   // rho * v_phi, v_phi = omega*r
+    u0(m,IM2,k,j,i) = rho*omega*x1v;   // rho * v_phi, v_phi = omega*r
     u0(m,IM3,k,j,i) = 0.0;
     if (is_ideal) {
       u0(m,IEN,k,j,i) = press/gm1
                       + 0.5*(SQR(u0(m,IM1,k,j,i)) + SQR(u0(m,IM2,k,j,i))
-                             + SQR(u0(m,IM3,k,j,i)))/d0
+                             + SQR(u0(m,IM3,k,j,i)))/rho
                       + 0.5*(bcc1*bcc1 + bcc2*bcc2 + bcc3*bcc3);
     }
   });

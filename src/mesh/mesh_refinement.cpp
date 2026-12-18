@@ -14,6 +14,7 @@
 #include <cmath>     // abs
 #include <algorithm> // sort
 #include <utility>   // pair
+#include <vector>
 
 #include "athena.hpp"
 #include "globals.hpp"
@@ -35,6 +36,7 @@
 #include "z4c/z4c.hpp"
 #include "z4c/z4c_amr.hpp"
 #include "prolongation.hpp"
+#include "nghbr_index.hpp"
 #include "driver/driver.hpp"
 #include "pgen/pgen.hpp"
 #include "restriction.hpp"
@@ -42,6 +44,43 @@
 #if MPI_PARALLEL_ENABLED
 #include <mpi.h>
 #endif
+
+//----------------------------------------------------------------------------------------
+//! \fn ProlongFCInternalCell()
+//! \brief Divergence-preserving prolongation of the internal faces of the fine cells of
+//! one coarse cell (fine corner index fk,fj,fi) in a multi-D block, for every geometry:
+//! Cartesian (Toth & Roe 2002, JCP 180, 736), 2D cylindrical (r,phi) (flux-form Balsara
+//! 2001, JCP 174, 614; issue #38) and 2D axisymmetric (r,z) (ADR-0016, issue #247).  It
+//! reads only the fine faces that lie on the faces of the coarse cell and writes only the
+//! faces inside it.  sz is the geometry of the fine block (x1min/x1max, and dx1/dx2 in
+//! (r,phi), dx3 in (r,z)); it is not read in Cartesian.  Used by RefineFC and by
+//! SyncSharedFacesOfNewBlocks (#363).
+
+KOKKOS_INLINE_FUNCTION
+static void ProlongFCInternalCell(const int m, const int fk, const int fj, const int fi,
+                                  const int is, const int nx1, const bool three_d,
+                                  const bool rz_d, const CoordSystem csys,
+                                  const RegionSize &sz, const DvceFaceFld4D<Real> &b) {
+  if (csys == CoordSystem::cartesian) {
+    // in multi-D call inlined prolongation operator for FC fields at internal faces
+    ProlongFCInternal(m,fk,fj,fi,three_d,b);
+  } else if (rz_d) {
+    // 2D axisymmetric (r,z): flux-form Balsara prolongation in the (x1,x3) plane
+    // (ADR-0016, issue #247).  x2 is not refined: fj = js is the single phi cell.
+    Real rm   = LeftEdgeX(fi  -is, nx1, sz.x1min, sz.x1max);
+    Real rmid = LeftEdgeX(fi+1-is, nx1, sz.x1min, sz.x1max);
+    Real rp   = LeftEdgeX(fi+2-is, nx1, sz.x1min, sz.x1max);
+    ProlongFCInternalRZ(m,fk,fj,fi,b, rm, rmid, rp, sz.dx3);
+  } else {
+    // 2D cylindrical (r,phi): pass fine-block radial geometry to the flux-form
+    // Balsara prolongation (3D cylindrical SMR/AMR is gated off in Coordinates ctor).
+    Real rm   = LeftEdgeX(fi  -is, nx1, sz.x1min, sz.x1max);
+    Real rmid = LeftEdgeX(fi+1-is, nx1, sz.x1min, sz.x1max);
+    Real rp   = LeftEdgeX(fi+2-is, nx1, sz.x1min, sz.x1max);
+    ProlongFCInternal(m,fk,fj,fi,three_d,b, csys, rm, rmid, rp, sz.dx1, sz.dx2);
+  }
+  return;
+}
 
 //----------------------------------------------------------------------------------------
 // MeshRefinement constructor:
@@ -739,6 +778,14 @@ void MeshRefinement::RedistAndRefineMeshBlocks(ParameterInput *pin, int nnew, in
   pm->pmb_pack->AddCoordinates(pin);
   pm->pmb_pack->pmb->SetNeighbors(pm->ptree, pm->rank_eachmb);
 
+  // Step 10b (#363).  A block created by refinement next to a same-level block that
+  // already existed took its block-boundary faces from RefineFC's prolongation of the
+  // parent; the neighbour holds the real fine values of the same faces.  Give the new
+  // block the neighbour's copy (any rank) and rebuild its internal faces next to it.
+  if (nnew > 0 && pmhd != nullptr) {
+    SyncSharedFacesOfNewBlocks(pmhd->b0);
+  }
+
   // clean-up
   delete [] newtoold;
   delete [] oldtonew;
@@ -1340,33 +1387,303 @@ void MeshRefinement::RefineFC(DualArray1D<int> &n2o, DvceFaceFld4D<Real> &b,
           b.x1f(m,fk,fj,fi+1) =
               0.5*(rm*b.x1f(m,fk,fj,fi) + rp*b.x1f(m,fk,fj,fi+2))/rmid;
         }
-      } else if (csys == CoordSystem::cartesian) {
-        // in multi-D call inlined prolongation operator for FC fields at internal faces
-        ProlongFCInternal(m,fk,fj,fi,three_d,b);
-      } else if (rz_d) {
-        // 2D axisymmetric (r,z): flux-form Balsara prolongation in the (x1,x3) plane
-        // (ADR-0016, issue #247).  x2 is not refined: fj = js is the single phi cell.
-        Real x1mn = new_size.d_view(m).x1min;
-        Real x1mx = new_size.d_view(m).x1max;
-        Real rm   = LeftEdgeX(fi  -is, nx1, x1mn, x1mx);
-        Real rmid = LeftEdgeX(fi+1-is, nx1, x1mn, x1mx);
-        Real rp   = LeftEdgeX(fi+2-is, nx1, x1mn, x1mx);
-        ProlongFCInternalRZ(m,fk,fj,fi,b, rm, rmid, rp, new_size.d_view(m).dx3);
       } else {
-        // 2D cylindrical (r,phi): pass fine-block radial geometry to the flux-form
-        // Balsara prolongation (3D cylindrical SMR/AMR is gated off in Coordinates ctor).
-        Real x1mn = new_size.d_view(m).x1min;
-        Real x1mx = new_size.d_view(m).x1max;
-        Real dx1f = new_size.d_view(m).dx1;
-        Real dx2f = new_size.d_view(m).dx2;
-        Real rm   = LeftEdgeX(fi  -is, nx1, x1mn, x1mx);
-        Real rmid = LeftEdgeX(fi+1-is, nx1, x1mn, x1mx);
-        Real rp   = LeftEdgeX(fi+2-is, nx1, x1mn, x1mx);
-        ProlongFCInternal(m,fk,fj,fi,three_d,b, csys, rm, rmid, rp, dx1f, dx2f);
+        // multi-D: divergence-preserving prolongation of the internal faces
+        ProlongFCInternalCell(m, fk, fj, fi, is, nx1, three_d, rz_d, csys,
+                              new_size.d_view(m), b);
       }
     }
   });
 
+  return;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn void MeshRefinement::SyncSharedFacesOfNewBlocks()
+//! \brief Make the two same-level copies of every block-boundary face of a newly refined
+//! MeshBlock identical, then rebuild the internal faces next to it (issue #363).
+//!
+//! RefineFC fills the boundary faces of a new fine block C from the coarse data of its
+//! parent (ProlongFCShared*Face: the coarse face value plus a min-mod slope).  If C has a
+//! face neighbour N at the SAME level that already existed before this regrid, N holds
+//! its own fine values of the same faces, evolved by CT.  The two copies carry the same
+//! total flux per coarse face (N's fine faces sum to the parent's coarse face: the EMF
+//! flux correction at the old fine/coarse boundary keeps them equal) but split it
+//! differently.  Same-level CT then adds the same averaged EMF to both copies
+//! (flux_correct_fc.cpp), so the difference never decays: the ghost cells across the face
+//! see div(B) = (difference)/dx, and the two blocks compute different Riemann fluxes of
+//! the conserved variables on one face, which same-level flux correction does not
+//! reconcile (mass is not conserved).
+//!
+//! Fix: C takes N's copy of the shared faces (the evolved fine solution, not an
+//! interpolation), sent over MPI when N is on another rank, and the internal faces of
+//! C's coarse cells along that face are rebuilt with the same divergence-preserving
+//! operator RefineFC uses (ProlongFCInternalCell).  The copied values of the fine faces
+//! of each coarse face get one common shift that keeps the flux the prolongation gave
+//! them (the parent's coarse-face flux), so the rebuilt fine cells are div-free even if
+//! the neighbour's fine faces do not sum to the parent's face (a mesh or restart that
+//! broke that match); with the match the shift is round-off.  The shift and the number
+//! of faces taken are reported at the end of the run (Driver::Finalize).  If both
+//! blocks are new and have different parents, both copies are
+//! interpolations; the block with the lower gid keeps its copy.  Siblings (same parent)
+//! already hold identical copies (both are prolonged from the same coarse data) and are
+//! skipped.  A de-refined block is not touched: restriction gives the area-weighted sum
+//! of the old fine faces, which equals the same-level neighbour's coarse face to
+//! round-off on two-level meshes (checked by the #363 tests).  With three or more levels
+//! a de-refining regrid can produce a block that is not div-free (#375); the shift above
+//! keeps a NEW block div-free in that case too, but cannot repair the old copies.
+
+void MeshRefinement::SyncSharedFacesOfNewBlocks(DvceFaceFld4D<Real> &b) {
+  Mesh *pm = pmy_mesh;
+  if (pm->one_d) {return;}   // one value per face in 1D: prolongation copies it exactly
+  auto &indcs = pm->mb_indcs;
+  const int is = indcs.is, ie = indcs.ie, js = indcs.js, je = indcs.je;
+  const int ks = indcs.ks, ke = indcs.ke;
+  const int nx1 = indcs.nx1, nx2 = indcs.nx2, nx3 = indcs.nx3;
+  const int nmb = pm->nmb_thisrank;
+  const int gids = pm->gids_eachrank[global_variable::my_rank];
+  const int my_rank = global_variable::my_rank;
+  const bool multi_d = pm->multi_d, three_d = pm->three_d, rz_d = pm->rz_d;
+
+  // which new MeshBlocks were created by refinement in this regrid (newtoold still holds
+  // the map new gid -> old gid; refine_flag the old flags)
+  auto created = [&](int gid) -> bool {
+    return refine_flag.h_view(newtoold[gid]) > 0;
+  };
+  auto siblings = [&](int ga, int gb) -> bool {
+    const LogicalLocation &a = pm->lloc_eachmb[ga], &c = pm->lloc_eachmb[gb];
+    return (a.level == c.level) && ((a.lx1 >> 1) == (c.lx1 >> 1)) &&
+           ((a.lx2 >> 1) == (c.lx2 >> 1)) && ((a.lx3 >> 1) == (c.lx3 >> 1));
+  };
+  // block ga must take block gb's copy of their shared faces
+  auto takes = [&](int ga, int gb) -> bool {
+    if (!created(ga) || siblings(ga, gb)) {return false;}
+    return (!created(gb) || ga > gb);
+  };
+
+  // the 6 faces, f = 2*dir + (side>0), and the neighbour index of the same-level slot
+  const int fnidx[6] = {NeighborIndex(-1,0,0,0,0), NeighborIndex(1,0,0,0,0),
+                        NeighborIndex(0,-1,0,0,0), NeighborIndex(0,1,0,0,0),
+                        NeighborIndex(0,0,-1,0,0), NeighborIndex(0,0,1,0,0)};
+  const bool factive[6] = {true, true, multi_d, multi_d, three_d, three_d};
+  // number of face values on a face normal to x1, x2, x3 (inactive directions have nx=1)
+  const int nface[3] = {nx2*nx3, nx1*nx3, nx1*nx2};
+  const int nmax = std::max(nface[0], std::max(nface[1], nface[2]));
+
+  struct FaceXfer { int lid, face, rank, plid; };  // plid = partner's local id
+  std::vector<FaceXfer> sends, recvs;
+  auto &nghbr = pm->pmb_pack->pmb->nghbr;
+  for (int m=0; m<nmb; ++m) {
+    const int gid = gids + m;
+    const int lev = pm->lloc_eachmb[gid].level;
+    for (int f=0; f<6; ++f) {
+      if (!factive[f]) {continue;}
+      const NeighborBlock &nb = nghbr.h_view(m, fnidx[f]);
+      if (nb.gid < 0 || nb.lev != lev) {continue;}
+      const int plid = nb.gid - pm->gids_eachrank[nb.rank];
+      if (takes(gid, nb.gid)) {recvs.push_back({m, f, nb.rank, plid});}
+      if (takes(nb.gid, gid)) {sends.push_back({m, f, nb.rank, plid});}
+    }
+  }
+  const int nsend = static_cast<int>(sends.size());
+  const int nrecv = static_cast<int>(recvs.size());
+  if (nsend == 0 && nrecv == 0) {return;}
+
+  // device copies of the lists: {lid, face}
+  DualArray2D<int> slist("sync_slist", std::max(nsend,1), 2);
+  DualArray2D<int> rlist("sync_rlist", std::max(nrecv,1), 2);
+  for (int n=0; n<nsend; ++n) {
+    slist.h_view(n,0) = sends[n].lid;
+    slist.h_view(n,1) = sends[n].face;
+  }
+  for (int n=0; n<nrecv; ++n) {
+    rlist.h_view(n,0) = recvs[n].lid;
+    rlist.h_view(n,1) = recvs[n].face;
+  }
+  slist.template modify<HostMemSpace>(); slist.template sync<DevExeSpace>();
+  rlist.template modify<HostMemSpace>(); rlist.template sync<DevExeSpace>();
+
+  // Index (k,j,i) of value n on face f.  Faces normal to x1 store x1f at i = is (inner)
+  // or ie+1 (outer), ordered (k,j); likewise for x2 and x3.  Both blocks are at the same
+  // level and aligned, so value n of the sender's face f is value n of the receiver's
+  // opposite face.
+  DvceArray1D<Real> sbuf("sync_sbuf", std::max(nsend,1)*nmax);
+  DvceArray1D<Real> rbuf("sync_rbuf", std::max(nrecv,1)*nmax);
+  auto &bx1f = b.x1f, &bx2f = b.x2f, &bx3f = b.x3f;
+  if (nsend > 0) {
+    auto sl = slist.d_view;
+    par_for("sync_pack", DevExeSpace(), 0, nsend-1, 0, nmax-1,
+    KOKKOS_LAMBDA(const int n, const int v) {
+      const int m = sl(n,0), f = sl(n,1), dir = f/2;
+      const bool outer = (f % 2) == 1;
+      if (dir == 0) {
+        if (v >= nx2*nx3) {return;}
+        const int k = ks + v/nx2, j = js + v%nx2;
+        sbuf(n*nmax + v) = bx1f(m, k, j, outer ? ie+1 : is);
+      } else if (dir == 1) {
+        if (v >= nx1*nx3) {return;}
+        const int k = ks + v/nx1, i = is + v%nx1;
+        sbuf(n*nmax + v) = bx2f(m, k, outer ? je+1 : js, i);
+      } else {
+        if (v >= nx1*nx2) {return;}
+        const int j = js + v/nx1, i = is + v%nx1;
+        sbuf(n*nmax + v) = bx3f(m, outer ? ke+1 : ks, j, i);
+      }
+    });
+    Kokkos::fence();
+  }
+
+  // same-rank pairs: copy buffer to buffer; other ranks: MPI (device pointers, as the
+  // load-balancing transfer in load_balance.cpp).  Tag = receiver's face and local id.
+  for (int r=0; r<nrecv; ++r) {
+    if (recvs[r].rank != my_rank) {continue;}
+    int s = -1;
+    for (int n=0; n<nsend; ++n) {
+      if (sends[n].lid == recvs[r].plid && sends[n].plid == recvs[r].lid &&
+          sends[n].face == (recvs[r].face ^ 1) && sends[n].rank == my_rank) {
+        s = n;
+        break;
+      }
+    }
+    if (s < 0) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                << std::endl << "no same-rank sender for a shared face (#363)"
+                << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
+    Kokkos::deep_copy(Kokkos::subview(rbuf, std::make_pair(r*nmax, (r+1)*nmax)),
+                      Kokkos::subview(sbuf, std::make_pair(s*nmax, (s+1)*nmax)));
+  }
+#if MPI_PARALLEL_ENABLED
+  std::vector<MPI_Request> req;
+  bool no_errors = true;
+  for (int r=0; r<nrecv; ++r) {
+    if (recvs[r].rank == my_rank) {continue;}
+    const int cnt = nface[recvs[r].face/2];
+    const int tag = (recvs[r].face << NUM_BITS_LID) | recvs[r].lid;
+    req.push_back(MPI_REQUEST_NULL);
+    if (MPI_Irecv(rbuf.data() + r*nmax, cnt, MPI_ATHENA_REAL, recvs[r].rank, tag,
+                  amr_comm, &req.back()) != MPI_SUCCESS) {no_errors = false;}
+  }
+  for (int n=0; n<nsend; ++n) {
+    if (sends[n].rank == my_rank) {continue;}
+    const int cnt = nface[sends[n].face/2];
+    const int tag = ((sends[n].face ^ 1) << NUM_BITS_LID) | sends[n].plid;
+    req.push_back(MPI_REQUEST_NULL);
+    if (MPI_Isend(sbuf.data() + n*nmax, cnt, MPI_ATHENA_REAL, sends[n].rank, tag,
+                  amr_comm, &req.back()) != MPI_SUCCESS) {no_errors = false;}
+  }
+  if (!req.empty() && MPI_Waitall(static_cast<int>(req.size()), req.data(),
+                                  MPI_STATUSES_IGNORE) != MPI_SUCCESS) {
+    no_errors = false;
+  }
+  if (!no_errors) {
+    std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
+              << "MPI error in the shared-face exchange of new MeshBlocks (#363)"
+              << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
+#endif
+  if (nrecv == 0) {return;}
+
+  // Unpack into the receiving faces, one coarse face (2 fine faces in 2D, 4 in 3D) at a
+  // time.  The neighbour's values are shifted by one constant so the fine faces keep the
+  // magnetic flux the prolongation gave them (= the parent's coarse-face flux): the
+  // coarse cells of the new block then stay exactly div-free even if the neighbour's
+  // fine faces did not sum to the parent's face (a mesh or restart that broke the
+  // fine/coarse flux match).  With the match the shift is round-off and the two copies
+  // are identical to round-off.  Weights are the face areas; they differ between the
+  // fine faces of one coarse face only for B_z in (r,z) (annuli).
+  auto rl = rlist.d_view;
+  auto &mbsz = pm->pmb_pack->pmb->mb_size;
+  const int cn1 = (nx1 > 1) ? nx1/2 : 1, cn2 = multi_d ? nx2/2 : 1;
+  const int cn3 = three_d ? nx3/2 : 1;
+  const int cmax = std::max(cn2*cn3, std::max(cn1*cn3, cn1*cn2));
+  Real dflux = 0.0;   // largest |shift| (field units), a check of the flux match
+  Kokkos::parallel_reduce("sync_unpack", Kokkos::RangePolicy<>(DevExeSpace(), 0,
+                          nrecv*cmax),
+  KOKKOS_LAMBDA(const int idx, Real &lmax) {
+    const int n = idx/cmax, c = idx - n*cmax;
+    const int m = rl(n,0), f = rl(n,1), dir = f/2;
+    const bool outer = (f % 2) == 1;
+    // the (up to) 4 fine faces of coarse face c: transverse offsets (t1,t2)
+    const int nt1 = (dir == 0) ? (multi_d ? 2 : 1) : 2;
+    const int nt2 = (dir == 2) ? (multi_d ? 2 : 1) : (three_d ? 2 : 1);
+    const int cnt1 = (dir == 0) ? cn2 : cn1;
+    if (c >= cnt1*((dir == 2) ? cn2 : cn3)) {return;}
+    const int c2 = c/cnt1, c1 = c - c2*cnt1;
+    Real wsum = 0.0, fold = 0.0, fnew = 0.0;
+    for (int t2=0; t2<nt2; ++t2) {
+      for (int t1=0; t1<nt1; ++t1) {
+        const int a1 = 2*c1 + t1, a2 = 2*c2 + t2;   // fine transverse offsets
+        Real w = 1.0, bo, bn;
+        if (dir == 0) {
+          bo = bx1f(m, ks+a2, js+a1, outer ? ie+1 : is);
+          bn = rbuf(n*nmax + a2*nx2 + a1);
+        } else if (dir == 1) {
+          bo = bx2f(m, ks+a2, outer ? je+1 : js, is+a1);
+          bn = rbuf(n*nmax + a2*nx1 + a1);
+        } else {
+          bo = bx3f(m, outer ? ke+1 : ks, js+a2, is+a1);
+          bn = rbuf(n*nmax + a2*nx1 + a1);
+          if (rz_d) {
+            const Real r0 = mbsz.d_view(m).x1min, r1 = mbsz.d_view(m).x1max;
+            const Real rm = LeftEdgeX(a1, nx1, r0, r1);
+            const Real rp = LeftEdgeX(a1+1, nx1, r0, r1);
+            w = 0.5*(rp*rp - rm*rm);
+          }
+        }
+        wsum += w;
+        fold += w*bo;
+        fnew += w*bn;
+      }
+    }
+    const Real shift = (fold - fnew)/wsum;
+    lmax = fmax(lmax, fabs(shift));
+    for (int t2=0; t2<nt2; ++t2) {
+      for (int t1=0; t1<nt1; ++t1) {
+        const int a1 = 2*c1 + t1, a2 = 2*c2 + t2;
+        if (dir == 0) {
+          bx1f(m, ks+a2, js+a1, outer ? ie+1 : is) = rbuf(n*nmax + a2*nx2 + a1) + shift;
+        } else if (dir == 1) {
+          bx2f(m, ks+a2, outer ? je+1 : js, is+a1) = rbuf(n*nmax + a2*nx1 + a1) + shift;
+        } else {
+          bx3f(m, outer ? ke+1 : ks, js+a2, is+a1) = rbuf(n*nmax + a2*nx1 + a1) + shift;
+        }
+      }
+    }
+  }, Kokkos::Max<Real>(dflux));
+  nface_synced += nrecv;
+  for (int r=0; r<nrecv; ++r) {
+    if (recvs[r].rank != my_rank) {++nface_synced_mpi;}
+  }
+  face_sync_maxshift = std::max(face_sync_maxshift, dflux);
+  DualArray1D<int> fmask("sync_fmask", nmb);
+  for (int m=0; m<nmb; ++m) {fmask.h_view(m) = 0;}
+  for (int r=0; r<nrecv; ++r) {fmask.h_view(recvs[r].lid) |= (1 << recvs[r].face);}
+  fmask.template modify<HostMemSpace>(); fmask.template sync<DevExeSpace>();
+
+  // rebuild the internal faces of every coarse cell that touches a taken face (a corner
+  // cell touching two is rebuilt once, from all its new outer faces)
+  auto &cis = indcs.cis, &cie = indcs.cie, &cjs = indcs.cjs, &cje = indcs.cje;
+  auto &cks = indcs.cks, &cke = indcs.cke;
+  auto csys = pm->pmb_pack->pcoord->coord_system;
+  auto &mbsize = pm->pmb_pack->pmb->mb_size;
+  auto fm = fmask.d_view;
+  par_for("sync_internal", DevExeSpace(), 0, nmb-1, cks, cke, cjs, cje, cis, cie,
+  KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+    const int mask = fm(m);
+    if (mask == 0) {return;}
+    const bool touch = ((mask & 1) && i == cis) || ((mask & 2) && i == cie) ||
+                       ((mask & 4) && j == cjs) || ((mask & 8) && j == cje) ||
+                       ((mask & 16) && k == cks) || ((mask & 32) && k == cke);
+    if (!touch) {return;}
+    const int fi = (i - cis)*2 + is;
+    const int fj = (multi_d) ? ((j - cjs)*2 + js) : js;
+    const int fk = (three_d) ? ((k - cks)*2 + ks) : ks;
+    ProlongFCInternalCell(m, fk, fj, fi, is, nx1, three_d, rz_d, csys,
+                          mbsize.d_view(m), b);
+  });
   return;
 }
 
