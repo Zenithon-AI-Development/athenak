@@ -268,3 +268,98 @@ boundary needs `resb_heat_face_split` (Addendum 3, the local eta_f J_f^2 deposit
 per-cell #193 deposit is refused there at start-up (FATAL), because it would bill the
 circuit's boundary energy to the electrons. The inner ghost on annuli and the
 one-substage boundary lag are tracked in #295.
+
+## Addendum 5 (#327, 2026-12-18): the guard stays opt-in; in ideal MHD it cuts the drive
+
+**Question.** #291 showed that the bare zero-gradient ox1 copy (`ox1_inflow_guard = false`,
+the code default) feeds mass into the faithful B1 deck. Should the guard become the default
+for every maglif deck?
+
+**Audit.** Every committed maglif deck puts R_out inside a tenuous vacuum gap (r_liner <
+x1max in all 22 decks); none has material at ox1. Every deck except the two B1 decks
+(`maglif_b1_sinars`, `maglif_b1_rz_amr`, which set the key explicitly) runs ideal MHD with
+`resb` off. The faithful B1 deck also runs with `resb_operator_split = false`: its gap is
+ideal too. Mass change by the end of each deck's own `tlim` (CPU, main 9dbec6cc):
+
+| deck | guard off | guard on |
+| --- | --- | --- |
+| maglif | +0.005 % | 0 |
+| maglif_amr / maglif_uniform | +0.79 % / +0.71 % | +0.20 % / +0.18 % |
+| maglif_bz_flux | +1.5 % | +0.09 % |
+| maglif_circuit | +73 % | +5.3 % |
+| maglif_icf | +2.1 % | +0.15 % |
+| maglif_mrt / maglif_mmrt / maglif_rm | +16 % / +16 % / +15 % | +2.0 % / +1.9 % / +1.9 % |
+| maglif_rm_anchor | +45 % | +4.6 % |
+| maglif_rz_amr / maglif_rz_liner / maglif_rz_smr | +52 % / +10 % / +0.76 % | +4.9 % / +1.6 % / +0.20 % |
+| maglif_smoke | +2.3 % | +0.58 % |
+| maglif_b4_icf_si (to 40 / 62 ns) | +2.1 % | +0.05 % |
+
+(`maglif_burn_hist` loses 98 % of its mass through ox1 OUTFLOW with either setting; the
+guard does not act on outflow.) So the bare copy imports mass on every deck.
+
+**But the guard cuts the drive in ideal MHD.** Two independent checks:
+
+1. *Ampere's law across the gap.* The gap carries no current, so `r B_phi` is uniform from
+   the liner surface to the wall. Ratio of `r B_phi` three cells outside the liner to its
+   wall value (`maglif_icf`, 1-D, constant current):
+
+   | t | 0.18 | 0.33 | 0.48 | 0.63 | 0.78 |
+   | --- | --- | --- | --- | --- | --- |
+   | guard on | 0.91 | 0.79 | 0.68 | 0.57 | 0.44 |
+   | guard off | 1.24 | 1.15 | 1.02 | 0.67 | 0.67 |
+
+   Neither boundary gives a current-free gap: the bare copy over-drives by about 20 %
+   early (ratio above 1: flux compressed by the imported matter) and under-drives late
+   about as much as the guard. In the SI deck `maglif_b4_icf_si` (z2173 drive, d_vac =
+   1e-4 g/cc, B = 0 in the gap at t = 0) the field does enter with the guard on, a few ns
+   late (wall-cell `B_phi` 9.3e-5, 4.3e-3, 3.0e-2, 9.37e-2 code at 4, 8, 12, 20 ns; guard
+   off 9.49e-2 at 20 ns), but the liner barely moves (outer radius 2.78 to 2.69 mm by
+   20 ns, against 1.02 mm with the guard off).
+2. *Thin-shell trajectory* (0-D: `m R'' = -R_out B^2/2 + R_in p_fuel`, `B = I/2 pi R_out`;
+   it ignores the finite liner thickness, so it is the fast limit). Mass-centre radius
+   deviation from it in units of R0 on `maglif_icf`: at t = 0.42, guard off +0.037, guard
+   on +0.18.
+
+**Why.** In ideal MHD `E = -v x B`: the field is frozen to the gap plasma (in 1-D,
+`B_phi/(rho r)` is a Lagrangian invariant). As the liner moves in, the gap must gain
+magnetic flux through ox1, and in ideal MHD that flux can only arrive carried by inflowing
+matter. Static vacuum ghosts pin the boundary density at d_vac, so
+only the small mass the Riemann flux carries through the face can bring flux in (wall
+`v_r` is about -0.33 code with the guard on in `maglif_icf`); the bare copy lets the flux
+in but imports the matter from an unbounded reservoir (in `maglif_b4_icf_si` the liner is
+snowplowed to r = 1.05 mm by 18 ns, long before the z2173 current is large). A variant
+that pins the density at d_vac but copies the interior velocity throttles the same way
+(adversarial review of #327), so the throttle comes from pinning the density, not from the
+v = 0 ghost; no ghost-state tweak fixes it. Neither boundary is correct for a
+prescribed-current drive through an ideal-MHD vacuum gap.
+
+**The resistive path, before #276.** Until #276 (Addendum 4) the coupled resb outer
+ghost was `B_phi = 0` at R_out. The #327 review measured its effect with the guard on
+(`maglif_icf`, resb coupled): the wall-cell `r B_phi / (mu0 I/2 pi)` was 0.74 to 0.57
+(t 0.15 to 0.9) at `resb_eta` 1e-3 and 0.26 to 0.085 at 1e-2, against 0.98 in ideal MHD.
+#276 now gives the coupled operator the driven ghost. Whether the guard with coupled resb
+then carries the full drive across the gap is not measured here: check Ampere's law
+(`r B_phi` uniform across the gap) on the deck before relying on it.
+
+The bare copy also copies the interior total energy (with the interior `B^2/2`) under a
+ghost `B` set to the drive value, which is energy-inconsistent whenever the two differ.
+
+**Decision.**
+- The default stays OFF (byte-identical). With the guard on, the CPU fast-tier
+  `b2_ellison`, `b4_icf_si`, `icf`, `rm_anchor` and `bz_flux` gates fail because the liner
+  no longer converges. Those gates were baselined on the bare copy, whose convergence is
+  partly the imported-matter snowplow, so they do not decide which boundary is right; the
+  Ampere and thin-shell checks above do, and they reject both.
+- `maglif` now WARNS at start-up whenever the guard is on: it throttles the drive in ideal
+  MHD, and with resistive transport it is not yet validated. The run is not changed.
+- The remaining guard-on mass gain is attributed: the floors play no part (the run is
+  bit-identical with `dfloor` 1e-4 and 1e-6), and the gain falls with d_vac
+  (`maglif_rz_liner`, t = 0.3: 5.5e-3, 3.4e-3, 2.0e-3 at d_vac = 0.01, 0.005, 0.0025). It
+  is the vacuum-density inflow the Riemann flux carries through the face between the
+  receding gap and the static ghost.
+- The physically correct boundary for an ideal gap (impose the drive's boundary EMF in
+  the CT update, or a resistive vacuum gap) is follow-up work; the
+  faithful B1 deck's choice (#326) must take this into account.
+- Pinned by `test_verify_maglif_ox1_guard_cpu.py` (self-consistency): the ghost-state
+  contract on every ox1 column, the default (bit-identical to the bare copy), that the
+  guard lowers the imported mass, and that the warning prints with the guard on only.

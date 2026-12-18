@@ -553,6 +553,17 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     Real g_gm1 = pin->GetOrAddReal("mhd", "gamma", 5.0/3.0) - 1.0;
     ox1_vac_dn_ = pin->GetOrAddReal("problem", "d_vac", 0.01) / g_rho;
     ox1_vac_ei_ = (pin->GetOrAddReal("problem", "p0", 1.0e-3) / g_prs) / g_gm1;
+    // #327 (ADR-0015 Addendum 5): with the density pinned at d_vac the drive's magnetic
+    // flux, frozen to the gap plasma in ideal MHD (E = -v x B), cannot enter ox1 at the
+    // rate the drive needs, so the load sees less than the drive current.  With coupled
+    // resb (driven outer ghost since #276) the combination is not yet validated.
+    // Warn, do not change the run.
+    if (global_variable::my_rank == 0) {
+      std::cout << "### WARNING: problem/ox1_inflow_guard=true throttles the drive: with "
+                << "the ox1 density pinned at d_vac the drive flux cannot follow the "
+                << "liner in ideal MHD; check r*B_phi is uniform across the gap (#327, "
+                << "ADR-0015 Addendum 5)" << std::endl;
+    }
   }
 
   // Optional: enroll the conservation/div(B) history output (AMR-vs-uniform check, #43).
