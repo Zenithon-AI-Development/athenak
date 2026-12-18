@@ -51,6 +51,15 @@ AlphaDiffusionOperator::AlphaDiffusionOperator(MeshBlockPack *pp, ParameterInput
     Kokkos::realloc(coarse_, cons.extent_int(0), nvar, n_ccells3, n_ccells2, n_ccells1);
     pbval_flux_ = new MeshBoundaryValuesCC(pp, nullptr, false);
     pbval_flux_->InitializeBuffers(1);
+    // #396: the c/f prolongation inside SyncParabolicGhosts reads the coarse ghosts at
+    // physical faces, which no neighbour sends: fill them with the coarse-level copy of
+    // this operator's zero-gradient (insulated) fill.
+    {
+      MeshBoundaryValuesCC *pb = pbval_;
+      pbval_->coarse_physical_bcs = [pb](DvceArray5D<Real> &ca) {
+        pb->FillCoarsePhysicalZeroGradient(ca);
+      };
+    }
   }
 }
 

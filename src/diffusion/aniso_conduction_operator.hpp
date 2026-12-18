@@ -346,6 +346,9 @@ class AnisotropicConductionOperator : public parabolic::ParabolicOperator {
   //! \brief Zero-gradient (insulated) ghost-zone refresh for the operator-split substeps.
   void ApplyBoundary(DvceArray5D<Real> &u) override;
 
+  //! #396: the coarse-mesh scratch (SMR/AMR), for the coarse-ghost read-back tests
+  DvceArray5D<Real> &coarse() { return coarse_; }
+
  private:
   MeshBlockPack *pmy_pack;
   DvceArray5D<Real> cons_;       // the live conserved field (for the explicit-dt density)

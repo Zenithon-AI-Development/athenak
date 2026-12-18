@@ -69,6 +69,9 @@ class ConductionOperator : public parabolic::ParabolicOperator {
   //! fill at PHYSICAL boundaries, then the shared multi-block/MPI/AMR neighbor exchange.
   void ApplyBoundary(DvceArray5D<Real> &u) override;
 
+  //! #396: the coarse-mesh scratch (SMR/AMR), for the coarse-ghost read-back tests
+  DvceArray5D<Real> &coarse() { return coarse_; }
+
  private:
   MeshBlockPack *pmy_pack;
   DvceArray5D<Real> cons_;      // the live conserved field (for the explicit-dt density)

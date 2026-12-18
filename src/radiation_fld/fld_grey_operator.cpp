@@ -71,6 +71,13 @@ FLDGreyOperator::FLDGreyOperator(MeshBlockPack *pp, ParameterInput *pin,
     // (#33), so the diffused radiation energy is conserved across refinement boundaries.
     pbval_flux_ = new MeshBoundaryValuesCC(pp, nullptr, false);
     pbval_flux_->InitializeBuffers(rflx_.x1f.extent_int(1));
+    // #396: the c/f prolongation inside SyncParabolicGhosts reads the coarse ghosts at
+    // physical faces, which no neighbour sends: fill them with the coarse-level copy of
+    // ApplyBoundary's fill (zero-gradient; the inner-x1 Dirichlet source on E_r if
+    // esrc_ >= 0).
+    pbval_->coarse_physical_bcs = [this](DvceArray5D<Real> &ca) {
+      pbval_->FillCoarsePhysicalZeroGradient(ca, esrc_, irad_, irad_);
+    };
   }
 }
 
