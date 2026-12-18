@@ -1,0 +1,59 @@
+# AthenaK input file for the MHD leg of the #368 unit test
+# (unit_tests/turb_prim_refresh_test): pure MHD, uniform gas at rest in a uniform oblique
+# field (beta = 2), turbulence driving on.  The pgen checks at every stage-1
+# call that w0 == ConsToPrim(u1) and that internal x1 ghosts equal the neighbour.
+# 2 MeshBlocks in x1 (the MPI test raises mesh/nx1 to 64 -> 8 blocks on 4 ranks).
+
+<comment>
+problem   = turbulence forcing: primitives and ghosts refreshed before stage 1 (#368)
+
+<job>
+basename  = turb_prim_refresh_mhd
+
+<mesh>
+nghost    = 2
+nx1       = 16
+x1min     = -0.5
+x1max     = 0.5
+ix1_bc    = periodic
+ox1_bc    = periodic
+nx2       = 8
+x2min     = -0.5
+x2max     = 0.5
+ix2_bc    = periodic
+ox2_bc    = periodic
+nx3       = 8
+x3min     = -0.5
+x3max     = 0.5
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<meshblock>
+nx1       = 8
+nx2       = 8
+nx3       = 8
+
+<time>
+evolution  = dynamic
+integrator = rk2       # the pgen counts stages for rk2
+cfl_number = 0.3
+nlim       = 10
+tlim       = 10.0
+ndiag      = 1
+
+<mhd>
+eos         = ideal
+reconstruct = plm
+rsolver     = hlld
+gamma       = 1.4
+
+<turb_driving>
+type  = mhd
+tcorr = 0.5
+dedt  = 0.1
+nlow  = 1
+nhigh = 2
+
+<problem>
+user_srcs = true
+b0        = 1.0        # |B| (uniform, along (1,1,1)/sqrt(3))

@@ -284,7 +284,43 @@ void TurbulenceDriver::IncludeInitializeModesTask(std::shared_ptr<TaskList> tl,
                                                   TaskID start) {
   auto id_init = tl->AddTask(&TurbulenceDriver::InitializeModes, this, start);
   auto id_add = tl->AddTask(&TurbulenceDriver::AddForcing, this, id_init);
+  // #368: AddForcing changes u0 in active cells only, after the last ConsToPrim of the
+  // previous step.  Refill the ghosts and recompute w0 so stage-1 Fluxes see the forced
+  // state.  Added only with turbulence driving on (default runs byte-identical).
+  tl->AddTask(&TurbulenceDriver::RefreshAfterForcing, this, id_add);
   return;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn TaskStatus TurbulenceDriver::RefreshAfterForcing
+//! \brief #368 (same class as #287 item 1): the "before_timeintegrator" AddForcing kicks
+//! the momentum of the active cells of u0 (hydro, MHD, or both fluids with ion-neutral)
+//! after the last ConsToPrim of the previous step, so stage-1 Fluxes reconstructed from
+//! primitives and ghost zones that did not include the kick.  Refill the ghost zones and
+//! recompute the primitives everywhere with Hydro/MHD::RefreshPrimAfterSplit (the
+//! synchronous sequence of Driver::InitBoundaryValuesAndPrimitives, hydro and MHD parts
+//! only: the forcing changes no other field).  Runs once per step, before stage 1.  It
+//! costs one extra ghost exchange per step, and ApplyPhysicalBCs calls a user BC function
+//! once more per step (a user BC that keeps state must allow that).  With a split
+//! operator too, the split refresh may also run: both are correct, one is redundant.
+//! The dynamical-GR branch calls the driver's full sequence; it is not covered by the
+//! #368 test.
+
+TaskStatus TurbulenceDriver::RefreshAfterForcing(Driver *pdrive, int /*stage*/) {
+  if (pmy_pack->pdyngr != nullptr) {
+    // dynamical GR: MHD::ConToPrim is not the right inversion; use the driver's full
+    // sequence (DynGRMHD::ConToPrim after the z4c -> ADM conversion)
+    pdrive->InitBoundaryValuesAndPrimitives(pmy_pack->pmesh);
+    return TaskStatus::complete;
+  }
+  // the same synchronous sequence as the split-operator refreshes (#287, #366)
+  if (pmy_pack->phydro != nullptr) {
+    (void) pmy_pack->phydro->RefreshPrimAfterSplit(pdrive, 0);
+  }
+  if (pmy_pack->pmhd != nullptr) {
+    (void) pmy_pack->pmhd->RefreshPrimAfterSplit(pdrive, 0);
+  }
+  return TaskStatus::complete;
 }
 
 //----------------------------------------------------------------------------------------
