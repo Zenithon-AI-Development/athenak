@@ -40,7 +40,24 @@
 //
 // Stage 1 (this file): PCG with a Jacobi preconditioner on a uniform mesh, any number of
 // MeshBlocks and MPI ranks (one SyncParabolicGhosts exchange per matrix-vector product,
-// one MPI_Allreduce per dot product).  SMR/AMR is refused (stage 3).
+// one MPI_Allreduce per dot product).  Stage 2: geometric multigrid preconditioner
+// (implicit_mg.hpp).  Stage 3: SMR/AMR composite meshes.  On every fine/coarse face the
+// coarse cell's flux is the area-weighted sum of the fine sub-face fluxes (CorrectFlux in
+// Fluxes), so sum V E is conserved across levels to round-off, in every matrix-vector
+// product and in the commit.  The fine ghost next to a coarser block (cf_interp):
+//  - quadratic (default; QuadraticCoarseGhosts): the quadratic interpolant of the
+//    tangentially interpolated coarse value and two fine cells (Martin & Cartwright
+//    1996; Johansen & Colella 1998, J. Comput. Phys. 147, 60): second-order accurate,
+//    but A is neither symmetric nor an M-matrix, so the step uses BiCGStab and the
+//    maximum-principle and max-norm error bounds above do not hold at the interface;
+//  - two_point (InjectCoarseGhosts, CompositeConductances): the ghost is the coarse cell,
+//    the fine K is scaled to the centre distance 3 dx_f/2 and the coarse K is the sum of
+//    the fine ones, so A stays a symmetric M-matrix (PCG, all the bounds above), but the
+//    tangential offset of the coarse centre makes the scheme first order (measured,
+//    docs/verification.md).
+// Either way the preconditioner (Jacobi diagonal, multigrid) is built from the two_point
+// matrix, which is symmetric positive definite.  The arrays and the multigrid hierarchy
+// are rebuilt when MeshRefinement::mesh_generation changes (AMR regrid).
 
 #include <cstdint>
 #include <string>
@@ -65,10 +82,13 @@ class ImplicitDiffusionSolver {
   //! cap (fatal if reached); `npicard` >= 1: maximum number of linearisations per step
   //! (1 = linearly implicit, K from the start-of-step state); `picard_tol` > 0: stop the
   //! Picard passes once max|x_p - x_{p-1}| <= picard_tol S (fatal if npicard passes do
-  //! not reach it); picard_tol = 0 runs exactly npicard passes.
+  //! not reach it); picard_tol = 0 runs exactly npicard passes.  `precond`: jacobi | mg;
+  //! `cf_interp`: coarse/fine closure on SMR/AMR meshes, quadratic | two_point (above;
+  //! ignored on uniform meshes).
   ImplicitDiffusionSolver(MeshBlockPack *pp, ParameterInput *pin, Real tol, int maxit,
                           int npicard, Real picard_tol = 0.0,
-                          const std::string &precond = "jacobi", int mg_nu = 2);
+                          const std::string &precond = "jacobi", int mg_nu = 2,
+                          const std::string &cf_interp = "quadratic");
   ~ImplicitDiffusionSolver();
   ImplicitDiffusionSolver(const ImplicitDiffusionSolver &) = delete;
   ImplicitDiffusionSolver &operator=(const ImplicitDiffusionSolver &) = delete;
@@ -98,6 +118,9 @@ class ImplicitDiffusionSolver {
   // building blocks of Step; public only because CUDA extended lambdas may not sit in
   // private member functions
   void FillGhosts(DvceArray5D<Real> &v, bool homogeneous);
+  void InjectCoarseGhosts(DvceArray5D<Real> &v);
+  void QuadraticCoarseGhosts(DvceArray5D<Real> &v);
+  void CompositeConductances(DvceFaceFld5D<Real> &kf);
   void Fluxes(const DvceArray5D<Real> &v);
   // out = V (a v + c FluxDiv(flux)) on active cells (V -> 1 if !with_vol; v = nullptr
   // drops the first term)
@@ -114,8 +137,10 @@ class ImplicitDiffusionSolver {
   void FatalNonFinite(const char *what);
   //! PCG from the current x_ for A x = b_, tolerance scale S = `scale` (see above)
   int SolvePCG(Real dt, Real scale, Real &relres);
+  int SolveBiCGStab(Real dt, Real scale, Real &relres);
   void SetupMG(Real dt);      // level-0 operator of the multigrid preconditioner
   void Precondition();        // z = M^-1 r (Jacobi, or one V-cycle)
+  void Precondition(const DvceArray5D<Real> &rin, const DvceArray5D<Real> &zout);
   //! the preconditioner on its own, for tests: Setup once for dt (after Linearise),
   //! then z = M^-1 r
   void SetupPreconditioner(Real dt) {
@@ -151,10 +176,18 @@ class ImplicitDiffusionSolver {
   // PCG vectors (nmb, 1, n3, n2, n1) with ghosts; kface = lagged conductances;
   // flux = scratch face fluxes; ulag = the state the conductances are evaluated from.
   DvceArray5D<Real> x_, r_, z_, p_, ap_, diag_, b_, ulag_, vdt_;
-  DvceFaceFld5D<Real> kface_, flux_;
+  DvceFaceFld5D<Real> kface_, kpre_, flux_;   // kpre_: preconditioner's K (= kface_
+                                              // unless cf_interp = quadratic)
   MeshBoundaryValuesCC *pbval_;
   DvceArray5D<Real> coarse_;
+  MeshBoundaryValuesCC *pbflx_;   // flux correction (composite meshes only)
   ImplicitMG *pmg_;           // multigrid preconditioner; nullptr = Jacobi
+  std::string precond_;
+  int mg_nu_;
+  int64_t mesh_gen_;          // MeshRefinement::mesh_generation the arrays were built for
+  bool quad_cf_;              // multilevel mesh with cf_interp = quadratic (BiCGStab)
+  DvceArray5D<Real> rh_, s_, t_, sh_;   // BiCGStab vectors (quad_cf_ only)
+  void Allocate();
 };
 
 }  // namespace parabolic

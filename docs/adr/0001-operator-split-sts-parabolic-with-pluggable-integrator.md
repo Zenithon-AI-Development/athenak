@@ -322,11 +322,46 @@ plus one `MPI_Allreduce`, so every rank takes the same iterations. Preconditione
    takes 10.3 s and 42.6 s. Each number is one run of the `fld_implicit_test` pgen built with
    CUDA: `problem/precond=mg|jacobi problem/nsteps=10 problem/t_end=1e7 problem/tol=<tol>`, with
    32^2 blocks (2D) or 16^d blocks; the sum of `total_iters` is printed by the pgen.
-3. AMR/SMR (stage 3): the composite operator over the leaf blocks. At a fine/coarse face the coarse
-   flux is the sum of the fine sub-face fluxes, so energy is conserved across levels. Whether the
-   sub-face flux uses the explicit operator's prolonged ghost (which is not symmetric) or a
-   symmetric two-point flux between the fine and the coarse cell, and whether the levels are solved
-   as one composite system or by FAC, is decided in stage 3 with its tests and recorded here.
+3. AMR/SMR (stage 3, as built in `src/driver/implicit_diffusion.cpp` and `implicit_mg.cpp`): one
+   composite system over the leaf blocks, solved by a Krylov method with a composite multigrid
+   preconditioner (not FAC). At every fine/coarse face the coarse cell's flux is the sum of the fine
+   sub-face fluxes, in every matrix-vector product and in the commit, so `sum V E` is conserved
+   across levels to round-off (the column sums of `A - W` vanish). The fine ghost next to a coarser
+   block is set by `cf_interp`:
+   - `quadratic` (default): the quadratic interpolant of the tangentially interpolated coarse value
+     and the two fine cells on the same normal line, `g = (8/15) c + (2/3) f1 - (1/5) f2` (Martin &
+     Cartwright 1996, LBNL-38800; Johansen & Colella 1998, J. Comput. Phys. 147, 60). The operator
+     is exact for linear fields on any refinement and second-order accurate, but it is not
+     symmetric and not an M-matrix, so the step uses right-preconditioned BiCGStab (van der Vorst
+     1992) and the maximum principle and the max-norm error bound of the uniform case are not
+     guaranteed at the interface.
+   - `two_point`: the ghost is the coarse cell, the fine conductance is scaled to the centre
+     distance `3 dx_f/2` and the coarse one is the sum of the fine ones. The matrix stays a
+     symmetric M-matrix (PCG, maximum principle, the Varah bound), but the tangential offset of the
+     coarse centre makes the scheme first order: the composite mesh is then less accurate than the
+     unrefined coarse mesh.
+
+   Measured spatial error against the continuum mode (relative max norm, Richardson in time,
+   `dt ~ dx^2`; 2D refined central box, (r,z) refined region on the axis):
+
+   | mesh | N = 32 | 64 | 128 | 256 | order |
+   |---|---|---|---|---|---|
+   | uniform 2D | 1.17e-3 | 2.71e-4 | 6.65e-5 | 1.65e-5 | 2.0 |
+   | SMR 2D, quadratic | 1.16e-3 | 2.67e-4 | QUAD2D128 | QUAD2D256 | QUAD2DORD |
+   | SMR 2D, two_point | 9.94e-3 | 5.36e-3 | 2.87e-3 | 1.53e-3 | 0.9 |
+   | uniform (r,z) | 8.07e-4 | 1.98e-4 | | | 2.0 |
+   | SMR (r,z), quadratic | 8.06e-4 | 1.97e-4 | QUADRZ128 | QUADRZ256 | QUADRZORD |
+   | SMR (r,z), two_point | 1.78e-3 | 9.53e-4 | 4.92e-4 | 2.50e-4 | 0.9-1.0 |
+
+   The preconditioner is always built from the two_point matrix (symmetric positive definite):
+   the composite V-cycle coarsens every block by the same factor, smooths with a sparse composite
+   halo (fine ghost = coarse cell, coarse ghost = coefficient-weighted mean of the fine cells, which
+   keeps every level symmetric and conservative), uses block-local transfers (no communication at
+   fine/coarse faces) and a dense bottom with the fine/coarse couplings. It is bitwise independent
+   of the decomposition. Its iteration counts grow slowly with resolution (A100, 10 stiff steps,
+   PCG on two_point, 32^2 blocks: N = 64-1024: 76, 87, 95, 97, 104; Jacobi 1699 to 10228,
+   doubling). The solver rebuilds its arrays and the hierarchy when
+   `MeshRefinement::mesh_generation` changes (any regrid or load balance); stage 4 tests it on AMR.
 
 **Stages and gates.** Each stage is one PR, tested and merged before the next.
 1. PCG + Jacobi on the uniform mesh, single and multi-block, MPI. Tests: manufactured linear
@@ -346,6 +381,13 @@ plus one `MPI_Allreduce`, so every rank takes the same iterations. Preconditione
      all eight operator geometries.
    - `M^-1` is bitwise the same on 1, 2, 3 and 4 MPI ranks, including periodic wrap.
    - GPU (A100).
-3. AMR/SMR composite levels; conservation across levels.
+3. AMR/SMR composite levels; conservation across levels. Tests (`test_unit_fld_implicit_smr_*`):
+   - patch test: a linear field has zero flux divergence (quadratic: any refinement; two_point:
+     strip refinement), round-off;
+   - the assembled operator: row sums `V/dt`, column sums of `A - W` zero; two_point also
+     symmetric, M-matrix signs, positive definite; `M^-1` symmetric and positive definite;
+   - conservation to round-off and the maximum-principle bounds on the nonlinear front;
+   - spatial order: quadratic > 1.5 (closer to 2 than to 1); two_point converges;
+   - `A` and `M^-1` bitwise identical on 1, 3 and 4 MPI ranks; GPU (A100).
 4. Wiring (`fld_implicit`), the Marshak and multigroup-front oracles, and radiation-on B1 to
    stagnation on the A100, compared with the explicit path over 0-52 ns.

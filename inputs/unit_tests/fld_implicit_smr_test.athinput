@@ -1,0 +1,106 @@
+# #330 stage 3: the same deck with a statically refined central box (one extra level),
+# for the composite-mesh (SMR) batteries of test_unit_fld_implicit_smr_cpu.py.  Copy of
+# fld_implicit_test.athinput otherwise.
+# AthenaK input file for the implicit grey FLD unit test (unit_tests/fld_implicit_test,
+# #330 stage 1, ADR-0001 addendum).  Cartesian; the battery, the mesh and the step count
+# are overridden on the command line by tst/test_suite/unit_tests/
+# test_unit_fld_implicit_cpu.py (and the _mpicpu wrapper).  All checks run in
+# ProblemGenerator::UserProblem; no time integration (nlim = tlim = 0).  The <hydro> block
+# only satisfies MeshBlockPack::AddPhysics (the operator works on its own array); the
+# uniform deck uses <z4c>, whose prolongation needs more than nghost = 2 on a refined
+# mesh, so the SMR decks use <hydro>.
+# Boundaries are not periodic: every domain face is a physical zero-flux face of the
+# FLD operator (zero-gradient ghosts), as the insulated eigenmode oracle needs.
+
+<comment>
+problem   = implicit (backward-Euler, PCG) grey FLD unit test
+
+<job>
+basename  = fld_implicit_test
+
+<mesh>
+nghost    = 2
+nx1       = 64
+x1min     = 0.0
+x1max     = 1.0
+ix1_bc    = outflow
+ox1_bc    = outflow
+
+nx2       = 1
+x2min     = 0.0
+x2max     = 1.0
+ix2_bc    = outflow
+ox2_bc    = outflow
+
+nx3       = 1
+x3min     = 0.0
+x3max     = 1.0
+ix3_bc    = outflow
+ox3_bc    = outflow
+
+<meshblock>
+nx1       = 64
+nx2       = 1
+nx3       = 1
+
+<mesh_refinement>
+refinement = static    # composite mesh, never regrids (#330 stage 3)
+
+<refined_region1>
+level = 1              # the central box [0.25,0.75]^d at level 1 (2:1)
+x1min = 0.25
+x1max = 0.75
+x2min = 0.25
+x2max = 0.75
+x3min = 0.25
+x3max = 0.75
+
+<time>
+evolution            = dynamic
+integrator           = rk2
+parabolic_integrator = sts
+cfl_number           = 0.3
+nlim                 = 0
+tlim                 = 0
+ndiag                = 1
+
+<problem>
+battery   = mode       # mode | front | explicit (rz: fld_implicit_rz_test.athinput)
+c_light   = 1.0        # code-unit speed of light
+chi       = 1.0e6      # mode: thick limit, D = c/(3 chi), R ~ eps k/chi ~ 1e-5
+n_larsen  = 2.0
+tol       = 1.0e-10    # PCG scaled residual max|r|/(V/dt) <= tol max|b|/(V/dt)
+maxit     = 100000     # PCG iteration cap
+npicard   = 1          # linearisations per step (1 = linearly implicit)
+picard_tol = 0.0       # > 0: stop Picard at max|dx| <= picard_tol S (fatal if not)
+precond   = jacobi     # jacobi | mg (geometric multigrid V-cycle, #330 stage 2)
+mg_nu     = 2          # multigrid pre- and post-smoothing sweeps
+cf_interp = quadratic  # SMR coarse/fine closure: quadratic (2nd order) | two_point (M-matrix)
+richardson = false    # mode/rz: also 2N steps of dt/2, report 2E(dt/2) - E(dt) (#330 stage 3)
+patch_dir = 1         # patch battery: direction of the linear field (1 = x1, 3 = x3)
+e0        = 1.0        # mode background
+eps       = 0.5        # mode amplitude
+t_end     = 2.0e5      # mode: D k^2 t_end = 0.66 for k = pi (1D)
+nsteps    = 10
+mode_x1   = 1
+mode_x2   = 1
+mode_x3   = 1
+chi_front = 8.0        # front: streaming band (R ~ 4-8 at the front, #194/#255)
+chi_decades = 3.0      # front: chi falls 10^3 across the box (per-cell chi, #204)
+e_hi      = 1.0
+e_lo      = 1.0e-6
+x_front   = 0.3
+esrc_front = -1.0      # < 0 insulated; >= 0 Dirichlet inner-x1 wall
+upwind    = 1.0        # LF term on (the default of the explicit operator)
+fld_efloor = 1.0e-10
+dt_fac    = 1.0e4      # front: dt / dt_exp
+t_front   = 0.05       # explicit: comparison time
+ref_dtfac = 20.0       # explicit: RKL2 reference step <= 20 dt_exp
+ref_check = false      # explicit: also run a half-step reference, report the L1 gap
+dump      = false
+
+<hydro>
+eos          = ideal   # only satisfies MeshBlockPack::AddPhysics (see the comment above)
+reconstruct  = plm
+rsolver      = llf
+gamma        = 1.66666666666666667
