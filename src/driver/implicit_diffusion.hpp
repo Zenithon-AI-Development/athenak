@@ -43,9 +43,11 @@
 // one MPI_Allreduce per dot product).  SMR/AMR is refused (stage 3).
 
 #include <cstdint>
+#include <string>
 
 #include "athena.hpp"
 #include "driver/parabolic_operator.hpp"
+#include "driver/implicit_mg.hpp"
 
 class MeshBlockPack;
 class MeshBoundaryValuesCC;
@@ -65,7 +67,8 @@ class ImplicitDiffusionSolver {
   //! Picard passes once max|x_p - x_{p-1}| <= picard_tol S (fatal if npicard passes do
   //! not reach it); picard_tol = 0 runs exactly npicard passes.
   ImplicitDiffusionSolver(MeshBlockPack *pp, ParameterInput *pin, Real tol, int maxit,
-                          int npicard, Real picard_tol = 0.0);
+                          int npicard, Real picard_tol = 0.0,
+                          const std::string &precond = "jacobi", int mg_nu = 2);
   ~ImplicitDiffusionSolver();
   ImplicitDiffusionSolver(const ImplicitDiffusionSolver &) = delete;
   ImplicitDiffusionSolver &operator=(const ImplicitDiffusionSolver &) = delete;
@@ -82,6 +85,9 @@ class ImplicitDiffusionSolver {
   //! S = max(max|u^n|, max|g|) of the last PCG solve (the scale of the tolerance)
   Real last_scale() const { return last_scale_; }
   int last_picard_passes() const { return last_passes_; }
+  //! multigrid levels and bottom-system size (0 with the Jacobi preconditioner)
+  int mg_levels() const { return (pmg_ != nullptr) ? pmg_->nlevels() : 0; }
+  int mg_bottom() const { return (pmg_ != nullptr) ? pmg_->bottom_size() : 0; }
   //! max|x_p - x_{p-1}|/S of the last Picard pass (0 with one pass)
   Real last_picard_change() const { return last_dpicard_; }
   int64_t total_iterations() const { return total_iters_; }
@@ -108,6 +114,19 @@ class ImplicitDiffusionSolver {
   void FatalNonFinite(const char *what);
   //! PCG from the current x_ for A x = b_, tolerance scale S = `scale` (see above)
   int SolvePCG(Real dt, Real scale, Real &relres);
+  void SetupMG(Real dt);      // level-0 operator of the multigrid preconditioner
+  void Precondition();        // z = M^-1 r (Jacobi, or one V-cycle)
+  //! the preconditioner on its own, for tests: Setup once for dt (after Linearise),
+  //! then z = M^-1 r
+  void SetupPreconditioner(Real dt) {
+    Diagonal(dt);
+    if (pmg_ != nullptr) { SetupMG(dt); }
+  }
+  void ApplyPreconditioner(const DvceArray5D<Real> &r, DvceArray5D<Real> &z) {
+    Kokkos::deep_copy(r_, r);
+    Precondition();
+    Kokkos::deep_copy(z, z_);
+  }
   //! refresh u's ghosts and evaluate the operator's conductances and BCs from u (for
   //! tests of the assembled operator: MatVec and Diagonal then use them)
   void Linearise(ParabolicOperator &op, DvceArray5D<Real> u);
@@ -135,6 +154,7 @@ class ImplicitDiffusionSolver {
   DvceFaceFld5D<Real> kface_, flux_;
   MeshBoundaryValuesCC *pbval_;
   DvceArray5D<Real> coarse_;
+  ImplicitMG *pmg_;           // multigrid preconditioner; nullptr = Jacobi
 };
 
 }  // namespace parabolic

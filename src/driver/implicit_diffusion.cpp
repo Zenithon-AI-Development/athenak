@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <string>
 
 #include "athena.hpp"
 #include "globals.hpp"
@@ -45,11 +46,12 @@ bool PhysicalSide(BoundaryFlag f) {
 //! object (one variable).  SMR/AMR is refused until the composite-level solve (stage 3).
 
 ImplicitDiffusionSolver::ImplicitDiffusionSolver(MeshBlockPack *pp, ParameterInput *pin,
-    Real tol, int maxit, int npicard, Real picard_tol) :
+    Real tol, int maxit, int npicard, Real picard_tol, const std::string &precond,
+    int mg_nu) :
     pmy_pack(pp), tol_(tol), maxit_(maxit), npicard_((npicard < 1) ? 1 : npicard),
     picard_tol_(picard_tol), last_iters_(0), last_relres_(0.0), total_iters_(0), ivar_(0),
     kface_("imp_kface", 1, 1, 1, 1, 1), flux_("imp_flux", 1, 1, 1, 1, 1),
-    pbval_(nullptr), coarse_("imp_coarse", 1, 1, 1, 1, 1) {
+    pbval_(nullptr), coarse_("imp_coarse", 1, 1, 1, 1, 1), pmg_(nullptr) {
   if (pp->pmesh->multilevel) {
     std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
               << "The implicit diffusion solver (#330) does not support SMR/AMR yet "
@@ -84,10 +86,19 @@ ImplicitDiffusionSolver::ImplicitDiffusionSolver(MeshBlockPack *pp, ParameterInp
   flux_ = DvceFaceFld5D<Real>("imp_flux", nmb, 1, n3, n2, n1);
   pbval_ = new MeshBoundaryValuesCC(pp, pin, false);
   pbval_->InitializeBuffers(1);
+  if (precond == "mg") {
+    pmg_ = new ImplicitMG(pp, (mg_nu < 1) ? 1 : mg_nu);
+  } else if (precond != "jacobi") {
+    std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
+              << "implicit diffusion preconditioner '" << precond << "' unknown "
+              << "(jacobi | mg)" << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
 }
 
 ImplicitDiffusionSolver::~ImplicitDiffusionSolver() {
   if (pbval_ != nullptr) { delete pbval_; }
+  if (pmg_ != nullptr) { delete pmg_; }
 }
 
 //----------------------------------------------------------------------------------------
@@ -398,7 +409,7 @@ int ImplicitDiffusionSolver::SolvePCG(Real dt, Real scale, Real &relres) {
   const int is = indcs.is, ie = indcs.ie, js = indcs.js, je = indcs.je;
   const int ks = indcs.ks, ke = indcs.ke;
   const int nmb1 = pmy_pack->nmb_thispack - 1;
-  auto x = x_, r = r_, z = z_, p = p_, ap = ap_, d = diag_, b = b_;
+  auto x = x_, r = r_, z = z_, p = p_, ap = ap_, b = b_;
   auto fatal = [&](const char *what) {
     if (global_variable::my_rank == 0) {
       std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
@@ -409,6 +420,7 @@ int ImplicitDiffusionSolver::SolvePCG(Real dt, Real scale, Real &relres) {
 
   Diagonal(dt);
   if (!std::isfinite(kappa_bound_)) { fatal("non-finite conductance or volume"); }
+  if (pmg_ != nullptr) { SetupMG(dt); }
   const Real bmax = MaxScaled(b_);
   if (!std::isfinite(bmax)) { fatal("non-finite right-hand side (state or BC data)"); }
   // scale S = max(|u^n|, |g|) (from Step): by the maximum principle it bounds |x*| and
@@ -427,7 +439,10 @@ int ImplicitDiffusionSolver::SolvePCG(Real dt, Real scale, Real &relres) {
     par_for("imp_r0", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
     KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
       r(m,0,k,j,i) = b(m,0,k,j,i) - ap(m,0,k,j,i);
-      z(m,0,k,j,i) = r(m,0,k,j,i)/d(m,0,k,j,i);
+    });
+    Precondition();
+    par_for("imp_p0", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
+    KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
       p(m,0,k,j,i) = z(m,0,k,j,i);
     });
     Real eta = MaxScaled(r_);
@@ -445,8 +460,8 @@ int ImplicitDiffusionSolver::SolvePCG(Real dt, Real scale, Real &relres) {
       KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
         x(m,0,k,j,i) += alpha*p(m,0,k,j,i);
         r(m,0,k,j,i) -= alpha*ap(m,0,k,j,i);
-        z(m,0,k,j,i) = r(m,0,k,j,i)/d(m,0,k,j,i);
       });
+      Precondition();
       const Real rz_new = Dot(r_, z_);
       const Real beta = rz_new/rz;
       rz = rz_new;
@@ -617,6 +632,147 @@ void ImplicitDiffusionSolver::Step(ParabolicOperator &op, DvceArray5D<Real> u, R
     u(m,iv,k,j,i) -= dt*r(m,0,k,j,i);
   });
   op.PostSuperstepProject(u);
+}
+
+
+//----------------------------------------------------------------------------------------
+//! \fn Precondition
+//! \brief z = M^-1 r: Jacobi (r/diag) or one multigrid V-cycle.
+
+void ImplicitDiffusionSolver::Precondition() {
+  auto &indcs = pmy_pack->pmesh->mb_indcs;
+  const int is = indcs.is, ie = indcs.ie, js = indcs.js, je = indcs.je;
+  const int ks = indcs.ks, ke = indcs.ke;
+  const int nmb1 = pmy_pack->nmb_thispack - 1;
+  auto r = r_, z = z_, d = diag_;
+  if (pmg_ == nullptr) {
+    par_for("imp_jac", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
+    KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+      z(m,0,k,j,i) = r(m,0,k,j,i)/d(m,0,k,j,i);
+    });
+    return;
+  }
+  MGLevel &L = pmg_->Fine();
+  const int g1 = L.g1, g2 = L.g2, g3 = L.g3;
+  auto lr = L.r, lx = L.x;
+  par_for("imp_mgin", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
+  KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+    lr(m, k-ks+g3, j-js+g2, i-is+g1) = r(m,0,k,j,i);
+  });
+  pmg_->Apply();
+  par_for("imp_mgout", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
+  KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+    z(m,0,k,j,i) = lx(m, k-ks+g3, j-js+g2, i-is+g1);
+  });
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn SetupMG
+//! \brief Level-0 operator of the multigrid preconditioner from the lagged conductances:
+//! a_f = K_f A_f (the coefficient of the face in V FluxDiv, so the same matrix as MatVec;
+//! zero on physical faces), mb = 2 a_f on Dirichlet faces, mv = V/dt.
+
+void ImplicitDiffusionSolver::SetupMG(Real dt) {
+  auto &indcs = pmy_pack->pmesh->mb_indcs;
+  const int is = indcs.is, js = indcs.js, ks = indcs.ks;
+  const int nx1 = indcs.nx1, nx2 = indcs.nx2, nx3 = indcs.nx3;
+  const int nmb1 = pmy_pack->nmb_thispack - 1;
+  const bool x2on = pmy_pack->pmesh->multi_d, x3on = pmy_pack->pmesh->three_d;
+  auto size = pmy_pack->pmb->mb_size;
+  auto csys = pmy_pack->pcoord->coord_system;
+  auto bcs = pmy_pack->pmb->mb_bcs;
+  auto &k1 = kface_.x1f, &k2 = kface_.x2f, &k3 = kface_.x3f;
+  pmg_->SetSigns(bc_.dirichlet);
+  MGLevel &L = pmg_->Fine();
+  auto mv = L.mv, mb = L.mb, a1 = L.a1, a2 = L.a2, a3 = L.a3;
+  const bool d0 = bc_.dirichlet[0], d1 = bc_.dirichlet[1], d2 = bc_.dirichlet[2];
+  const bool d3 = bc_.dirichlet[3], d4 = bc_.dirichlet[4], d5 = bc_.dirichlet[5];
+  const Real idt = 1.0/dt;
+  const bool cyl = (csys == CoordSystem::cylindrical);
+  // x1 faces i = 0..nx1 (face i lies at the left of active cell i)
+  par_for("imp_mga1", DevExeSpace(), 0, nmb1, 0, nx3-1, 0, nx2-1, 0, nx1,
+  KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+    const Real dx2 = x2on ? size.d_view(m).dx2 : 1.0;
+    const Real dx3 = x3on ? size.d_view(m).dx3 : 1.0;
+    Real area = dx2*dx3;
+    if (cyl) {
+      area *= LeftEdgeX(i, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
+    }
+    Real a = k1(m,0,k+ks,j+js,i+is)*area;
+    if ((i == 0 && PhysicalSide(bcs.d_view(m,0))) ||
+        (i == nx1 && PhysicalSide(bcs.d_view(m,1)))) { a = 0.0; }
+    a1(m,k,j,i) = a;
+  });
+  if (x2on) {
+    par_for("imp_mga2", DevExeSpace(), 0, nmb1, 0, nx3-1, 0, nx2, 0, nx1-1,
+    KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+      const Real dx3 = x3on ? size.d_view(m).dx3 : 1.0;
+      Real area = size.d_view(m).dx1*dx3;
+      if (cyl) {
+        const Real x1min = size.d_view(m).x1min, x1max = size.d_view(m).x1max;
+        const Real rm = LeftEdgeX(i, nx1, x1min, x1max);
+        const Real rp = LeftEdgeX(i+1, nx1, x1min, x1max);
+        area = 0.5*(rp*rp - rm*rm)*dx3/CellCenterX(i, nx1, x1min, x1max);
+      }
+      Real a = k2(m,0,k+ks,j+js,i+is)*area;
+      if ((j == 0 && PhysicalSide(bcs.d_view(m,2))) ||
+          (j == nx2 && PhysicalSide(bcs.d_view(m,3)))) { a = 0.0; }
+      a2(m,k,j,i) = a;
+    });
+  }
+  if (x3on) {
+    par_for("imp_mga3", DevExeSpace(), 0, nmb1, 0, nx3, 0, nx2-1, 0, nx1-1,
+    KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+      const Real dx2 = x2on ? size.d_view(m).dx2 : 1.0;
+      Real area = size.d_view(m).dx1*dx2;
+      if (cyl) {
+        const Real x1min = size.d_view(m).x1min, x1max = size.d_view(m).x1max;
+        const Real rm = LeftEdgeX(i, nx1, x1min, x1max);
+        const Real rp = LeftEdgeX(i+1, nx1, x1min, x1max);
+        area = 0.5*(rp*rp - rm*rm)*dx2;
+      }
+      Real a = k3(m,0,k+ks,j+js,i+is)*area;
+      if ((k == 0 && PhysicalSide(bcs.d_view(m,4))) ||
+          (k == nx3 && PhysicalSide(bcs.d_view(m,5)))) { a = 0.0; }
+      a3(m,k,j,i) = a;
+    });
+  }
+  // mass term and Dirichlet boundary terms (2 K A on a Dirichlet face)
+  par_for("imp_mgm", DevExeSpace(), 0, nmb1, 0, nx3-1, 0, nx2-1, 0, nx1-1,
+  KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+    const Real dx1 = size.d_view(m).dx1;
+    const Real dx2 = x2on ? size.d_view(m).dx2 : 1.0;
+    const Real dx3 = x3on ? size.d_view(m).dx3 : 1.0;
+    const Real x1min = size.d_view(m).x1min, x1max = size.d_view(m).x1max;
+    const Real rm = cyl ? LeftEdgeX(i, nx1, x1min, x1max) : 0.0;
+    const Real rp = cyl ? LeftEdgeX(i+1, nx1, x1min, x1max) : 0.0;
+    mv(m,k,j,i) = CellVolume(csys, dx1, dx2, dx3, rm, rp)*idt;
+    Real b = 0.0;
+    const int K = k+ks, J = j+js, I = i+is;
+    if (i == 0 && d0 && PhysicalSide(bcs.d_view(m,0))) {
+      b += 2.0*k1(m,0,K,J,I)*dx2*dx3*(cyl ? rm : 1.0);
+    }
+    if (i == nx1-1 && d1 && PhysicalSide(bcs.d_view(m,1))) {
+      b += 2.0*k1(m,0,K,J,I+1)*dx2*dx3*(cyl ? rp : 1.0);
+    }
+    if (x2on) {
+      Real area = dx1*dx3;
+      if (cyl) area = 0.5*(rp*rp - rm*rm)*dx3/CellCenterX(i, nx1, x1min, x1max);
+      if (j == 0 && d2 && PhysicalSide(bcs.d_view(m,2))) b += 2.0*k2(m,0,K,J,I)*area;
+      if (j == nx2-1 && d3 && PhysicalSide(bcs.d_view(m,3))) {
+        b += 2.0*k2(m,0,K,J+1,I)*area;
+      }
+    }
+    if (x3on) {
+      Real area = cyl ? 0.5*(rp*rp - rm*rm)*dx2 : dx1*dx2;
+      if (k == 0 && d4 && PhysicalSide(bcs.d_view(m,4))) b += 2.0*k3(m,0,K,J,I)*area;
+      if (k == nx3-1 && d5 && PhysicalSide(bcs.d_view(m,5))) {
+        b += 2.0*k3(m,0,K+1,J,I)*area;
+      }
+    }
+    mb(m,k,j,i) = b;
+  });
+  pmg_->Setup();
 }
 
 }  // namespace parabolic

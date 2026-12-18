@@ -56,6 +56,8 @@ tol       = 1.0e-10    # PCG scaled residual max|r|/(V/dt) <= tol max|b|/(V/dt)
 maxit     = 100000     # PCG iteration cap
 npicard   = 1          # linearisations per step (1 = linearly implicit)
 picard_tol = 0.0       # > 0: stop Picard at max|dx| <= picard_tol S (fatal if not)
+precond   = jacobi     # jacobi | mg (geometric multigrid V-cycle, #330 stage 2)
+mg_nu     = 2          # multigrid pre- and post-smoothing sweeps
 e0        = 1.0        # mode background
 eps       = 0.5        # mode amplitude
 t_end     = 2.0e5      # mode: D k^2 t_end = 0.66 for k = pi (1D)

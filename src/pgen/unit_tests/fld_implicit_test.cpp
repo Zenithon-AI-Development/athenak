@@ -210,7 +210,10 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   out << std::setprecision(17);
   DvceArray5D<Real> erad("erad", nmb, 1, n3, n2, n1);
   auto h = Kokkos::create_mirror_view(erad);
-  parabolic::ImplicitDiffusionSolver solver(pmbp, pin, tol, maxit, npicard, picard_tol);
+  const std::string precond = pin->GetOrAddString("problem", "precond", "jacobi");
+  const int mg_nu = pin->GetOrAddInteger("problem", "mg_nu", 2);
+  parabolic::ImplicitDiffusionSolver solver(pmbp, pin, tol, maxit, npicard, picard_tol,
+                                            precond, mg_nu);
   // accumulated per-step bound (header comment), updated after every step
   Real sum_bound = 0.0, kmax = 1.0;
   auto step = [&](FLDGreyOperator &op, DvceArray5D<Real> &u, Real dt) {
@@ -704,6 +707,79 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
                    "exactly the inner-x1 wall cells (none without the wall)");
     test.CheckTrue(cons_err <= ctol, "V FluxDiv of the solver's fluxes == -V M(E) of the "
                    "explicit operator at the lag state (same K_f, same boundary ghosts)");
+    // the preconditioner as a dense matrix B = M^-1 (column by column): PCG needs B
+    // symmetric positive definite (Saad 2003, Iterative Methods for Sparse Linear
+    // Systems, sec. 9.2).  In exact arithmetic the V-cycle is symmetric (R = P^T, the
+    // same smoother before and after, an exact symmetric bottom solve), so any asymmetry
+    // is round-off.  Round-off allowance (a path count, not a proven bound: it omits the
+    // cancellation in r - A x and the bottom solve): one application passes, per level,
+    // through <= 2 nu + 3 stencil operations (smoothing sweeps, residual, restriction,
+    // prolongation), each a sum of <= 64 terms (the 4^3 trilinear stencil) with <= 2
+    // roundings per term, so <= n = 128 (2 nu + 3) L roundings along any path; we allow 2
+    // gamma_n (after Higham 2002, lemma 3.1) relative to the scale sqrt(B_rr B_cc) of a
+    // positive definite B, 3-4 orders above the measured 1e-16 level and far below the
+    // O(1) of a coding error.  A coding error (R != P^T, unequal pre/post smoothing)
+    // gives O(1) (a manual mutation of the restriction weights gave 0.12).  B's symmetric
+    // part must also pass Cholesky.
+    solver.SetupPreconditioner(dt);
+    std::vector<Real> B(static_cast<size_t>(N)*N, 0.0);
+    for (int col = 0; col < N; ++col) {
+      Kokkos::deep_copy(hv, 0.0);
+      const int cg = col/ncb, cq = col - cg*ncb;
+      const int cm = cg - gid0;
+      if (cm >= 0 && cm < nmb) {
+        const int ci = cq % indcs.nx1, cj = (cq/indcs.nx1) % indcs.nx2;
+        const int ck = cq/(indcs.nx1*indcs.nx2);
+        hv(cm, 0, ck+g.ks, cj+g.js, ci+g.is) = 1.0;
+      }
+      Kokkos::deep_copy(v, hv);
+      solver.ApplyPreconditioner(v, av);
+      Kokkos::deep_copy(hav, av);
+      for (int m = 0; m < nmb; ++m)
+        for (int k = g.ks; k <= g.ke; ++k)
+          for (int j = g.js; j <= g.je; ++j)
+            for (int i = g.is; i <= g.ie; ++i) {
+              B[static_cast<size_t>((gid0 + m)*ncb + loc(k, j, i))*N + col] =
+                  hav(m, 0, k, j, i);
+            }
+    }
+#if MPI_PARALLEL_ENABLED
+    MPI_Allreduce(MPI_IN_PLACE, B.data(), N*N, MPI_ATHENA_REAL, MPI_SUM, MPI_COMM_WORLD);
+#endif
+    auto bb = [&](int r, int c) { return B[static_cast<size_t>(r)*N + c]; };
+    Real psym = 0.0;
+    for (int r = 0; r < N; ++r)
+      for (int c = r + 1; c < N; ++c) {
+        const Real sc = std::sqrt(std::fabs(bb(r, r)*bb(c, c)));
+        psym = std::max(psym, (sc > 0.0) ? std::fabs(bb(r, c) - bb(c, r))/sc : 1.0e300);
+      }
+    bool pspd = true;
+    std::fill(Lc.begin(), Lc.end(), 0.0);
+    for (int jc = 0; jc < N && pspd; ++jc) {
+      Real sd = bb(jc, jc);
+      for (int kc = 0; kc < jc; ++kc) sd -= Lc[jc*N + kc]*Lc[jc*N + kc];
+      if (!(sd > 0.0)) { pspd = false; break; }
+      const Real ljj = std::sqrt(sd);
+      Lc[jc*N + jc] = ljj;
+      for (int ic = jc + 1; ic < N; ++ic) {
+        Real t = 0.5*(bb(ic, jc) + bb(jc, ic));
+        for (int kc = 0; kc < jc; ++kc) t -= Lc[ic*N + kc]*Lc[jc*N + kc];
+        Lc[ic*N + jc] = t/ljj;
+      }
+    }
+    const int nround = 128*(2*mg_nu + 3)*std::max(1, solver.mg_levels());
+    const Real ptol = 2.0*nround*eps_m/(1.0 - nround*eps_m);
+    if (dump && global_variable::my_rank == 0) {   // full B, for exact rank comparisons
+      std::ofstream fb("fld_implicit_precond.dat");
+      fb << std::setprecision(17);
+      for (int r = 0; r < N; ++r) {
+        for (int c = 0; c < N; ++c) fb << bb(r, c) << ((c + 1 < N) ? " " : "\n");
+      }
+    }
+    out << "precond_sym_err " << psym << "\nprecond_sym_tol " << ptol << "\nprecond_spd "
+        << (pspd ? 1 : 0) << "\n";
+    test.CheckTrue(psym <= ptol, "preconditioner symmetric (round-off level)");
+    test.CheckTrue(pspd, "preconditioner positive definite (Cholesky)");
     // uniform state with matching Dirichlet data: a fixed point of the exact step
     const Real gval = (esrc >= 0.0) ? esrc : 0.5;
     Kokkos::deep_copy(erad, gval);
@@ -757,6 +833,8 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     std::exit(EXIT_FAILURE);
   }
 
+  out << "precond " << precond << "\nmg_levels " << solver.mg_levels() << "\nmg_bottom "
+      << solver.mg_bottom() << "\ntotal_iters " << solver.total_iterations() << "\n";
   if (dump) { Dump(g, h); }
   if (global_variable::my_rank == 0) {
     std::ofstream f("fld_implicit_" + battery + ".out");

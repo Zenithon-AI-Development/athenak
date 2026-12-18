@@ -41,6 +41,7 @@ add_executable(
         driver/composite_parabolic_operator.cpp
         driver/driver.cpp
         driver/implicit_diffusion.cpp
+        driver/implicit_mg.cpp
 
         dyn_grmhd/dyn_grmhd.cpp
         dyn_grmhd/dyn_grmhd_fluxes.cpp
