@@ -63,6 +63,7 @@ fld_c_light        = 10.0                      # RSLA code light speed (unused a
 fld_efloor         = 1.0e-10                   # erad positivity floor
 fld_opacity_local  = true                      # #204: per-cell chi(rho,Te) lookup
 fld_chi_floor      = 1.0e-8                    # positive floor for the local chi
+strang_split       = true                      # mrad_coupling is a Strang-branch task (#382)
 mrad_coupling      = true                      # point-implicit matter-radiation exchange
 mrad_eos_aware     = true                      # c_v from the tabulated closure (#183)
 mrad_opacity_local = true                      # #204: per-cell Planck chi_a(rho,Te)

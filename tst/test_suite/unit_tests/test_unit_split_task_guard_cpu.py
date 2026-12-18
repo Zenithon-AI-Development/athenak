@@ -17,7 +17,12 @@ that names the setting.  Legs (suite binary, built-in pgens):
      the split on -> FATAL; control: the same with the split off runs (the guard does
      not refuse explicit conduction);
   3. ion-neutral C-shock + <mhd> resb_operator_split = true -> FATAL naming the MHD
-     split set (control: leg 1's).
+     split set (control: leg 1's);
+  4. (#382) pure-MHD linear wave (tst/inputs/lwave_mhd.athinput, grid cut to 16x8x8)
+     + <mhd> mrad_coupling = true: (a) with fld_operator_split but strang_split off ->
+     FATAL naming strang_split (MatterRadCouplingHalf is added only on the Strang
+     branch); (b) with strang_split but no fld_operator_split -> FATAL naming
+     fld_operator_split (no erad to couple to); control: all three on runs.
 Every leg checks the message, so a run that stops for another reason does not pass.
 
 Oracle: n/a -- infrastructure.  A start-up guard (exit status and message), not a
@@ -29,6 +34,8 @@ import subprocess
 
 GUARD_HYDRO = "conduction_operator_split = true is only supported for pure Hydro"
 GUARD_MHD = "<mhd> operator-split physics"
+GUARD_MRAD_STRANG = "<mhd> mrad_coupling is a Strang-branch task: set strang_split=true"
+GUARD_MRAD_FLD = "<mhd> mrad_coupling requires fld_operator_split=true"
 # own basename: the control runs must not touch the cshock / lwave tests' output files
 STEP1 = ["time/nlim=1", "time/tlim=1.0e3", "job/basename=split_guard"]
 
@@ -52,23 +59,23 @@ def _deck(src, block, params):
     return path
 
 
-def _athena(deck):
+def _athena(deck, extra=()):
     """Run the suite binary from the run dir; returns (returncode, stdout+stderr)."""
-    proc = subprocess.run(["./athena", "-i", deck] + STEP1,
+    proc = subprocess.run(["./athena", "-i", deck] + STEP1 + list(extra),
                           capture_output=True, text=True, errors="replace")
     return proc.returncode, proc.stdout + proc.stderr
 
 
-def _expect_refused(deck, message):
-    rc, out = _athena(deck)
+def _expect_refused(deck, message, extra=()):
+    rc, out = _athena(deck, extra)
     assert rc != 0, f"{deck}: the run did not stop (split task silently dropped)"
     assert message in out, (
         f"{deck}: stopped (rc={rc}) but without the #369 message "
         f"{message!r}; output tail:\n{out[-2000:]}")
 
 
-def _expect_runs(deck):
-    rc, out = _athena(deck)
+def _expect_runs(deck, extra=()):
+    rc, out = _athena(deck, extra)
     assert rc == 0, f"{deck}: control run failed (rc={rc}):\n{out[-2000:]}"
 
 
@@ -98,3 +105,26 @@ def test_ion_neutral_mhd_split_refused():
     # wrap an empty set); the C-shock control is the unmodified deck (leg 1)
     _expect_refused(_deck("inputs/cshock.athinput", "mhd",
                           {"resb_operator_split": "true"}), GUARD_MHD)
+
+
+# small grid for the MHD linear-wave legs (#382): one step is enough for a start-up guard
+SMALL_MHD = ["mesh/nx1=16", "mesh/nx2=8", "mesh/nx3=8"]
+MRAD = {"mrad_coupling": "true", "mrad_chi_a": "1.0"}
+
+
+def test_mrad_coupling_without_strang_refused():
+    _expect_refused(_deck("inputs/lwave_mhd.athinput", "mhd",
+                          {**MRAD, "fld_operator_split": "true",
+                           "strang_split": "false"}), GUARD_MRAD_STRANG, SMALL_MHD)
+
+
+def test_mrad_coupling_without_fld_refused():
+    _expect_refused(_deck("inputs/lwave_mhd.athinput", "mhd",
+                          {**MRAD, "fld_operator_split": "false",
+                           "strang_split": "true"}), GUARD_MRAD_FLD, SMALL_MHD)
+
+
+def test_mrad_coupling_with_strang_and_fld_runs():
+    _expect_runs(_deck("inputs/lwave_mhd.athinput", "mhd",
+                       {**MRAD, "fld_operator_split": "true", "strang_split": "true"}),
+                 SMALL_MHD)
