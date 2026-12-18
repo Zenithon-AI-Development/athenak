@@ -26,6 +26,14 @@
 //  unchanged to round-off, however large eta*dt/dx^2 is.  With the old B_phi=0 ghost the
 //  outer cells lose O(1) of their field in one super-step (the RED discriminator).
 //
+//  ANNULUS (#295 item 3).  With x1min > 0 and a user inner-x1 BC (an inner conductor
+//  carrying current), the same user BC also fills b0's INNER ghost with the profile.
+//  The coupled operator must take that ghost too: the antisymmetric fill (B_phi = 0 at
+//  r_min) is the axis ghost and only right at r = 0.  The same B = C r and core +
+//  vacuum legs must then hold to round-off at both radial faces.  (Only the B = C r leg
+//  tests the inner face: in the core + vacuum leg the inner face lies in the eta = 0
+//  core, so its E_z is 0 whatever the ghost holds.)
+//
 //  Runs all checks in UserProblem (nlim = 0) and exits.  Built/run by
 //  tst/test_suite/unit_tests/test_unit_resb_driven_outer_cpu.py (single block and a
 //  radially decomposed mesh, so internal block faces keep the neighbour exchange).
@@ -53,6 +61,8 @@ Real g_core_a = -1.0;
 
 //! user outer-x1 BC standing in for the circuit drive: cell-centred ghosts by outflow,
 //! the B_phi ghost at the driven value C r_g (uniform-current field), B_r/B_z outflow.
+//! On an annulus (#295) a user inner-x1 face is filled the same way (an inner conductor
+//! whose current sets B_phi at r_min).
 void DrivenLinearBphiBC(Mesh *pm) {
   MeshBlockPack *pmbp = pm->pmb_pack;
   auto &indcs = pm->mb_indcs;
@@ -78,6 +88,20 @@ void DrivenLinearBphiBC(Mesh *pm) {
       b0.x1f(m,k,j,ie+2+g) = b0.x1f(m,k,j,ie+1);
       b0.x3f(m,k,j,ie+1+g) = b0.x3f(m,k,j,ie);
       if (k == n3-1) { b0.x3f(m,k+1,j,ie+1+g) = b0.x3f(m,k+1,j,ie); }
+    }
+  });
+  par_for("rdo_bc_in", DevExeSpace(), 0, nmb-1, 0, n3-1, 0, n2-1,
+  KOKKOS_LAMBDA(int m, int k, int j) {
+    if (mb_bcs.d_view(m,BoundaryFace::inner_x1) != BoundaryFlag::user) { return; }
+    for (int g = 0; g < ng; ++g) {
+      for (int n = 0; n < nvar; ++n) { u0(m,n,k,j,is-1-g) = u0(m,n,k,j,is); }
+      Real r_g = CellCenterX(-1-g, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
+      Real bg = (a > 0.0) ? ((r_g < a) ? r_g : a*a/r_g) : r_g;   // C = 1
+      b0.x2f(m,k,j,is-1-g) = bg;
+      if (j == n2-1) { b0.x2f(m,k,j+1,is-1-g) = bg; }
+      b0.x1f(m,k,j,is-1-g) = b0.x1f(m,k,j,is);
+      b0.x3f(m,k,j,is-1-g) = b0.x3f(m,k,j,is);
+      if (k == n3-1) { b0.x3f(m,k+1,j,is-1-g) = b0.x3f(m,k+1,j,is); }
     }
   });
 }
@@ -152,23 +176,29 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   }
 
   // ---- check: b0.x2f still C r on every active face; the outer cell most of all.
-  Real maxerr = 0.0, outer_err = 0.0;
+  const Real R0 = pin->GetReal("mesh", "x1min");
+  Real maxerr = 0.0, outer_err = 0.0, inner_err = 0.0;
   Kokkos::parallel_reduce("resb_outer_check",
     Kokkos::MDRangePolicy<Kokkos::Rank<4>>({0,ks,js,is},{nmb1+1,ke+1,je+1,ie+1}),
     KOKKOS_LAMBDA(const int m, const int k, const int j, const int i,
-                  Real &lmax, Real &lout) {
+                  Real &lmax, Real &lout, Real &lin) {
       Real r = CellCenterX(i-is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
       Real e = Kokkos::fabs(b2f(m,k,j,i) - C*r);
       if (!(e < 1.0e30)) { e = 1.0e30; }           // NaN/Inf -> fail loudly
       if (e > lmax) { lmax = e; }
       if (i == ie && size.d_view(m).x1max == R && e > lout) { lout = e; }
-    }, Kokkos::Max<Real>(maxerr), Kokkos::Max<Real>(outer_err));
+      if (i == is && size.d_view(m).x1min == R0 && e > lin) { lin = e; }
+    }, Kokkos::Max<Real>(maxerr), Kokkos::Max<Real>(outer_err),
+       Kokkos::Max<Real>(inner_err));
   std::cout << "### resb_driven_outer_test: eta*dt/dx^2 ~ " << dt/dt_exp
             << "x explicit; max|dB|/(C R) = " << maxerr/(C*R)
-            << ", outer cell |dB|/(C R) = " << outer_err/(C*R) << std::endl;
+            << ", outer cell |dB|/(C R) = " << outer_err/(C*R)
+            << ", inner cell |dB|/(C R) = " << inner_err/(C*R) << std::endl;
   test.CheckTrue(integ.NumStages(dt, dt_exp) > 2, "super-step spans many RKL2 stages");
   test.CheckNear(outer_err, 0.0, 0.0, 1.0e-10*C*R,
                  "outer cell keeps its driven B_phi (no drain through the outer face)");
+  test.CheckNear(inner_err, 0.0, 0.0, 1.0e-10*C*R,
+                 "inner cell keeps its B_phi (axis ghost at r=0, b0 ghost on annulus)");
   test.CheckNear(maxerr, 0.0, 0.0, 1.0e-10*C*R,
                  "B_phi = C r (uniform J_z) is held to round-off on every active face");
 

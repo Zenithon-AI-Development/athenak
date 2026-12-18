@@ -42,7 +42,8 @@ ResistiveBphiOperator::ResistiveBphiOperator(MeshBlockPack *pp, ParameterInput *
   pbval_(nullptr),
   coarse_("resb_coarse", 1, 1, 1, 1, 1),
   pbval_flux_(nullptr),
-  outer_ghost_("resb_outer_ghost", 1, 1, 1, 1, 1) {
+  outer_ghost_("resb_outer_ghost", 1, 1, 1, 1, 1),
+  inner_ghost_("resb_inner_ghost", 1, 1, 1, 1, 1) {
   const int nvar = bphi.extent_int(1);   // single B_phi component
   // own boundary-values object for the per-substage neighbour ghost exchange: unique MPI
   // communicator for this operator's exchange (avoids tag collision with the MHD field's
@@ -335,7 +336,10 @@ void ResistiveBphiOperator::OhmicHeat(const DvceArray5D<Real> &b_old,
         // (1/r) d_r(r X), X = eta B^2/r.  Add that divergence in flux form (face value
         // r_f X_f = eta_f Ybar_f Bbar_f with arithmetic face means): it only moves heat
         // between cells (the Poynting flux changes by -X), vanishes on the axis and on
-        // the antisymmetric B = 0 wall, and so leaves sum V q unchanged to round-off.
+        // the antisymmetric B = 0 wall, and so leaves sum V q unchanged to round-off
+        // there.  At a driven face (#276 outer, #295 annulus inner) B != 0, so the
+        // boundary term changes sum V q by the face value of X (the local eta J^2 is
+        // still deposited; only the domain total differs from the old wall case).
         const Real ec = eta(m,k,j,i), yc = ybar(m,ib,k,j,i);
         heat += dt*ec*yc*bc/(x1v*x1v);                           // eta B/r^2 term
         const Real ep = 0.5*(ec + eta(m,k,j,i+1));
@@ -517,8 +521,9 @@ Real ResistiveBphiOperator::ExplicitStableDt() {
 //----------------------------------------------------------------------------------------
 //! \fn void ResistiveBphiOperator::EnableDrivenOuterGhosts()
 //! \brief #276: allocate the fixed outer-x1 ghost store (nmb, 1, n3, n2, ng) and switch
-//! ApplyBoundary's outer fill from the antisymmetric B_phi=0 ghost to it.  Re-callable
-//! (e.g. after an AMR regrid grows nmb): reallocates only when it must grow/reshape.
+//! ApplyBoundary's outer fill from the antisymmetric B_phi=0 ghost to it.  #295: also
+//! the inner-x1 store, used on an annulus (inner face not at r = 0).  Re-callable (e.g.
+//! after an AMR regrid grows nmb): reallocates only when it must grow/reshape.
 
 void ResistiveBphiOperator::EnableDrivenOuterGhosts(int nmb) {
   driven_outer_ = true;
@@ -527,6 +532,10 @@ void ResistiveBphiOperator::EnableDrivenOuterGhosts(int nmb) {
   if (outer_ghost_.extent_int(0) < nmb || outer_ghost_.extent_int(2) != n3 ||
       outer_ghost_.extent_int(3) != n2 || outer_ghost_.extent_int(4) != ng) {
     Kokkos::realloc(outer_ghost_, nmb, 1, n3, n2, ng);
+  }
+  if (inner_ghost_.extent_int(0) < nmb || inner_ghost_.extent_int(2) != n3 ||
+      inner_ghost_.extent_int(3) != n2 || inner_ghost_.extent_int(4) != ng) {
+    Kokkos::realloc(inner_ghost_, nmb, 1, n3, n2, ng);
   }
 }
 
@@ -538,8 +547,9 @@ void ResistiveBphiOperator::EnableDrivenOuterGhosts(int nmb) {
 //! J_1 verification mode).  In a circuit-driven run that would remove the drive field
 //! through the outer face every step (#276), so when driven outer ghosts are enabled the
 //! outer ghosts are instead the fixed values in outer_ghost_ (the live b0's driven
-//! ghost, refreshed by MHD::CoupleResbBphiFromB0).  x2/x3 use a zero-gradient (copy
-//! nearest).
+//! ghost, refreshed by MHD::CoupleResbBphiFromB0).  #295: with driven ghosts on, a user
+//! (driven) inner face on an annulus (x1min > 0) likewise takes b0's inner ghost
+//! (inner_ghost_).  x2/x3 use a zero-gradient (copy nearest).
 
 void ResistiveBphiOperator::ApplyBoundary(DvceArray5D<Real> &u) {
   auto &indcs = pmy_pack->pmesh->mb_indcs;
@@ -559,16 +569,26 @@ void ResistiveBphiOperator::ApplyBoundary(DvceArray5D<Real> &u) {
   // (circuit) boundary take either the fixed driven value copied from b0 (driven and
   // circuit modes) or, in vacuum mode (nocurrent), the current-free 1/r extension of the
   // live interior, B_g = B(ie) r_ie/r_g, refreshed every substage.  Other outer faces
-  // keep the old fill.
+  // keep the old fill.  Inner (#295): the antisymmetric ghost is the r = 0 axis ghost.
+  // When driven ghosts are on and a block's inner_x1 face is a user (driven) boundary
+  // on an annulus (x1min > 0), the antisymmetric fill would pin B_phi = 0 at r_min and
+  // drain the field through it; take b0's inner ghost (stored in inner_ghost_) instead.
+  // As at the outer face, other inner faces keep the old fill.
   const bool driven = driven_outer_;
   const bool vacuum = outer_vacuum_;
   auto og = outer_ghost_;
+  auto ig = inner_ghost_;
   auto &mbbcs = pmy_pack->pmb->mb_bcs;
   auto size = pmy_pack->pmb->mb_size;
   const int nx1 = indcs.nx1;
   par_for("resb_bcx1", DevExeSpace(), 0, nmb1, 0, nvar-1, 0, n3-1, 0, n2-1, 0, ng-1,
   KOKKOS_LAMBDA(const int m, const int n, const int k, const int j, const int g) {
-    u(m,n,k,j,is-1-g) = -u(m,n,k,j,is+g);
+    if (driven && mbbcs.d_view(m,BoundaryFace::inner_x1) == BoundaryFlag::user &&
+        size.d_view(m).x1min > 0.0) {
+      u(m,n,k,j,is-1-g) = ig(m,0,k,j,g);
+    } else {
+      u(m,n,k,j,is-1-g) = -u(m,n,k,j,is+g);
+    }
     if (driven && mbbcs.d_view(m,BoundaryFace::outer_x1) == BoundaryFlag::user) {
       if (vacuum) {
         Real x1min = size.d_view(m).x1min, x1max = size.d_view(m).x1max;

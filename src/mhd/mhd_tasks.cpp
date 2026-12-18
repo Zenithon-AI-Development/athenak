@@ -373,6 +373,19 @@ void MHD::CoupleResbBphiFromB0() {
     avg *= inv_nphi;
     for (int j = js; j <= je; ++j) { og(m,0,k,j,g) = avg; }
   });
+  // #295: the same for the inner-x1 ghost, used by ApplyBoundary only on a user
+  // (driven) inner face of an annulus (x1min > 0).  Note: both stores hold
+  // b0's ghost as the MHD BC left it at the end of the previous step, so the driven
+  // boundary value lags the drive by about one step (first order in time through the
+  // boundary only; relative size ~ dt dI/dt / I).
+  auto ig = presb_op->inner_ghost();
+  par_for("resb_b0_ghost_in_inner", DevExeSpace(), 0, nmb1, ks, ke, 0, ng-1,
+  KOKKOS_LAMBDA(const int m, const int k, const int g) {
+    Real avg = 0.0;
+    for (int j = js; j <= je; ++j) { avg += b2f(m,k,j,is-1-g); }
+    avg *= inv_nphi;
+    for (int j = js; j <= je; ++j) { ig(m,0,k,j,g) = avg; }
+  });
 }
 
 //----------------------------------------------------------------------------------------

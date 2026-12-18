@@ -363,3 +363,23 @@ ghost `B` set to the drive value, which is energy-inconsistent whenever the two 
 - Pinned by `test_verify_maglif_ox1_guard_cpu.py` (self-consistency): the ghost-state
   contract on every ox1 column, the default (bit-identical to the bare copy), that the
   guard lowers the imported mass, and that the warning prints with the guard on only.
+
+## Addendum 6 (#295): annulus inner ghost
+
+The antisymmetric inner ghost is the r = 0 axis ghost. On an annulus (x1min > 0) it pins
+B_phi = 0 at r_min, which is wrong when an inner conductor carries current, and a coupled
+step drained the inner cells (0.22 C R in one leg of `test_unit_resb_driven_outer_cpu.py`).
+From #295, with driven ghosts on (`resb_couple_b0 = true`), a block whose inner_x1 face is
+a user (driven) boundary at x1min > 0 takes b0's inner ghost (phi-averaged `b0.x2f`),
+stored by `CoupleResbBphiFromB0` like the outer one. As at the outer face, other faces
+keep the antisymmetric fill, so the axis, other annulus BCs and uncoupled runs are
+byte-identical. The per-cell deposit FATAL above also covers a user inner face on an
+annulus. Note: the #280 face split is refused on SMR/AMR meshes, so a driven face with
+deposit on is not available there yet.
+
+The other two #295 items were already closed by earlier work: the E_z (curl) form for a
+radially varying eta is the #207 variable-eta mode, which is on whenever eta is local
+(the only path that makes eta vary in space), and the eta J^2 deposit is the #280 face
+split. The boundary ghost is b0's value from the end of the previous step, so it lags the
+drive by about one step (first order in time through the boundary only, relative size
+about dt (dI/dt)/I). This is noted in `CoupleResbBphiFromB0`; no change.

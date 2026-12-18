@@ -731,11 +731,17 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
     // the cells the drive fills and would bill the circuit's work to the electrons.  The
     // #280 face split deposits the local eta_f J_f^2 instead, which is correct there; the
     // per-cell form is refused when a user (circuit) outer-x1 boundary drives the field.
+    // #295: the same for a user (driven) inner-x1 face on an annulus (x1min > 0).
+    const bool user_in = ppack->pmesh->mesh_bcs[BoundaryFace::inner_x1] ==
+                         BoundaryFlag::user && ppack->pmesh->mesh_size.x1min > 0.0;
     if (resb_couple_b0 && resb_deposit_heat && !resb_heat_face_split &&
-        ppack->pmesh->mesh_bcs[BoundaryFace::outer_x1] == BoundaryFlag::user) {
+        (ppack->pmesh->mesh_bcs[BoundaryFace::outer_x1] == BoundaryFlag::user ||
+         user_in)) {
       std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
-                << std::endl << "<mhd> resb_deposit_heat=true with resb_couple_b0 and a "
-                << "user (circuit) outer-x1 boundary needs resb_heat_face_split=true: "
+                << std::endl << "(" << (user_in ? "annulus inner-x1" : "outer-x1")
+                << " face) <mhd> resb_deposit_heat=true with resb_couple_b0 and a "
+                << "user (circuit) outer-x1 or annulus inner-x1 boundary needs "
+                << "resb_heat_face_split=true: "
                 << "the per-cell deposit would bill the circuit's boundary energy to the "
                 << "electrons (#276, #280)." << std::endl;
       std::exit(EXIT_FAILURE);
