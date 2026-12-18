@@ -97,6 +97,12 @@ class Radiation {
   // Radiation coupling term parameters
   bool rad_source;          // flag to enable/disable radiation source term
   bool fixed_fluid;         // flag to enable/disable fluid integration
+  // Whether this module's SrcTerms task calls the user source hook (<problem> user_srcs).
+  // The hook is called once per explicit stage, after the RK updates of every module in
+  // the task list and before the conserved-variable boundary exchange.  A task list that
+  // runs several modules' SrcTerms in one stage (radiation + fluid, ion-neutral) clears
+  // this flag on all but the last of them, so the hook is not applied twice per stage.
+  bool call_user_srcs = true;
   bool affect_fluid;        // flag to enable/disable feedback of rad field on fluid
   Real arad;                // radiation constant
   Real kappa_a;             // constant Rosseland mean absorption coefficient

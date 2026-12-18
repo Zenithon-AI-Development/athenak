@@ -1,0 +1,64 @@
+<comment>
+problem   = user source hook: once per stage, radiation + hydro
+
+<job>
+basename  = user_src_exchange_test
+
+<mesh>
+nghost    = 2
+nx1       = 32
+x1min     = 0.0
+x1max     = 1.0
+ix1_bc    = periodic
+ox1_bc    = periodic
+nx2       = 32
+x2min     = 0.0
+x2max     = 1.0
+ix2_bc    = periodic
+ox2_bc    = periodic
+nx3       = 1
+x3min     = -0.5
+x3max     = 0.5
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<meshblock>
+nx1       = 32      # 1 block; the wrapper sets 16 (4 blocks) or 8 (16 blocks)
+nx2       = 32
+nx3       = 1
+
+<time>
+evolution  = dynamic
+integrator = rk2
+cfl_number = 0.3
+nlim       = -1
+tlim       = 0.25
+ndiag      = 1000
+
+<coord>
+general_rel = true   # radiation needs a relativistic fluid
+minkowski   = true
+
+<hydro>
+eos         = ideal
+reconstruct = plm
+rsolver     = hlle
+gamma       = 1.6666666666666667
+
+<radiation>
+nlevel      = 1
+arad        = 1.0
+kappa_s     = 0.0
+kappa_a     = 0.0
+kappa_p     = 0.0
+
+<problem>
+amp      = 0.3       # density perturbation amplitude
+vx       = 0.1
+vy       = 0.05
+p0       = 1.0
+bx       = 0.3       # MHD only
+by       = 0.2       # MHD only
+grav     = 0.1       # relativistic fluid: a generic local source on u0
+g0       = 0.0       # uniform x-force (momentum-budget legs set it)
+fp_file  = user_src_exchange.fp

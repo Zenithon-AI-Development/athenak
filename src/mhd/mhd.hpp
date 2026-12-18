@@ -313,6 +313,13 @@ class MHD {
   // byte-identical; the maglif faithful-B1 setup enables it.
   bool ele_pdv = false;
 
+  // Whether this module's SrcTerms task calls the user source hook (<problem> user_srcs).
+  // The hook is called once per explicit stage, after the RK updates of every module in
+  // the task list and before the conserved-variable boundary exchange.  A task list that
+  // runs several modules' SrcTerms in one stage (radiation + fluid, ion-neutral) clears
+  // this flag on all but the last of them, so the hook is not applied twice per stage.
+  bool call_user_srcs = true;
+
   // Operator-split HED energy sources for the MagLIF benchmarks B5/B6 (srcterms/
   // hed_sources.hpp): the constant-rate laser preheat deposition (#235, Ellison sec.
   // 2.1.3).  Built only when a source block (<preheat>) exists in the input, so default
