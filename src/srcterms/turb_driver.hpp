@@ -45,6 +45,7 @@ class TurbulenceDriver {
   void IncludeAddForcingTask(std::shared_ptr<TaskList> tl, TaskID start);
   TaskStatus InitializeModes(Driver *pdrive, int stage);
   TaskStatus AddForcing(Driver *pdrive, int stage);
+  TaskStatus RefreshAfterForcing(Driver *pdrive, int stage);
   void Initialize();
 
  private:
