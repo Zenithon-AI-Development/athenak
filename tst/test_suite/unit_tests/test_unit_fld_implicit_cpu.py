@@ -263,6 +263,31 @@ def test_fld_implicit():
     assert l1[0] > l1[1] > l1[2], "Picard BE does not approach the RKL2 solution"
     assert all(0.5 < p < 1.5 for p in p_p), f"Picard BE -> RKL2 order {p_p} is not first"
 
+    # (j) an ACCEPTED unconverged Picard step (fld_implicit_picard_fail = accept, #330
+    # stage 4): 3 passes where convergence needs 43-55 ((g)).  It must be counted, keep
+    # the insulated front's conservation and positivity checks (pgen, front battery), and
+    # be no less accurate against the RKL2 reference than the published linearly implicit
+    # (lagged, one-pass) step at the same dt (Turner & Stone 2001): the stated bound.
+    acc = ["problem/npicard=3", "problem/picard_tol=1e-6", "problem/picard_accept=true"]
+    v = run(run_dir, DECK, mesh_args(256, 64) + ["problem/battery=front",
+                                                 "problem/esrc_front=-1"] + acc, "front")
+    print("accepted front: unconverged", v["picard_unconverged"], "max change",
+          v["max_unconverged_dpicard"], "cons", v["cons"], "bound", v["cons_bound"])
+    assert v["picard_unconverged"] > 0, "the accept case did not leave Picard unconverged"
+    assert v["cons"] <= v["cons_bound"]
+    l1 = {}
+    conv = ["problem/npicard=200", "problem/picard_tol=1e-6"]
+    for label, extra in (("lagged", []), ("accepted", acc), ("converged", conv)):
+        v = run(run_dir, DECK, mesh_args(256, 256) + [
+            "problem/battery=explicit", "problem/esrc_front=1",
+            "problem/nsteps=8"] + extra, "explicit")
+        l1[label] = v["l1_vs_rkl2"]
+        if label == "accepted":
+            assert v["picard_unconverged"] > 0, "accepted case converged: not a test"
+    print("ns 8 l1_vs_rkl2:", l1)
+    assert l1["accepted"] <= l1["lagged"], \
+        "the accepted Picard step is less accurate than the lagged step"
+
     # (i) a NaN in the state is fatal (not reported as converged)
     run_nan(run_dir)
 

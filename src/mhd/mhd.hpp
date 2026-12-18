@@ -185,6 +185,7 @@ class MHD {
   void AdvanceFLD(Driver *pdrive, Real dt);   // RKL2 or implicit, one call site
   int fld_implicit_report = 0;   // > 0: rank 0 prints solver counters every N steps
   int64_t fld_implicit_steps = 0;
+  Real fld_implicit_tmax_unconv = -1.0;   // time of the largest unconverged Picard change
 
   // #204: per-cell grey extinction chi(rho,Te) in place of the frozen SI-calibrated
   // constant.  `<mhd> fld_opacity_local=true` (requires eos=tabulated_3t) reads the

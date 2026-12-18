@@ -266,7 +266,11 @@ TaskStatus MHD::OperatorSplitFLD(Driver *pdrive, int stage) {
 
 void MHD::AdvanceFLD(Driver *pdrive, Real dt) {
   if (pfld_imp != nullptr) {
+    const Real dmax0 = pfld_imp->max_unconverged_dpicard();
     parabolic::ImplicitSplitStep(*pfld_imp, *pfld_op, erad, dt);
+    if (pfld_imp->max_unconverged_dpicard() > dmax0) {
+      fld_implicit_tmax_unconv = pmy_pack->pmesh->time;
+    }
     ++fld_implicit_steps;
     if (fld_implicit_report > 0 && fld_implicit_steps % fld_implicit_report == 0) {
       // the floor energy is this rank's sum (one rank in the GPU runs it is read from)

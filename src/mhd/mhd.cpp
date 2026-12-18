@@ -1480,7 +1480,21 @@ MHD::~MHD() {
   if (porb_u != nullptr) {delete porb_u;}
   delete pbval_b;
   delete pbval_u;
-  if (pfld_imp != nullptr) {delete pfld_imp;}
+  if (pfld_imp != nullptr) {
+    // #330 stage 4: run summary of the implicit grey FLD (the counters are global: every
+    // decision behind them comes from a global reduction)
+    if (global_variable::my_rank == 0) {
+      const auto &s = *pfld_imp;
+      std::cout << "fld_implicit summary: steps=" << fld_implicit_steps
+                << " iterations=" << s.total_iterations()
+                << " picard_unconverged=" << s.picard_unconverged()
+                << " max_final_picard_change=" << s.max_unconverged_dpicard()
+                << " at_time=" << fld_implicit_tmax_unconv
+                << " halvings=" << s.halvings << " tol_raised=" << s.tol_raised()
+                << " max_tol_eff=" << s.max_tol_eff() << std::endl;
+    }
+    delete pfld_imp;
+  }
   if (pfld_op != nullptr) {delete pfld_op;}
   if (pmg_op != nullptr) {delete pmg_op;}
   if (pacond_op != nullptr) {delete pacond_op;}

@@ -480,6 +480,10 @@ plus one `MPI_Allreduce`, so every rank takes the same iterations. Preconditione
   - **Linear solve.** If a linear solve does not reach `tol_eff` in `maxit` iterations, the step
     is redone as two steps of `dt/2`. This recurses at most 10 times (`ImplicitSplitStep`), as
     the #255 guard does for RKL2; beyond that the run stops. The halvings are counted.
+  - **The scheme is linearly implicit.** The implicit grey FLD step is the lagged-coefficient
+    backward-Euler step of Turner & Stone 2001 and Howell & Greenough 2003. Picard passes are an
+    accuracy improvement on that step. Picard convergence is not guaranteed while the Larsen
+    limiter is saturated.
   - **Picard, and why it is not always run to convergence.** Each pass is itself a linearly
     implicit (lagged-K) backward-Euler step: conservative in flux form, first order, and with the
     M-matrix properties. With `accept`, a step that has not converged after `npicard` passes keeps
@@ -493,8 +497,18 @@ plus one `MPI_Allreduce`, so every rank takes the same iterations. Preconditione
       change after 20 passes was still 6.8e-7.
     - After the first steps, Picard converges in 2 to 4 passes (B1).
 
-    So `accept` is the default and `fatal` is the strict option. A Newton-Krylov or
-    Anderson-accelerated iteration is the follow-up if B1 needs tighter nonlinear convergence.
+    So `accept` is the default (approved by the owner on 2026-12-18) and `fatal` is the strict
+    option. A Newton-Krylov or Anderson-accelerated iteration is the follow-up (#446) if B1 needs
+    tighter nonlinear convergence.
+  - **Run summary.** Every run prints a summary line at the end (rank 0): the steps, the
+    iterations, the number of unconverged Picard steps, the largest final Picard change and the
+    time of the cycle in which it occurred, the halvings, and the solves with a raised
+    tolerance.
+  - **Test of an accepted step.** `test_unit_fld_implicit_cpu.py` (j) runs 3 passes where
+    convergence needs 43 to 55. The unconverged steps are counted. The insulated front still
+    conserves `sum V E` within the pgen's round-off bound and passes its positivity checks.
+    Against the RKL2 reference, the accepted step's L1 error is at most that of the published
+    one-pass lagged step at the same `dt`. That is the stated error bound.
 - **Bottom solve.** The bottom solve of the multigrid V-cycle now uses an envelope Cholesky factor
   after a reverse Cuthill-McKee ordering (George & Liu 1981, ch. 4), in place of the dense
   factor:

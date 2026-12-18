@@ -219,6 +219,8 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
                        (cf_interp == "quadratic" || cf_interp == "quadratic_unlimited");
   parabolic::ImplicitDiffusionSolver solver(pmbp, pin, tol, maxit, npicard, picard_tol,
                                             precond, mg_nu, cf_interp);
+  // #330 stage 4: keep an unconverged Picard step (counted) instead of stopping
+  solver.set_picard_accept(pin->GetOrAddBoolean("problem", "picard_accept", false));
   // accumulated per-step bound (header comment), updated after every step
   Real sum_bound = 0.0, kmax = 1.0;
   auto step = [&](FLDGreyOperator &op, DvceArray5D<Real> &u, Real dt) {
@@ -452,7 +454,10 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
           << "emin " << emin << "\nemax " << emaxv << "\nlo0 " << lo0 << "\nhi0 " << hi0
           << "\nmp_bound " << mbound << "\ncons " << cons << "\ncons_bound " << cbound
           << "\nkappa_bound " << kmax << "\niters " << solver.total_iterations()
-          << "\npicard_passes " << solver.last_picard_passes() << "\nslack_lo "
+          << "\npicard_passes " << solver.last_picard_passes()
+          << "\npicard_unconverged " << solver.picard_unconverged()
+          << "\nmax_unconverged_dpicard " << solver.max_unconverged_dpicard()
+          << "\nslack_lo "
           << slack_lo << "\nslack_hi " << slack_hi << "\nfloor_injected "
           << inj/en0 << "\nefloor " << efloor << "\nfloor_at "
           << (nfloor > 0 ? floor_at.str() : std::string("none"))
@@ -540,7 +545,8 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
       out << "l1_ref_halfstep " << l1ref << "\n";
       out << "battery explicit\nnsteps " << nsteps << "\ndt_over_dtexp " << dt/dt_exp
           << "\nnref " << nref << "\nl1_vs_rkl2 " << l1rel << "\niters "
-          << solver.total_iterations() << "\nmax_picard_passes " << maxpass << "\n";
+          << solver.total_iterations() << "\nmax_picard_passes " << maxpass
+          << "\npicard_unconverged " << solver.picard_unconverged() << "\n";
       test.CheckTrue(std::isfinite(l1rel), "explicit comparison finite");
     }
   } else if (battery == "operator") {
