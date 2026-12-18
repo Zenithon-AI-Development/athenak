@@ -24,8 +24,9 @@
 //!     cell, closed by THIS block's copy of the shared face, so its div(B) is the
 //!     difference of the two copies of the shared face over dx (#363).
 //!   divb-gedge: edge and corner ghosts (out of range in two or three directions).
-//!     Overlapping edge/corner buffers write some of their faces (buffs_fc.cpp, upstream
-//!     design), so these are reported only.
+//!     Overlapping edge/corner buffers write some of their faces (buffs_fc.cpp); next
+//!     to a coarser face neighbour these are div-free since #393 (ProlongateFC keeps a
+//!     face copied from a same-level neighbour).
 //! Across MPI ranks nmb and mass are summed; the three div(B) columns are maxima and are
 //! reduced with MPI_MAX (HistoryData::SetMax, #357), so they are rank-count independent.
 //!

@@ -18,6 +18,11 @@ Asserts, on every history row:
     the difference of the two copies over the cell width.  Red before the fixes: 1.4e-3
     on main; 4.1e-4 with only the #373 fix (the (r,phi) ghost cells next to a coarser
     neighbour used the Cartesian internal-face formula, O(B dr/r)); 1.3e-16 with both;
+  * max|div(B)| < 1e-10 over the CORNER ghost cells inside the domain (out of range in
+    both r and phi; #393).  Red before #393 with three levels: 5.2e-4 (a corner ghost
+    next to a coarser face neighbour held faces copied from the same-level corner
+    neighbour and one face interpolated from the coarser neighbour); with the fix
+    3.6e-16.  The two-level run has no such corner (1.2e-16 before and after);
   * the end-of-run statistics show faces taken from same-level neighbours with a
     flux-matching shift below 1e-10 times the finest radial cell width.
 Mass is not gated: the radial boundaries are outflow.
@@ -29,7 +34,7 @@ from finer new neighbours, with the same shift gate.
 
 Oracle: Layer 1 -- analytic.  The FV identity div(B) = 0 with cylindrical face areas
 (Balsara 2001, JCP 174, 614; Toth & Roe 2002, JCP 180, 736) in every active and
-face-ghost cell.  No reference run.
+ghost cell.  No reference run.
 """
 
 # Modules
@@ -81,16 +86,20 @@ def check_history(hst_file):
     nmb = np.asarray(hst["nmb"], dtype=float)
     divb = np.asarray(hst["max-divb"], dtype=float)
     gface = np.asarray(hst["divb-gface"], dtype=float)
+    gedge = np.asarray(hst["divb-gedge"], dtype=float)
     assert len(t) > 50 and t[-1] > 1.9, f"run too short: {len(t)} rows, t={t[-1]}"
     first_up = int(np.argmax(nmb > NROOT_MB))
     assert nmb[first_up] > NROOT_MB, "the mesh never refined"
     drops = np.flatnonzero(np.diff(nmb[first_up:]) < 0)
     assert len(drops) > 0, f"the mesh never de-refined (MeshBlocks {nmb.tolist()})"
     print(f"MeshBlocks {nmb[0]:g} -> max {nmb.max():g}; div(B) active {divb.max():.3e}, "
-          f"face ghosts {gface.max():.3e}")
+          f"face ghosts {gface.max():.3e}, corner ghosts {gedge.max():.3e}")
     assert divb.max() < DIVB_TOL, f"active-cell div(B) {divb.max():.3e}"
     assert gface.max() < DIVB_TOL, (
         f"face-ghost div(B) {gface.max():.3e}: two copies of a shared face (#363)")
+    assert gedge.max() < DIVB_TOL, (
+        f"corner-ghost div(B) {gedge.max():.3e}: a coarse/fine prolongation overwrote "
+        "a face copied from a same-level neighbour (#393)")
 
 
 @pytest.mark.parametrize("nlev", [2, 3])

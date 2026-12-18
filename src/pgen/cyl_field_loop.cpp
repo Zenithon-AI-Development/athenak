@@ -176,10 +176,9 @@ void CylFieldLoopDivBHistory(HistoryData *pdata, Mesh *pm) {
     const int n3 = (ke - ks + 1) + 2*ng;
     const Real rmin_mesh = pm->mesh_size.x1min, rmax_mesh = pm->mesh_size.x1max;
     // With <problem> hist_gface = true (#375) also the maximum over the FACE ghost cells
-    // only (out of range in r or in z, not both).  The edge/corner ghosts are written by
-    // overlapping edge/corner buffers (buffs_fc.cpp, upstream design) and need not be
-    // div-free next to a coarser face neighbour; the face ghosts measure the copies of
-    // the shared faces.
+    // only (out of range in r or in z, not both): the face ghosts measure the copies of
+    // the shared faces.  (divb-ghost also covers the edge/corner ghosts, which are
+    // div-free next to a coarser face neighbour since #393.)
     Real divb_ghost = 0.0, divb_gface = 0.0;
     Kokkos::parallel_reduce("cylfl_divb_ghost",
     Kokkos::RangePolicy<>(DevExeSpace(), 0, nmb*n3*n1),
@@ -224,20 +223,21 @@ void CylFieldLoopDivBHistory(HistoryData *pdata, Mesh *pm) {
   // ghost cells inside the domain (out of the active range in r or in phi, not both;
   // r_min <= r_-, r_+ <= r_max; phi is periodic).  Next to a same-level neighbour such a
   // cell is the neighbour's copy closed by this block's copy of the shared face, so its
-  // div(B) is the difference of the two copies over the cell width.
+  // div(B) is the difference of the two copies over the cell width.  #393: and over the
+  // CORNER ghost cells (out of range in both r and phi), column divb-gedge.
   if (!pm->rz_d && hist_gface_) {
     const int ng = indcs.ng;
     const int n1 = nx1 + 2*ng, n2 = indcs.nx2 + 2*ng;
     const Real rmin_mesh = pm->mesh_size.x1min, rmax_mesh = pm->mesh_size.x1max;
-    Real divb_gface = 0.0;
+    Real divb_gface = 0.0, divb_gedge = 0.0;
     Kokkos::parallel_reduce("cylfl_divb_gface",
     Kokkos::RangePolicy<>(DevExeSpace(), 0, nmb*n2*n1),
-    KOKKOS_LAMBDA(const int idx, Real &lmax) {
+    KOKKOS_LAMBDA(const int idx, Real &lmax, Real &lemax) {
       int m = idx/(n2*n1);
       int j = (idx - m*n2*n1)/n1;
       int i = idx - m*n2*n1 - j*n1;
       const bool out1 = (i < is || i > ie), out2 = (j < js || j > je);
-      if (out1 == out2) { return; }   // active cell, or an edge/corner ghost
+      if (!out1 && !out2) { return; }   // active cell
       Real dx1 = size.d_view(m).dx1, dx2 = size.d_view(m).dx2;
       Real dx3 = size.d_view(m).dx3;
       Real rm = size.d_view(m).x1min + static_cast<Real>(i - is)*dx1;
@@ -248,11 +248,19 @@ void CylFieldLoopDivBHistory(HistoryData *pdata, Mesh *pm) {
       Real divb = (Face1Area(csys, dx2, dx3, rp)*b0.x1f(m,ks,j,i+1)
                  - Face1Area(csys, dx2, dx3, rm)*b0.x1f(m,ks,j,i))/vol
                 + Face2Area(csys, dx1, dx3)*(b0.x2f(m,ks,j+1,i) - b0.x2f(m,ks,j,i))/vol;
-      lmax = fmax(lmax, fabs(divb));
-    }, Kokkos::Max<Real>(divb_gface));
+      if (out1 && out2) {
+        lemax = fmax(lemax, fabs(divb));
+      } else {
+        lmax = fmax(lmax, fabs(divb));
+      }
+    }, Kokkos::Max<Real>(divb_gface), Kokkos::Max<Real>(divb_gedge));
     pdata->label[pdata->nhist] = "divb-gface";
     pdata->hdata[pdata->nhist] = divb_gface;
     pdata->SetMax(pdata->nhist);  // a maximum -> MPI_MAX across ranks (#357), not a SUM
+    pdata->nhist += 1;
+    pdata->label[pdata->nhist] = "divb-gedge";
+    pdata->hdata[pdata->nhist] = divb_gedge;
+    pdata->SetMax(pdata->nhist);
     pdata->nhist += 1;
   }
   for (int n=pdata->nhist; n<NHISTORY_VARIABLES; ++n) { pdata->hdata[n] = 0.0; }
