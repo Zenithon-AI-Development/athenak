@@ -93,6 +93,11 @@ ndiag      = 500
 
 <mhd>
 eos         = ideal      # radiation OFF, ideal-MHD core (Stage-1 scope; tabulated-3T is #120/#121)
+# Stage 2 (#262; tabulated Be table + two-temperature conduction, acond_ele_energy): every cell
+# must start at >= 1 eV, the owner's operating floor (#395; below it the conduction cost explodes,
+# 30-150x, and there is no electron-neutral collision model).  With the Eq. 16 seed below
+# (Tmin/T0 = 273/293) that means t_init_ev >= 1.074 (> 293/273); else the code prints a
+# #395 WARNING.
 reconstruct = plm
 rsolver     = hlld
 gamma       = 1.6666666666666667

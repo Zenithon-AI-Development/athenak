@@ -10,6 +10,8 @@
 //! limiters (Sharma-Hammett + Larsen) and unit convention.
 
 #include <float.h>
+#include <cstdint>
+#include <iostream>
 #include <limits>
 
 #include "athena.hpp"
@@ -22,6 +24,11 @@
 #include "coordinates/cell_locations.hpp"
 #include "bvals/bvals.hpp"
 #include "diffusion/aniso_conduction_operator.hpp"
+#include "globals.hpp"
+
+#if MPI_PARALLEL_ENABLED
+#include <mpi.h>
+#endif
 
 //----------------------------------------------------------------------------------------
 //! \fn bool InsulatingBdry()
@@ -584,6 +591,87 @@ Real AnisotropicConductionOperator::ExplicitStableDt() {
   }, Kokkos::Min<Real>(dtnew));
 
   return fac*dtnew;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn std::int64_t AnisotropicConductionOperator::WarnColdTwoTempStart()
+//! \brief #395: warn at start-up when two-temperature conduction on a tabulated EOS
+//! starts in cells that are both below kColdEdgeTeV (1 eV) and below Zbar = 1.
+//!
+//! Basis (numbers on #395, Be-006-imx.cn4, n_i = 1e23 /cc).  The electron conductivity is
+//! Spitzer-Braginskii (Braginskii 1965), kappa_e = gamma0 n_e k^2 T_e tau_e / m_e with
+//! tau_e ~ T_e^{3/2}/(n_e Z lnL); n_e cancels, so kappa_e ~ gamma0 T_e^{5/2}/(Z lnL). The
+//! operator evaluates it at the fixed calibration Z (acond_zbar / si_calib_zbar), while
+//! the stability bound uses the table c_v,e, which vanishes with the table Zbar (Zbar =
+//! 2.1e-14, c_v,e = 5.3e-7 J/g/eV at the 0.2 eV edge; 6.0e-3 and 2.6e3 J/g/eV at 1.12
+//! eV).  The two disagree wherever Zbar < 1 (on Be up to ~10 eV at solid density), but
+//! the stiffness blows up below ~1 eV: the electron diffusivity at 0.2 eV is ~7e7 times
+//! its 1.12 eV value and the B2 Stage-2 deck ran 30-150x slower than at 1 eV. Using the
+//! table Zbar in kappa_e would make it worse (~1/Zbar^2): the physical kappa_e -> 0 needs
+//! electron-neutral collisions (e.g. Lee & More 1984, Desjarlais 2001), a material model
+//! the owner has ruled out for now.  The owner therefore set 1 eV as the operating floor
+//! for decks with two-T conduction (a cost limit, not a validity boundary).  The 1e-6
+//! relative margin on the floor only absorbs the e -> T_e table inversion error (relative
+//! tolerance kTempRTol = 1e-12, eos_table_3t.hpp), so a cell seeded at exactly 1 eV is
+//! not flagged.
+
+std::int64_t AnisotropicConductionOperator::WarnColdTwoTempStart() {
+  if (!(etemp_.two_temp && etemp_.eos_aware)) { return 0; }
+  auto &indcs = pmy_pack->pmesh->mb_indcs;
+  int is = indcs.is, nx1 = indcs.nx1;
+  int js = indcs.js, nx2 = indcs.nx2;
+  int ks = indcs.ks, nx3 = indcs.nx3;
+  const int nmkji = (pmy_pack->nmb_thispack)*nx3*nx2*nx1;
+  const int nkji = nx3*nx2*nx1;
+  const int nji  = nx2*nx1;
+  auto &u = cons_;
+  auto bcc = bcc_;
+  auto etemp = etemp_;
+  const Real t_flag = kColdEdgeTeV*(1.0 - 1.0e-6);
+
+  std::int64_t ncold = 0;
+  Real te_min = std::numeric_limits<Real>::max();
+  Real zb_min = std::numeric_limits<Real>::max();
+  Kokkos::parallel_reduce("aniso_cold_2t", Kokkos::RangePolicy<>(DevExeSpace(), 0, nmkji),
+  KOKKOS_LAMBDA(const int &idx, std::int64_t &lcold, Real &lte, Real &lzb) {
+    int m = (idx)/nkji;
+    int k = (idx - m*nkji)/nji;
+    int j = (idx - m*nkji - k*nji)/nx1;
+    int i = (idx - m*nkji - k*nji - j*nx1) + is;
+    k += ks;
+    j += js;
+    Real rho = u(m,IDN,k,j,i);
+    Real te = etemp.TempS(0, u, bcc, m, k, j, i);
+    Real zb = etemp.table.Zbar(rho, te);
+    lte = fmin(lte, te);
+    lzb = fmin(lzb, zb);
+    if (te < t_flag && zb < 1.0) { lcold += 1; }
+  }, Kokkos::Sum<std::int64_t>(ncold), Kokkos::Min<Real>(te_min),
+     Kokkos::Min<Real>(zb_min));
+  std::int64_t ntot = static_cast<std::int64_t>(nmkji);
+#if MPI_PARALLEL_ENABLED
+  std::int64_t ibuf[2] = {ncold, ntot};
+  MPI_Allreduce(MPI_IN_PLACE, ibuf, 2, MPI_INT64_T, MPI_SUM, MPI_COMM_WORLD);
+  ncold = ibuf[0]; ntot = ibuf[1];
+  Real rbuf[2] = {te_min, zb_min};
+  MPI_Allreduce(MPI_IN_PLACE, rbuf, 2, MPI_ATHENA_REAL, MPI_MIN, MPI_COMM_WORLD);
+  te_min = rbuf[0]; zb_min = rbuf[1];
+#endif
+  if (ncold > 0 && global_variable::my_rank == 0) {
+    std::cout << "### WARNING in " << __FILE__ << " at line " << __LINE__ << std::endl
+              << "#395: two-temperature anisotropic conduction (acond_ele_energy) starts"
+              << " with " << ncold << " of " << ntot << " cells below "
+              << kColdEdgeTeV << " eV with table Zbar < 1 (min T_e = " << te_min
+              << " eV, min Zbar = " << zb_min << ")." << std::endl
+              << "  Below this operating floor kappa_e (Spitzer-Braginskii at the fixed"
+              << " calibration Z) and the table c_v,e -> 0 disagree, there is no"
+              << " electron-neutral collision model, and the conduction cost explodes"
+              << " (30-150x measured on #395)." << std::endl
+              << "  Start every cell of decks with two-T conduction at T >= "
+              << kColdEdgeTeV << " eV, including the minimum of a temperature seed"
+              << " (docs/verification.md, ADR-0006 Limits, issue #395)." << std::endl;
+  }
+  return ncold;
 }
 
 //----------------------------------------------------------------------------------------
