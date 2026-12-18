@@ -23,6 +23,8 @@
 #include "hydro/hydro.hpp"
 #include "mhd/mhd.hpp"
 #include "coordinates/adm.hpp"
+#include "coordinates/coord_geometry.hpp"
+#include "coordinates/coordinates.hpp"
 #include "z4c/compact_object_tracker.hpp"
 #include "z4c/z4c.hpp"
 #include "radiation/radiation.hpp"
@@ -835,6 +837,7 @@ void ProblemGenerator::OutputErrors(ParameterInput *pin, Mesh *pm) {
   int &ks = indcs.ks;
   MeshBlockPack *pmbp = pm->pmb_pack;
   auto &size = pmbp->pmb->mb_size;
+  auto csys = pmbp->pcoord->coord_system;
 
   // compute errors for Hydro  -----------------------------------------------------------
   if (pmbp->phydro != nullptr) {
@@ -858,21 +861,31 @@ void ProblemGenerator::OutputErrors(ParameterInput *pin, Mesh *pm) {
       k += ks;
       j += js;
 
-      Real vol = size.d_view(m).dx1*size.d_view(m).dx2*size.d_view(m).dx3;
+      // #405: true cell volume (cylindrical 1/2(r_+^2 - r_-^2) dphi dz), so the L1 norm
+      // is the volume-weighted error; Cartesian dx1*dx2*dx3, byte-identical.
+      Real vol = ActiveCellVolume(csys, size.d_view(m).dx1, size.d_view(m).dx2,
+                                  size.d_view(m).dx3, i - is, nx1,
+                                  size.d_view(m).x1min, size.d_view(m).x1max);
+      // L-infty keeps its pre-#405 meaning, max|du| dx1*dx2*dx3/(Lx1*Lx2*Lx3), i.e.
+      // max|du|/N on a uniform mesh, so an axis-cell error is not shrunk by its small
+      // cylindrical volume: wmax rescales the volume-weighted terms back (exactly 1 in
+      // Cartesian, byte-identical).
+      Real wmax = (csys == CoordSystem::cartesian) ? 1.0 :
+          size.d_view(m).dx1*size.d_view(m).dx2*size.d_view(m).dx3/vol;
 
       // conserved variables:
       array_sum::GlobalSum evars;
       evars.the_array[IDN] = vol*fabs(u0_(m,IDN,k,j,i) - u1_(m,IDN,k,j,i));
-      max_err = fmax(max_err, evars.the_array[IDN]);
+      max_err = fmax(max_err, wmax*evars.the_array[IDN]);
       evars.the_array[IM1] = vol*fabs(u0_(m,IM1,k,j,i) - u1_(m,IM1,k,j,i));
-      max_err = fmax(max_err, evars.the_array[IM1]);
+      max_err = fmax(max_err, wmax*evars.the_array[IM1]);
       evars.the_array[IM2] = vol*fabs(u0_(m,IM2,k,j,i) - u1_(m,IM2,k,j,i));
-      max_err = fmax(max_err, evars.the_array[IM2]);
+      max_err = fmax(max_err, wmax*evars.the_array[IM2]);
       evars.the_array[IM3] = vol*fabs(u0_(m,IM3,k,j,i) - u1_(m,IM3,k,j,i));
-      max_err = fmax(max_err, evars.the_array[IM3]);
+      max_err = fmax(max_err, wmax*evars.the_array[IM3]);
       if (is_ideal_) {
         evars.the_array[IEN] = vol*fabs(u0_(m,IEN,k,j,i) - u1_(m,IEN,k,j,i));
-        max_err = fmax(max_err, evars.the_array[IEN]);
+        max_err = fmax(max_err, wmax*evars.the_array[IEN]);
       }
 
       // fill rest of the_array with zeros, if narray < NREDUCTION_VARIABLES
@@ -922,38 +935,48 @@ void ProblemGenerator::OutputErrors(ParameterInput *pin, Mesh *pm) {
       k += ks;
       j += js;
 
-      Real vol = size.d_view(m).dx1*size.d_view(m).dx2*size.d_view(m).dx3;
+      // #405: true cell volume (cylindrical 1/2(r_+^2 - r_-^2) dphi dz), so the L1 norm
+      // is the volume-weighted error; Cartesian dx1*dx2*dx3, byte-identical.
+      Real vol = ActiveCellVolume(csys, size.d_view(m).dx1, size.d_view(m).dx2,
+                                  size.d_view(m).dx3, i - is, nx1,
+                                  size.d_view(m).x1min, size.d_view(m).x1max);
+      // L-infty keeps its pre-#405 meaning, max|du| dx1*dx2*dx3/(Lx1*Lx2*Lx3), i.e.
+      // max|du|/N on a uniform mesh, so an axis-cell error is not shrunk by its small
+      // cylindrical volume: wmax rescales the volume-weighted terms back (exactly 1 in
+      // Cartesian, byte-identical).
+      Real wmax = (csys == CoordSystem::cartesian) ? 1.0 :
+          size.d_view(m).dx1*size.d_view(m).dx2*size.d_view(m).dx3/vol;
 
       // conserved variables:
       array_sum::GlobalSum evars;
       evars.the_array[IDN] = vol*fabs(u0_(m,IDN,k,j,i) - u1_(m,IDN,k,j,i));
-      max_err = fmax(max_err, evars.the_array[IDN]);
+      max_err = fmax(max_err, wmax*evars.the_array[IDN]);
       evars.the_array[IM1] = vol*fabs(u0_(m,IM1,k,j,i) - u1_(m,IM1,k,j,i));
-      max_err = fmax(max_err, evars.the_array[IM1]);
+      max_err = fmax(max_err, wmax*evars.the_array[IM1]);
       evars.the_array[IM2] = vol*fabs(u0_(m,IM2,k,j,i) - u1_(m,IM2,k,j,i));
-      max_err = fmax(max_err, evars.the_array[IM2]);
+      max_err = fmax(max_err, wmax*evars.the_array[IM2]);
       evars.the_array[IM3] = vol*fabs(u0_(m,IM3,k,j,i) - u1_(m,IM3,k,j,i));
-      max_err = fmax(max_err, evars.the_array[IM3]);
+      max_err = fmax(max_err, wmax*evars.the_array[IM3]);
       if (is_ideal_) {
         evars.the_array[IEN] = vol*fabs(u0_(m,IEN,k,j,i) - u1_(m,IEN,k,j,i));
-        max_err = fmax(max_err, evars.the_array[IEN]);
+        max_err = fmax(max_err, wmax*evars.the_array[IEN]);
       }
 
       // cell-centered B
       Real bcc0 = 0.5*(b0_.x1f(m,k,j,i) + b0_.x1f(m,k,j,i+1));
       Real bcc1 = 0.5*(b1_.x1f(m,k,j,i) + b1_.x1f(m,k,j,i+1));
       evars.the_array[bindx] = vol*fabs(bcc0 - bcc1);
-      max_err = fmax(max_err, evars.the_array[IEN+1]);
+      max_err = fmax(max_err, wmax*evars.the_array[IEN+1]);
 
       bcc0 = 0.5*(b0_.x2f(m,k,j,i) + b0_.x2f(m,k,j+1,i));
       bcc1 = 0.5*(b1_.x2f(m,k,j,i) + b1_.x2f(m,k,j+1,i));
       evars.the_array[bindx+1] = vol*fabs(bcc0 - bcc1);
-      max_err = fmax(max_err, evars.the_array[IEN+2]);
+      max_err = fmax(max_err, wmax*evars.the_array[IEN+2]);
 
       bcc0 = 0.5*(b0_.x3f(m,k,j,i) + b0_.x3f(m,k+1,j,i));
       bcc1 = 0.5*(b1_.x3f(m,k,j,i) + b1_.x3f(m,k+1,j,i));
       evars.the_array[bindx+2] = vol*fabs(bcc0 - bcc1);
-      max_err = fmax(max_err, evars.the_array[IEN+3]);
+      max_err = fmax(max_err, wmax*evars.the_array[IEN+3]);
 
       // fill rest of the_array with zeros, if narray < NREDUCTION_VARIABLES
       for (int n=nvars; n<NREDUCTION_VARIABLES; ++n) {
@@ -976,12 +999,15 @@ void ProblemGenerator::OutputErrors(ParameterInput *pin, Mesh *pm) {
   MPI_Allreduce(MPI_IN_PLACE, &linfty_err, 1, MPI_ATHENA_REAL, MPI_MAX, MPI_COMM_WORLD);
 #endif
 
-  // normalize errors by number of cells
-  Real vol=  (pmbp->pmesh->mesh_size.x1max - pmbp->pmesh->mesh_size.x1min)
-            *(pmbp->pmesh->mesh_size.x2max - pmbp->pmesh->mesh_size.x2min)
-            *(pmbp->pmesh->mesh_size.x3max - pmbp->pmesh->mesh_size.x3min);
+  // normalize errors by the total mesh volume (#405: in cylindrical the annular-sector
+  // volume 1/2(r_max^2 - r_min^2)*dphi*dz = the sum of the cell volumes above; Cartesian
+  // the same product as before, byte-identical)
+  auto &msz = pmbp->pmesh->mesh_size;
+  Real vol = CellVolume(csys, msz.x1max - msz.x1min, msz.x2max - msz.x2min,
+                        msz.x3max - msz.x3min, msz.x1min, msz.x1max);
   for (int i=0; i<nprev; ++i) l1_err[i] = l1_err[i]/vol;
-  linfty_err /= vol;
+  // L-infty: normalised by the coordinate box (Lx1*Lx2*Lx3), its pre-#405 definition
+  linfty_err /= (msz.x1max - msz.x1min)*(msz.x2max - msz.x2min)*(msz.x3max - msz.x3min);
 
   // compute rms error
   Real rms_err = 0.0;

@@ -44,20 +44,12 @@ void CheckReductionColumns(int nhist) {
 
 //----------------------------------------------------------------------------------------
 //! #401: volume of active cell i (ii = i - is) for the conserved totals.  The history
-//! columns are volume integrals sum_cells U dV, so dV must be the cell volume of the
-//! coordinate system that the update conserves (CellVolume, ADR-0004): Cartesian
-//! dx1*dx2*dx3 (the same expression and operation order as before, so Cartesian output
-//! is byte-identical); cylindrical 1/2(r_+^2 - r_-^2)*dphi*dz, the annular-sector volume
-//! (in the (r,z) mode nx2 = 1 and dx2 = x2max - x2min is the azimuthal extent of the one
-//! cell).  The radii are computed only off the Cartesian path, as in mhd_update.cpp.
+//! columns are volume integrals sum_cells U dV, so dV is the cell volume of the
+//! coordinate system the update conserves (ActiveCellVolume, coord_geometry.hpp;
+//! Cartesian output byte-identical).
 KOKKOS_INLINE_FUNCTION
 Real HistCellVolume(CoordSystem csys, const RegionSize &sz, int ii, int nx1) {
-  Real rm = 0.0, rp = 0.0;
-  if (csys != CoordSystem::cartesian) {
-    rm = LeftEdgeX(ii,   nx1, sz.x1min, sz.x1max);
-    rp = LeftEdgeX(ii+1, nx1, sz.x1min, sz.x1max);
-  }
-  return CellVolume(csys, sz.dx1, sz.dx2, sz.dx3, rm, rp);
+  return ActiveCellVolume(csys, sz.dx1, sz.dx2, sz.dx3, ii, nx1, sz.x1min, sz.x1max);
 }
 }  // namespace
 

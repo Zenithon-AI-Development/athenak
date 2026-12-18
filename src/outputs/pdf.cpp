@@ -26,6 +26,7 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <utility>
 
 #include "athena.hpp"
 #include "globals.hpp"
@@ -34,6 +35,8 @@
 #include "hydro/hydro.hpp"
 #include "mhd/mhd.hpp"
 #include "z4c/z4c.hpp"
+#include "coordinates/coord_geometry.hpp"
+#include "coordinates/coordinates.hpp"
 #include "outputs.hpp"
 
 // ScatterView is not part of Kokkos core interface
@@ -192,6 +195,7 @@ void PDFOutput::LoadOutputData(Mesh *pm) {
 
   // capture class variables for kernel
   auto &size = pm->pmb_pack->pmb->mb_size;
+  auto csys = pm->pmb_pack->pcoord->coord_system;
 
   // loop over all MeshBlocks in this pack
   auto &indcs = pm->pmb_pack->pmesh->mb_indcs;
@@ -203,15 +207,22 @@ void PDFOutput::LoadOutputData(Mesh *pm) {
   auto scatter = pdf_data.scatter_result;
 
   int nmb = pm->pmb_pack->nmb_thispack;
+  int nx1_act = indcs.nx1;   // active cells along x1 (for the cell radii, #405)
+  // extents of the cell-centred arrays (a collapsed direction has one cell, no ghosts):
+  // copying a 2-D/1-D field into a buffer padded in the collapsed direction aborted the
+  // deep_copy (extent mismatch), e.g. in the (r,z) mode (#405)
   int nx1 = indcs.nx1 + 2*indcs.ng;
-  int nx2 = indcs.nx2 + 2*indcs.ng;
-  int nx3 = indcs.nx3 + 2*indcs.ng;
+  int nx2 = (indcs.nx2 > 1) ? (indcs.nx2 + 2*indcs.ng) : 1;
+  int nx3 = (indcs.nx3 > 1) ? (indcs.nx3 + 2*indcs.ng) : 1;
 
   // Copy MeshBlock data from host to device
   DvceArray5D<Real> outvars_device("outvars_device", outvars.size(), nmb, nx3, nx2, nx1);
+  // only the nmb MeshBlocks of this pack: under AMR the physics arrays are allocated for
+  // nmb_maxperrank blocks, and copying all of them aborted the deep_copy (#405)
   for (std::size_t i = 0; i < outvars.size(); ++i) {
       auto d_slice = Kokkos::subview(*(outvars[i].data_ptr),
-      Kokkos::ALL(), outvars[i].data_index, Kokkos::ALL(), Kokkos::ALL(), Kokkos::ALL());
+      std::make_pair(0, nmb), outvars[i].data_index, Kokkos::ALL(), Kokkos::ALL(),
+      Kokkos::ALL());
       auto d_target_slice = Kokkos::subview(outvars_device, i,
       Kokkos::ALL(), Kokkos::ALL(), Kokkos::ALL(), Kokkos::ALL());
       Kokkos::deep_copy(d_target_slice, d_slice);
@@ -278,7 +289,12 @@ void PDFOutput::LoadOutputData(Mesh *pm) {
       }
     }
     auto res = scatter.access();
-    Real weight = size.d_view(m).dx1*size.d_view(m).dx2*size.d_view(m).dx3;
+    // #405: weight by the true cell volume (cylindrical 1/2(r_+^2 - r_-^2) dphi dz) so
+    // the volume- and mass-weighted pdfs are physical; Cartesian dx1*dx2*dx3,
+    // byte-identical.
+    Real weight = ActiveCellVolume(csys, size.d_view(m).dx1, size.d_view(m).dx2,
+                                   size.d_view(m).dx3, i - is, nx1_act,
+                                   size.d_view(m).x1min, size.d_view(m).x1max);
     weight *= mass_weighted == false
               ? 1.0
               : u0_(m, IDN, k, j, i);
