@@ -58,24 +58,22 @@ Real KappaTemp(Real temp, Real ceiling) {
 // Note that the coefficient of thermal conduction, kappa, corresponds to conductivity,
 // not diffusivity. This is different from the coefficient used in Athena++.
 
-Conduction::Conduction(std::string block, MeshBlockPack *pp, ParameterInput *pin) :
+Conduction::Conduction(std::string block, MeshBlockPack *pp, ParameterInput *pin,
+                       const EOS_Data &eos) :
   pmy_pack(pp) {
-  // Check that EOS is ideal
-  if (pmy_pack->phydro != nullptr) {
-    const bool &is_ideal = pmy_pack->phydro->peos->eos_data.is_ideal;
-    if (is_ideal == false) {
-      std::cout << "### FATAL ERROR in "<< __FILE__ <<" at line " << __LINE__ << std::endl
-                << "Thermal conduction only works for ideal gas" << std::endl;
-      std::exit(EXIT_FAILURE);
-    }
-  }
-  if (pmy_pack->pmhd != nullptr) {
-    const bool &is_ideal = pmy_pack->pmhd->peos->eos_data.is_ideal;
-    if (is_ideal == false) {
-      std::cout << "### FATAL ERROR in "<< __FILE__ <<" at line " << __LINE__ << std::endl
-                << "Thermal conduction only works for ideal gas" << std::endl;
-      std::exit(EXIT_FAILURE);
-    }
+  // #380: thermal conduction carries heat, so it needs an energy equation and the
+  // ideal-gas temperature T = (gamma-1) e/rho used by the heat flux and the time step.
+  // The check reads the EOS of the module being built (`eos`, passed in by the Hydro /
+  // MHD constructor).  It used to read pmy_pack->phydro / pmhd, which are still null
+  // while that constructor runs (or point to the other fluid in ion-neutral runs), so
+  // it never fired: an isothermal run took the time step from gamma - 1 (not set) and
+  // read the energy of a fluid without one (negative or garbage dt, or a crash).
+  if (!eos.is_ideal) {
+    std::cout << "### FATAL ERROR in "<< __FILE__ <<" at line " << __LINE__ << std::endl
+              << "<" << block << "> conductivity / tdep_conductivity: thermal conduction"
+              << " needs an ideal-gas EOS with an energy equation (eos = ideal); this"
+              << " EOS has none (isothermal) or no ideal-gas temperature" << std::endl;
+    std::exit(EXIT_FAILURE);
   }
 
   // Read parameters for thermal conduction (if any)

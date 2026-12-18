@@ -189,7 +189,7 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
   // Thermal conduction (only constructed if needed)
   if (pin->DoesParameterExist("mhd","conductivity") ||
       pin->DoesParameterExist("mhd","tdep_conductivity")) {
-    pcond = new Conduction("mhd", ppack, pin);
+    pcond = new Conduction("mhd", ppack, pin, peos->eos_data);
   } else {
     pcond = nullptr;
   }

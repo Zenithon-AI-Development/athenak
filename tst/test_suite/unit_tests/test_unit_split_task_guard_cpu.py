@@ -10,9 +10,11 @@ radiation task lists call Hydro::Fluxes, which skips the explicit heat flux when
 did not run at all and nothing said so.  The run must now stop at start-up with a FATAL
 that names the setting.  Legs (suite binary, built-in pgens):
   1. ion-neutral C-shock (tst/inputs/cshock.athinput) + <hydro> conductivity with the
-     split on -> FATAL naming conduction_operator_split; control: the deck with the
-     split off and no conductivity runs (the deck is isothermal, where explicit
-     conduction is undefined, #380);
+     split on -> FATAL; control: the deck with the split off and no conductivity runs.
+     The deck is isothermal, where conduction is undefined, so since #380 the
+     Conduction constructor refuses it first (test_unit_conduction_eos_guard_cpu.py);
+     the #369 split guard itself is covered by leg 2 (the cshock pgen needs an
+     isothermal EOS, so no ion-neutral deck can reach it with conduction on);
   2. radiation + hydro linear wave (tst/inputs/lwave_rad.athinput) + conductivity with
      the split on -> FATAL; control: the same with the split off runs (the guard does
      not refuse explicit conduction);
@@ -33,6 +35,7 @@ import os
 import subprocess
 
 GUARD_HYDRO = "conduction_operator_split = true is only supported for pure Hydro"
+GUARD_COND_EOS = "thermal conduction needs an ideal-gas EOS with an energy equation"
 GUARD_MHD = "<mhd> operator-split physics"
 GUARD_MRAD_STRANG = "<mhd> mrad_coupling is a Strang-branch task: set strang_split=true"
 GUARD_MRAD_FLD = "<mhd> mrad_coupling requires fld_operator_split=true"
@@ -79,7 +82,7 @@ def _expect_runs(deck, extra=()):
     assert rc == 0, f"{deck}: control run failed (rc={rc}):\n{out[-2000:]}"
 
 
-def _conduction_pair(src, control_kappa=True):
+def _conduction_pair(src, control_kappa=True, message=GUARD_HYDRO):
     """The split on is refused; the control (split off) runs.  The ion-neutral C-shock
     deck is isothermal, where a conductivity has no meaning (the explicit conduction
     time step is undefined there), so its control leaves the conductivity out."""
@@ -88,12 +91,13 @@ def _conduction_pair(src, control_kappa=True):
     ctl = {"conduction_operator_split": "false"}
     if control_kappa:
         ctl = {"conductivity": "0.01", **ctl}
-    _expect_refused(on, GUARD_HYDRO)
+    _expect_refused(on, message)
     _expect_runs(_deck(src, "hydro", ctl))
 
 
 def test_ion_neutral_hydro_conduction_split_refused():
-    _conduction_pair("inputs/cshock.athinput", control_kappa=False)
+    _conduction_pair("inputs/cshock.athinput", control_kappa=False,
+                     message=GUARD_COND_EOS)
 
 
 def test_radiation_hydro_conduction_split_refused():
