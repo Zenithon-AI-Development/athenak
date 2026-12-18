@@ -201,6 +201,12 @@ class MeshBoundaryValuesCC : public MeshBoundaryValues {
   // installed as coarse_physical_bcs.
   void FillCoarsePhysicalZeroGradient(DvceArray5D<Real> &ca, Real ix1_value = -1.0,
                                       int dlo = 0, int dhi = -1);
+  // #411: the same fill on the FINE array `a` (all ng ghost layers), for variables
+  // vlo..vhi (vhi < 0 => all).  The explicit parabolic operators call it after
+  // SyncParabolicGhosts, so a corner or edge ghost where a physical face meets a block
+  // face takes the zero-gradient (or Dirichlet) value of the exchanged ghost next to it.
+  void FillPhysicalZeroGradient(DvceArray5D<Real> &a, bool coarse, Real ix1_value = -1.0,
+                                int dlo = 0, int dhi = -1, int vlo = 0, int vhi = -1);
 
   // functions to prolongate conserved and primitive CC variables
   void FillCoarseInBndryCC(DvceArray5D<Real> &a, DvceArray5D<Real> &ca,

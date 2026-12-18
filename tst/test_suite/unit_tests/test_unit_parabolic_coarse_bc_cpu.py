@@ -14,6 +14,10 @@ coarser neighbour equals the min-mod prolongation with that coarse BC (slope 0 a
 insulated face; for the Dirichlet legs, whose linear field has f(x1min) = e_src, the
 exact linear field).  Red before #396: the coarse ghosts keep the stale value, and the
 fine ghosts next to the inner x1 face take the stale slope.
+#411: (C) every fine ghost across a physical face, corner and edge ghosts where a physical
+face meets a block face included, holds the operator's physical fill of the exchanged (or
+active) cell next to it.  Also run on the uniform multi-block mesh (refinement = none),
+where only (C) applies.  Red before #411 at those corner/edge ghosts (they kept u(is,js)).
 
 Oracle: Layer 1 -- analytic.  Closed-form linear field; the coarse-level BC rules of each
 operator's ApplyBoundary (as Athena++ ApplyPhysicalBoundariesOnCoarseLevel, Stone et al.
@@ -31,6 +35,12 @@ NAME = "parabolic_coarse_bc_test"
 DECK = os.path.join("inputs", "unit_tests", "parabolic_coarse_bc_test.athinput")
 ARGS_3D = ["mesh/nx3=16", "meshblock/nx3=4", "mesh/nx1=16", "meshblock/nx1=4",
            "mesh/nx2=16", "meshblock/nx2=4"]
+# #411: the same legs on the uniform multi-block mesh (no refined bands), check (C) only
+ARGS_UNI = ["mesh_refinement/refinement=none", "problem/uniform=true"]
+ARGS_PER2 = ["mesh/ix2_bc=periodic", "mesh/ox2_bc=periodic"]
+CASES = [[], ARGS_3D, ARGS_UNI, ARGS_3D + ARGS_UNI, ARGS_UNI + ARGS_PER2,
+         ["mesh/nghost=4"]]
+IDS = ["2d", "3d", "2d_uniform", "3d_uniform", "2d_uniform_periodic_x2", "2d_ng4"]
 
 
 def run(args, nranks=0):
@@ -54,6 +64,6 @@ def run(args, nranks=0):
         os.chdir(original_dir)
 
 
-@pytest.mark.parametrize("args", [[], ARGS_3D], ids=["2d", "3d"])
+@pytest.mark.parametrize("args", CASES, ids=IDS)
 def test_parabolic_coarse_bc(args):
     run(args)
