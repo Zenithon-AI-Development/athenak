@@ -20,7 +20,8 @@
 
 class Conduction {
  public:
-  Conduction(std::string block, MeshBlockPack *pp, ParameterInput *pin);
+  Conduction(std::string block, MeshBlockPack *pp, ParameterInput *pin,
+             const EOS_Data &eos);
   ~Conduction();
 
   // data

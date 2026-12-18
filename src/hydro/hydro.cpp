@@ -83,7 +83,7 @@ Hydro::Hydro(MeshBlockPack *ppack, ParameterInput *pin) :
   // Thermal conduction (if requested in input file)
   if (pin->DoesParameterExist("hydro","conductivity") ||
       pin->DoesParameterExist("hydro","tdep_conductivity")) {
-    pcond = new Conduction("hydro", ppack, pin);
+    pcond = new Conduction("hydro", ppack, pin, peos->eos_data);
     // Optionally advance conduction operator-split via the RKL2 STS integrator (ADR-0001)
     // instead of fusing it into the hyperbolic flux.  Read only when conduction is on, so
     // existing inputs are untouched (the param is not added otherwise).
