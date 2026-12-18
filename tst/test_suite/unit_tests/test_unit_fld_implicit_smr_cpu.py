@@ -225,6 +225,7 @@ def test_fld_implicit_smr():
         ("2d fine->coarse picard", DECK_SMR, m2, "0.74",
          ["problem/npicard=3", "problem/picard_tol=0"], False),
     ]
+    resolves = 0
     for label, deck, args, xf, extra, neg in crossings:
         for cf, cfl in ((QUADU, "quadratic_unlimited"),) + CLOSURES:
             if cfl == "two_point" and "cold" in label:
@@ -246,10 +247,18 @@ def test_fld_implicit_smr():
             else:
                 if neg and cfl == "quadratic":
                     assert v["cf_switched"] > 0, f"{label}: the limiter did nothing"
+                if cfl == "quadratic":
+                    resolves += v["cf_resolves"]
+                if "picard" in label:
+                    assert v["picard_passes"] == 3, \
+                        f"{label}: {v['picard_passes']} Picard passes"
                 assert v["floor_injected"] == 0.0, \
                     f"{cfl} {label}: E went negative (floor energy " \
                     f"{v['floor_injected']})"
                 assert v["cf_unsettled"] == 0, f"{label}: limiter did not settle"
+    # coverage: the re-check on the solution must have forced re-solves somewhere (the
+    # re-solve path reuses the preconditioner), measured 4 + 2 in the 2D/(r,z) cases
+    assert resolves > 0, "no crossing case exercised the limiter re-solve"
 
     # (f) multigrid on the composite mesh (two_point, PCG): iteration exponent below 1/2
     # (the midpoint of the Jacobi-PCG and multigrid predictions, as

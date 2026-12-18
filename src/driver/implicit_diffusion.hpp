@@ -205,7 +205,7 @@ class ImplicitDiffusionSolver {
   bool quad_cf_;              // multilevel mesh with a quadratic closure (BiCGStab)
   bool cf_limit_;             // cf_interp = quadratic: limited (per-ghost fallback)
   DvceArray5D<Real> cflim_;   // per fine ghost: 1 quadratic, 0 two-point, -1 not a ghost
-  int64_t cf_ghosts_ = 0, cf_switched_ = 0;   // summed over the Linearise calls
+  int64_t cf_ghosts_ = 0, cf_switched_ = 0;   // per step: ghosts, distinct switches
   int cf_mode_ = 0;           // FillGhosts: limiter mode of QuadraticCoarseGhosts
   Real cf_noise_ = 0.0;       // limiter: solver noise tol S of the tested field
   bool cf_keep_ = false;      // Picard pass > 0: keep the step's marks (only tighten)

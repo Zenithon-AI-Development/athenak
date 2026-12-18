@@ -154,10 +154,12 @@ ImplicitMG::ImplicitMG(MeshBlockPack *pp, int nu) : pmy_pack(pp), nu_(nu), nbot_
     int nmb_max = nmb;
     MPI_Allreduce(MPI_IN_PLACE, &nmb_max, 1, MPI_INT, MPI_MAX, comm_);
     if ((multilevel_ ? 24 : 6)*nmb_max > tag_ub) {
-      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
-                << std::endl << "multigrid halo tags exceed MPI_TAG_UB (" << tag_ub
-                << "): too many MeshBlocks on rank " << me << std::endl;
-      MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);   // this rank only: stop all ranks
+      if (me == 0) {
+        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                  << std::endl << "multigrid halo tags exceed MPI_TAG_UB (" << tag_ub
+                  << "): up to " << nmb_max << " MeshBlocks on a rank" << std::endl;
+      }
+      MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);   // every rank sees the same nmb_max
     }
   }
 #endif
