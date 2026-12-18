@@ -143,6 +143,10 @@ class ResistiveBphiOperator : public parabolic::ParabolicOperator {
   void SetOuterVacuumGhosts(bool on) { outer_vacuum_ = on; }
   //! \brief outer-x1 ghost values (nmb, 1, n3, n2, ng); index g = ghost layer ie+1+g.
   DvceArray5D<Real> &outer_ghost() { return outer_ghost_; }
+  //! \brief #295: inner-x1 ghost values (nmb, 1, n3, n2, ng); g = ghost layer is-1-g.
+  //! Used (with driven ghosts on) only where the inner face is a user (driven) boundary
+  //! at x1min > 0 (an annulus); the r = 0 axis keeps the antisymmetric ghost.
+  DvceArray5D<Real> &inner_ghost() { return inner_ghost_; }
 
   static constexpr int IBPHI = 0;   // component slot holding B_phi in the field array
 
@@ -184,6 +188,7 @@ class ResistiveBphiOperator : public parabolic::ParabolicOperator {
   bool driven_outer_ = false;
   bool outer_vacuum_ = false;
   DvceArray5D<Real> outer_ghost_;
+  DvceArray5D<Real> inner_ghost_;   // #295: annulus inner-x1 ghost (from b0)
 };
 
 #endif  // DIFFUSION_RESISTIVE_BPHI_OPERATOR_HPP_

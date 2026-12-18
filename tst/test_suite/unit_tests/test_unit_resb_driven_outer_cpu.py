@@ -20,11 +20,17 @@ current core (eta = 0) inside a vacuum field B = C a^2/r whose eta is large and 
 test; the old ghost drains 0.22 of the outer field).  Also checks the nocurrent
 (vacuum) mode ghost B(ie) r_ie/r_g, and that resb_deposit_heat with a driven (user)
 outer face is refused unless the #280 face split (local eta J^2) is on.
+#295 item 3: the same legs on an annulus (x1min = 0.25, user inner face filled with the
+profile): the coupled operator must take b0's inner ghost; the old antisymmetric (axis)
+ghost pins B_phi = 0 at r_min and drains the inner cells.
 References: closed form (steady uniform-current Z-pinch field; current-free
 1/r field).
 """
 
 # Modules
+import os
+import subprocess
+
 import test_suite.testutils as testutils
 
 
@@ -58,3 +64,54 @@ def test_deposit_face_split_allowed():
         args=["mhd/resb_deposit_heat=true", "mhd/resb_heat_face_split=true"],
     )
     assert passed, "deposit + face split with a driven outer face reported a failure"
+
+
+ANNULUS = ["mesh/x1min=0.25", "mesh/nx1=48", "mesh/ix1_bc=user"]
+
+
+def test_annulus():
+    """#295 item 3: on an annulus (x1min > 0, user inner face) the coupled operator takes
+    its inner ghost from b0 too; the antisymmetric (axis) ghost would drain r_min."""
+    passed = testutils.run_unit_test(
+        "resb_driven_outer_test", args=ANNULUS + ["meshblock/nx1=48"]
+    )
+    assert passed, "resb_driven_outer_test (annulus) reported a failing check"
+
+
+def test_annulus_radial_blocks():
+    """#295 item 3 on four radial MeshBlocks."""
+    passed = testutils.run_unit_test(
+        "resb_driven_outer_test", args=ANNULUS + ["meshblock/nx1=12"]
+    )
+    assert passed, "resb_driven_outer_test (annulus, 4 blocks) failed a check"
+
+
+def test_annulus_deposit_refused():
+    """#295: the per-cell deposit is refused for a driven inner face on an annulus too.
+    The outer face is made non-driven so only the inner face can trigger it, and the
+    FATAL text is checked (a failing physics check would also give a nonzero exit)."""
+    assert testutils.run_unit_test(
+        "resb_driven_outer_test", args=ANNULUS + ["meshblock/nx1=48"]
+    ), "annulus leg (build) failed"
+    exe = os.path.join(testutils.unit_build_dir("resb_driven_outer_test"), "src",
+                       "athena")
+    deck = os.path.join(testutils._repo_root(), "inputs", "unit_tests",
+                        "resb_driven_outer_test.athinput")
+    out = subprocess.run(
+        [exe, "-i", deck] + ANNULUS
+        + ["meshblock/nx1=48", "mesh/ox1_bc=outflow", "mhd/resb_deposit_heat=true"],
+        capture_output=True, text=True, errors="replace", check=False,
+    )
+    assert out.returncode != 0, "deposit with a driven annulus inner face must fail"
+    assert "(annulus inner-x1 face)" in out.stdout, \
+        f"expected the annulus inner-x1 FATAL:\n{out.stdout[-1500:]}"
+
+
+def test_annulus_deposit_face_split_allowed():
+    """#295: with the #280 face split the deposit is allowed on the annulus."""
+    passed = testutils.run_unit_test(
+        "resb_driven_outer_test",
+        args=ANNULUS + ["meshblock/nx1=48", "mhd/resb_deposit_heat=true",
+                        "mhd/resb_heat_face_split=true"],
+    )
+    assert passed, "annulus deposit + face split reported a failure"
