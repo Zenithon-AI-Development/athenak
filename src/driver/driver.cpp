@@ -19,6 +19,7 @@
 #include "outputs/outputs.hpp"
 #include "hydro/hydro.hpp"
 #include "mhd/mhd.hpp"
+#include "diffusion/aniso_conduction_operator.hpp"
 #include "z4c/z4c.hpp"
 #include "dyn_grmhd/dyn_grmhd.hpp"
 #include "ion-neutral/ion-neutral.hpp"
@@ -318,6 +319,15 @@ void Driver::ExecuteTaskList(Mesh *pm, std::string tl, int stage) {
 void Driver::Initialize(Mesh *pmesh, ParameterInput *pin, Outputs *pout, bool res_flag) {
   //---- Step 1.  Set conserved variables in ghost zones for all physics
   InitBoundaryValuesAndPrimitives(pmesh);
+
+  //---- Step 1b.  #395: warn if two-temperature anisotropic conduction (tabulated EOS)
+  // starts in cells below 1 eV with table Zbar < 1 (the owner's operating floor; no
+  // electron-neutral collisions).  Fresh starts only; read-only; a no-op unless that
+  // operator is on.
+  if (!res_flag && pmesh->pmb_pack->pmhd != nullptr &&
+      pmesh->pmb_pack->pmhd->pacond_op != nullptr) {
+    (void) pmesh->pmb_pack->pmhd->pacond_op->WarnColdTwoTempStart();
+  }
 
   //---- Step 2.  Compute time step (if problem involves time evolution)
   hydro::Hydro *phydro = pmesh->pmb_pack->phydro;

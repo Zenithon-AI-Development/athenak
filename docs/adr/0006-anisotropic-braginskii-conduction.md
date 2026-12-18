@@ -45,3 +45,19 @@ shared speed as the default (byte-identical), and add `acond_vfs_ion` for the io
 electron one, so a run that wants the ions capped sets it about that much smaller; it does not
 touch `e_ele`. Where `e_ion` is not a
 resolved positive share of `e_int` (below 1e-8, subtraction noise) the ions do not conduct.
+
+**Limits (#395) -- two-temperature conduction at the cold edge of a tabulated EOS.** Owner decision
+(2026-12-18): no electron-neutral collision model for now; decks that turn on `acond_ele_energy` with
+a tabulated EOS start every cell at T ≥ 1 eV (including the minimum of a temperature seed). Reason:
+κ_e is Spitzer-Braginskii, κ_e ∝ γ₀ T_e^{5/2}/(Z lnΛ) once n_e = Z n_i cancels (Braginskii 1965),
+evaluated at the fixed calibration Z, while the explicit-dt bound uses the table c_v,e, which
+vanishes with the table Z̄ (Be at 0.2 eV: Z̄ = 2.1e-14, c_v,e = 5.3e-7 J/g/eV). The two disagree
+wherever Z̄ < 1 (on Be up to ~10 eV at solid density), but the stiffness blows up below ~1 eV (B2
+Stage-2 deck 30-150x slower at 0.2 eV than at 1 eV), so 1 eV is an operating floor chosen for cost,
+not a validity boundary. Switching κ_e to the table Z̄ makes it worse (diffusivity ∝ 1/Z̄²; with
+γ₀ fixed at 3.1616 by default, or the #311 γ₀(Z) clamped at Z = 1, κ_e ∝ 1/Z̄ for Z̄ < 1): the
+physical κ_e → 0 comes from electron-neutral scattering (e.g. Lee & More 1984, Desjarlais 2001), a
+material model (#278). At a fresh start the code prints a WARNING naming #395 when two-T conduction
+on a tabulated EOS starts any cell below 1 eV with Z̄ < 1 (`WarnColdTwoTempStart`); the ideal-EOS
+path has a fixed Z and a constant c_v,e and is not checked. Numbers and tests: docs/verification.md,
+"Operating limit".

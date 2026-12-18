@@ -68,6 +68,8 @@
 // zero-gradient fill); internal/periodic block faces are NOT zeroed, so heat conducts
 // across them.
 
+#include <cstdint>
+
 #include "athena.hpp"
 #include "driver/parabolic_operator.hpp"
 #include "diffusion/braginskii_transport.hpp"
@@ -342,6 +344,19 @@ class AnisotropicConductionOperator : public parabolic::ParabolicOperator {
   //! \brief Forward-Euler stability dt for the (parallel) anisotropic conduction of the
   //! current state (kappa_par is the most restrictive coefficient).
   Real ExplicitStableDt() override;
+
+  //! \brief #395: start-up check of the two-temperature, tabulated (eos_aware) operator.
+  //!  Counts the active cells whose electron temperature is below kColdEdgeTeV AND whose
+  //!  table Zbar(rho, T_e) is below 1, sums over ranks, and prints one WARNING on rank 0
+  //!  if any cell is flagged (the regime is outside this operator's validity; see
+  //!  ADR-0006 "Limits" and docs/verification.md).  Silent, and returns 0, when the gate
+  //!  is off (single-T or ideal EOS) or no cell is flagged.  Reads only; changes nothing.
+  //!  Returns the global number of flagged cells.
+  std::int64_t WarnColdTwoTempStart();
+  //! #395: the operating floor for two-temperature conduction with a tabulated EOS
+  //! (owner decision on #395, 2026-12-18: decks with two-T conduction start at
+  //! T >= 1 eV).
+  static constexpr Real kColdEdgeTeV = 1.0;
 
   //! \brief Zero-gradient (insulated) ghost-zone refresh for the operator-split substeps.
   void ApplyBoundary(DvceArray5D<Real> &u) override;
