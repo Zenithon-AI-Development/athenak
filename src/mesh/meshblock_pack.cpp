@@ -110,6 +110,10 @@ void MeshBlockPack::AddPhysics(ParameterInput *pin) {
     punit = nullptr;
   }
 
+  // #369: set when an operator-split option is on but the task list of this physics
+  // combination does not run it (checked after the block-combination checks below)
+  bool hydro_split_dropped = false, mhd_split_dropped = false;
+
   // (2) HYDRODYNAMICS
   // Create Hydro physics module.  Create TaskLists only for single-fluid hydro
   // (Note TaskLists stored in MeshBlockPack)
@@ -119,6 +123,8 @@ void MeshBlockPack::AddPhysics(ParameterInput *pin) {
     if (!(pin->DoesBlockExist("mhd")) && !(pin->DoesBlockExist("radiation")) &&
         !(pin->DoesBlockExist("adm")) && !(pin->DoesBlockExist("z4c")) ) {
       phydro->AssembleHydroTasks(tl_map);
+    } else if (phydro->pcond_op != nullptr) {
+      hydro_split_dropped = true;   // #369: refused below, after the block checks
     }
   } else {
     phydro = nullptr;
@@ -132,6 +138,10 @@ void MeshBlockPack::AddPhysics(ParameterInput *pin) {
     if (!(pin->DoesBlockExist("hydro")) && !(pin->DoesBlockExist("radiation")) &&
         !(pin->DoesBlockExist("adm")) && !(pin->DoesBlockExist("z4c")) ) {
       pmhd->AssembleMHDTasks(tl_map);
+    } else if (pmhd->pfld_op != nullptr || pmhd->pmg_op != nullptr ||
+               pmhd->pacond_op != nullptr || pmhd->presb_op != nullptr ||
+               pmhd->eiq_coupling || pmhd->strang_split) {
+      mhd_split_dropped = true;     // #369: refused below, after the block checks
     }
   } else {
     pmhd = nullptr;
@@ -227,6 +237,33 @@ void MeshBlockPack::AddPhysics(ParameterInput *pin) {
   if (pz4c != nullptr || padm != nullptr) {
     pnr = new numrel::NumericalRelativity(this, pin);
     pnr->AssembleNumericalRelativityTasks(tl_map);
+  }
+
+  // #369: refuse operator-split options that the task list would silently drop.  The
+  // split tasks are added only by AssembleHydroTasks / AssembleMHDTasks (pure Hydro /
+  // pure MHD); with the Hydro split on, Hydro::Fluxes also skips the explicit heat flux,
+  // so conduction would not run at all.  The ion-neutral, radiation and GR task lists
+  // never add these tasks.  (The HED sources refuse these combinations in their own
+  // constructor.)  strang_split alone is refused too: it only wraps the split operators.
+  if (hydro_split_dropped) {
+    std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+              << std::endl << "<hydro> conduction_operator_split = true is only "
+              << "supported for pure Hydro (no <mhd>, <ion-neutral>, <radiation>, "
+              << "<adm> or <z4c> block): the task list of this physics combination "
+              << "does not run the split conduction step.  Set "
+              << "conduction_operator_split = false (explicit conduction)."
+              << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
+  if (mhd_split_dropped) {
+    std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+              << std::endl << "<mhd> operator-split physics (fld_operator_split, "
+              << "mgfld_operator_split, acond_operator_split, resb_operator_split, "
+              << "eiq_coupling or strang_split) is only supported for pure MHD (no "
+              << "<hydro>, <ion-neutral>, <radiation>, <adm> or <z4c> block): the task "
+              << "list of this physics combination does not run the split steps."
+              << std::endl;
+    std::exit(EXIT_FAILURE);
   }
 
   // (9) PARTICLES
