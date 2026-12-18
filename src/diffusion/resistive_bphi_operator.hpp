@@ -111,6 +111,12 @@ class ResistiveBphiOperator : public parabolic::ParabolicOperator {
   //! boundary-consistent stencil.
   void ApplyBoundary(DvceArray5D<Real> &u) override;
 
+  //! \brief #371: the same physical fill on the coarse scratch `ca` of an SMR/AMR mesh
+  //! (driven x1 faces from the fine driven ghost stores), so the c/f prolongation next
+  //! to a physical face reads defined coarse ghosts.  Called by SyncParabolicGhosts
+  //! between the coarse exchange and ProlongateCC.  Public: launches device lambdas.
+  void ApplyCoarseBoundary(DvceArray5D<Real> &ca);
+
   //! \brief Local Ohmic heat per unit volume of one super-step (#280): from the field
   //! before/after the step and the stage-weighted mean state `ybar` OperatorSplitStep
   //! returns, deposit each face's time-integrated eta_f J_f^2 loss half to each adjacent

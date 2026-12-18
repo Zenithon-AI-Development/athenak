@@ -69,6 +69,13 @@ ResistiveBphiOperator::ResistiveBphiOperator(MeshBlockPack *pp, ParameterInput *
     // unused by the boundary-values constructor.)
     pbval_flux_ = new MeshBoundaryValuesCC(pp, nullptr, false);
     pbval_flux_->InitializeBuffers(bflx_.x1f.extent_int(1));
+    // #371: the c/f prolongation inside SyncParabolicGhosts reads the coarse ghosts at
+    // physical faces, which no neighbour sends; fill them with this operator's rule.
+    if (pbval_ != nullptr) {
+      pbval_->coarse_physical_bcs = [this](DvceArray5D<Real> &ca) {
+        ApplyCoarseBoundary(ca);
+      };
+    }
   }
 }
 
@@ -627,4 +634,123 @@ void ResistiveBphiOperator::ApplyBoundary(DvceArray5D<Real> &u) {
   // decomposed column behaves as one global cylinder.  Skipped (no-op) with pin==nullptr
   // (legacy single-block run).
   if (pbval_ != nullptr) { pbval_->SyncParabolicGhosts(u, coarse_); }
+}
+
+namespace {
+//! #371: a MeshBlock face with no neighbour (block faces and periodic wraps are filled
+//! by the exchange)
+KOKKOS_INLINE_FUNCTION
+bool PhysicalFace(BoundaryFlag f) {
+  return f != BoundaryFlag::block && f != BoundaryFlag::periodic &&
+         f != BoundaryFlag::shear_periodic;
+}
+}  // namespace
+
+//----------------------------------------------------------------------------------------
+//! \fn void ResistiveBphiOperator::ApplyCoarseBoundary()
+//! \brief #371: the coarse-level copy of ApplyBoundary's physical fill, for the coarse
+//! scratch `ca` of an SMR/AMR mesh.  SyncParabolicGhosts calls it (through the
+//! coarse_physical_bcs hook) after the coarse exchange and before ProlongateCC.  The
+//! exchange fills coarse ghosts only where a neighbour exists, but the piecewise-linear
+//! prolongation of a fine ghost at a coarse/fine face that ends on a physical face takes
+//! its min-mod slope from the coarse ghost across that physical face (ProlongCC reads
+//! ca(i+-1)).  Before this fill that ghost was never written (zero, or left over from a
+//! regrid), so for example a driven outer field lost its radial slope there.
+//!
+//! The rules are those of ApplyBoundary, applied at the coarse level as Athena++ does
+//! for physical boundaries on its coarse buffer before prolongation (Stone et al. 2020,
+//! ApJS 249, 4; BoundaryValues::ApplyPhysicalBoundariesOnCoarseLevel), only on faces
+//! with no neighbour (PhysicalFace below):
+//!  * x1 driven face (user flag, driven ghosts on): the coarse ghost is the mean of the
+//!    2^d fine driven ghost values it covers (outer_ghost_ / inner_ghost_, b0's ghosts).
+//!    The mean is the linear interpolation of the fine samples to the coarse ghost
+//!    centre, i.e. the point value a coarse-level circuit BC would set, exact for a
+//!    driven field linear in r and z.  The coarse neighbour data in the same ghost row
+//!    are point values too.
+//!  * x1 vacuum outer face (nocurrent): B(cie) r_cie/r_g at coarse cell centres.
+//!  * other x1 faces: the antisymmetric fill (r = 0 axis; Dirichlet B_phi = 0 outside).
+//!  * x2/x3 faces: zero-gradient, after the x1 fill so the corners copy the x1 ghosts.
+//! Only the first ng/2 coarse ghost layers are filled: the prolongation reads one layer
+//! across a physical face, and ng/2 is the depth the fine ghost stores cover.
+
+void ResistiveBphiOperator::ApplyCoarseBoundary(DvceArray5D<Real> &ca) {
+  auto &indcs = pmy_pack->pmesh->mb_indcs;
+  const int ng = indcs.ng, cn = ng/2;
+  const int cis = indcs.cis, cie = indcs.cie;
+  const int cjs = indcs.cjs, cje = indcs.cje;
+  const int cks = indcs.cks, cke = indcs.cke;
+  const int js = indcs.js, ks = indcs.ks;
+  const int cnx1 = indcs.cnx1;
+  const int nmb1 = pmy_pack->nmb_thispack - 1;
+  const int nvar = ca.extent_int(1);
+  const bool x2on = pmy_pack->pmesh->multi_d;
+  const bool x3on = pmy_pack->pmesh->three_d;
+  // coarse rows/columns whose fine children lie inside the fine arrays (all of them for
+  // the first cn ghost layers), so the driven-store means below stay in bounds
+  const int ckl = x3on ? cks - cn : cks, cku = x3on ? cke + cn : cke;
+  const int cjl = x2on ? cjs - cn : cjs, cju = x2on ? cje + cn : cje;
+  const bool driven = driven_outer_;
+  const bool vacuum = outer_vacuum_;
+  auto og = outer_ghost_;
+  auto ig = inner_ghost_;
+  auto &mbbcs = pmy_pack->pmb->mb_bcs;
+  auto size = pmy_pack->pmb->mb_size;
+  par_for("resb_cbcx1", DevExeSpace(), 0, nmb1, 0, nvar-1, ckl, cku, cjl, cju, 0, cn-1,
+  KOKKOS_LAMBDA(const int m, const int n, const int k, const int j, const int g) {
+    const BoundaryFlag fin = mbbcs.d_view(m,BoundaryFace::inner_x1);
+    const BoundaryFlag fout = mbbcs.d_view(m,BoundaryFace::outer_x1);
+    // fine children of coarse (k,j): rows fk..fk+dk; the stores are phi-uniform
+    // (CoupleResbBphiFromB0 writes the phi mean to every slice), so column js is used
+    const int fk = (k - cks)*2 + ks, dk = x3on ? 1 : 0;
+    if (PhysicalFace(fin)) {
+      if (driven && fin == BoundaryFlag::user && size.d_view(m).x1min > 0.0) {
+        ca(m,n,k,j,cis-1-g) = 0.25*(ig(m,0,fk,js,2*g) + ig(m,0,fk,js,2*g+1)
+                                    + ig(m,0,fk+dk,js,2*g) + ig(m,0,fk+dk,js,2*g+1));
+      } else {
+        ca(m,n,k,j,cis-1-g) = -ca(m,n,k,j,cis+g);
+      }
+    }
+    if (PhysicalFace(fout)) {
+      if (driven && fout == BoundaryFlag::user) {
+        if (vacuum) {
+          Real x1min = size.d_view(m).x1min, x1max = size.d_view(m).x1max;
+          Real r_ie = CellCenterX(cnx1-1, cnx1, x1min, x1max);
+          Real r_g  = CellCenterX(cnx1+g, cnx1, x1min, x1max);
+          ca(m,n,k,j,cie+1+g) = ca(m,n,k,j,cie)*r_ie/r_g;
+        } else {
+          ca(m,n,k,j,cie+1+g) = 0.25*(og(m,0,fk,js,2*g) + og(m,0,fk,js,2*g+1)
+                                      + og(m,0,fk+dk,js,2*g) + og(m,0,fk+dk,js,2*g+1));
+        }
+      } else {
+        ca(m,n,k,j,cie+1+g) = -ca(m,n,k,j,cie-g);
+      }
+    }
+  });
+  const int cil = cis - cn, ciu = cie + cn;
+  if (x2on) {
+    par_for("resb_cbcx2", DevExeSpace(), 0, nmb1, 0, nvar-1, ckl, cku, 0, cn-1, cil, ciu,
+    KOKKOS_LAMBDA(const int m, const int n, const int k, const int g, const int i) {
+      const BoundaryFlag fin = mbbcs.d_view(m,BoundaryFace::inner_x2);
+      const BoundaryFlag fout = mbbcs.d_view(m,BoundaryFace::outer_x2);
+      if (PhysicalFace(fin)) {
+        ca(m,n,k,cjs-1-g,i) = ca(m,n,k,cjs,i);
+      }
+      if (PhysicalFace(fout)) {
+        ca(m,n,k,cje+1+g,i) = ca(m,n,k,cje,i);
+      }
+    });
+  }
+  if (x3on) {
+    par_for("resb_cbcx3", DevExeSpace(), 0, nmb1, 0, nvar-1, 0, cn-1, cjl, cju, cil, ciu,
+    KOKKOS_LAMBDA(const int m, const int n, const int g, const int j, const int i) {
+      const BoundaryFlag fin = mbbcs.d_view(m,BoundaryFace::inner_x3);
+      const BoundaryFlag fout = mbbcs.d_view(m,BoundaryFace::outer_x3);
+      if (PhysicalFace(fin)) {
+        ca(m,n,cks-1-g,j,i) = ca(m,n,cks,j,i);
+      }
+      if (PhysicalFace(fout)) {
+        ca(m,n,cke+1+g,j,i) = ca(m,n,cke,j,i);
+      }
+    });
+  }
 }

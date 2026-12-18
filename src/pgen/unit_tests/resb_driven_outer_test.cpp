@@ -34,6 +34,20 @@
 //  tests the inner face: in the core + vacuum leg the inner face lies in the eta = 0
 //  core, so its E_z is 0 whatever the ghost holds.)
 //
+//  SMR (#371, resb_driven_outer_smr_test.athinput).  On a 2D (r,z) mesh with a refined
+//  z band over the whole radius, the coarse/fine faces in z end on the driven radial
+//  faces.  The prolongation of the fine ghost rows there takes its radial slope from the
+//  coarse ghost across the driven face, which the operator must fill from the driven
+//  ghosts (ApplyCoarseBoundary).  B = C r stays an exact steady state of the refined
+//  discrete problem: the coarse neighbour's row is C r at the coarse centres, the
+//  correct coarse ghost is C r_g, so the min-mod slope is C dr_c and the prolonged fine
+//  ghosts are C r exactly.  (The z slope is 0: the coarse row is uniform in z, and the
+//  restricted fine row differs from it only by O(dr^2) of the volume weighting, so the
+//  min-mod picks 0.)  A stale coarse ghost (the zero the scratch is allocated with)
+//  flattens the slope, the fine ghosts are off by C dr/2, and the z flux at the c/f face
+//  drains the cells next to r = R.  The variable-eta 1/r leg is skipped there
+//  (problem/vacuum_leg = false): linear prolongation is not exact for 1/r.
+//
 //  Runs all checks in UserProblem (nlim = 0) and exits.  Built/run by
 //  tst/test_suite/unit_tests/test_unit_resb_driven_outer_cpu.py (single block and a
 //  radially decomposed mesh, so internal block faces keep the neighbour exchange).
@@ -53,6 +67,10 @@
 #include "driver/parabolic_integrator.hpp"
 #include "pgen/pgen.hpp"
 #include "pgen/unit_tests/unit_test.hpp"
+
+#if MPI_PARALLEL_ENABLED
+#include <mpi.h>
+#endif
 
 namespace {
 // outer ghost profile of the user BC below: g_core_a <= 0 -> B_phi = C r_g (C = 1);
@@ -125,6 +143,11 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   if (pmhd->presb_op == nullptr || !pmhd->resb_couple_b0) { test.Finish(); return; }
   test.CheckTrue(pmhd->presb_op->driven_outer_ghosts(),
                  "coupled resb uses the driven outer ghost (not the B_phi=0 node)");
+  // #371: the SMR deck must really build a refined mesh (else the leg tests nothing)
+  if (pin->GetOrAddBoolean("problem", "expect_multilevel", false)) {
+    test.CheckTrue(pmy_mesh_->multilevel && pmy_mesh_->nmb_total > 16,
+                   "SMR leg: the mesh is multilevel (refined z band built)");
+  }
 
   auto &indcs = pmy_mesh_->mb_indcs;
   const int is = indcs.is, ie = indcs.ie;
@@ -168,7 +191,12 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   // far longer than the outer-cell resistive time dx^2/eta.
   parabolic::ParabolicIntegrator integ;
   integ.SetFromInput(pin);
-  const Real dt_exp = pmhd->presb_op->ExplicitStableDt();
+  Real dt_exp = pmhd->presb_op->ExplicitStableDt();
+#if MPI_PARALLEL_ENABLED
+  // one super-step dt on every rank (#371 MPI leg): the per-rank dt_exp differs on a
+  // refined mesh, and unequal dt would give unequal RKL2 stage counts across ranks
+  MPI_Allreduce(MPI_IN_PLACE, &dt_exp, 1, MPI_ATHENA_REAL, MPI_MIN, MPI_COMM_WORLD);
+#endif
   const Real dt = 50.0*dt_exp;
   const int nsteps = 4;
   for (int n = 0; n < nsteps; ++n) {
@@ -190,6 +218,15 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
       if (i == is && size.d_view(m).x1min == R0 && e > lin) { lin = e; }
     }, Kokkos::Max<Real>(maxerr), Kokkos::Max<Real>(outer_err),
        Kokkos::Max<Real>(inner_err));
+  {  // a rank with no outer/inner cell gets the reducer's identity (lowest()); errors
+     // are >= 0, so clamp, then take the max over ranks (#371 MPI leg)
+    Real e3[3] = {std::fmax(maxerr, 0.0), std::fmax(outer_err, 0.0),
+                  std::fmax(inner_err, 0.0)};
+#if MPI_PARALLEL_ENABLED
+    MPI_Allreduce(MPI_IN_PLACE, e3, 3, MPI_ATHENA_REAL, MPI_MAX, MPI_COMM_WORLD);
+#endif
+    maxerr = e3[0]; outer_err = e3[1]; inner_err = e3[2];
+  }
   std::cout << "### resb_driven_outer_test: eta*dt/dx^2 ~ " << dt/dt_exp
             << "x explicit; max|dB|/(C R) = " << maxerr/(C*R)
             << ", outer cell |dB|/(C R) = " << outer_err/(C*R)
@@ -201,6 +238,79 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
                  "inner cell keeps its B_phi (axis ghost at r=0, b0 ghost on annulus)");
   test.CheckNear(maxerr, 0.0, 0.0, 1.0e-10*C*R,
                  "B_phi = C r (uniform J_z) is held to round-off on every active face");
+
+  // ---- #371 SMR: the coarse ghosts at the physical faces, read back directly.  After a
+  // boundary refresh of B = C r: the driven radial coarse ghosts are the point values
+  // C r_g at the coarse ghost centres r_g = x1max + dr_c/2 (outer) and x1min - dr_c/2
+  // (annulus inner), on every coarse k row including the corner rows next to a z
+  // fine/coarse face (the cells ProlongCC reads there) and every layer the fill writes;
+  // a physical z face (outflow leg) is zero-gradient.  Before #371 the driven and z
+  // ghosts were not written.  The axis coarse ghost -B(cis) is filled by the #309
+  // AxisParityCoarseCC inside ProlongateCC; that check is a regression check of #309.
+  if (pmy_mesh_->multilevel) {
+    pmhd->CoupleResbBphiFromB0();
+    pmhd->presb_op->ApplyBoundary(pmhd->bphi);
+    auto hc = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(),
+                                                  pmhd->presb_op->coarse());
+    auto &mbbcs = pmbp->pmb->mb_bcs;
+    const int cis = indcs.cis, cie = indcs.cie, cjs = indcs.cjs;
+    const int cks = indcs.cks, cke = indcs.cke, cnx1 = indcs.cnx1;
+    const int cn = indcs.ng/2;
+    const int ckl = pmy_mesh_->three_d ? cks - cn : cks;
+    const int cku = pmy_mesh_->three_d ? cke + cn : cke;
+    Real e_out = 0.0, e_in = 0.0, e_z = 0.0;
+    int n_out = 0, n_in = 0, n_z = 0;
+    for (int m = 0; m <= nmb1; ++m) {
+      const Real x1mn = size.h_view(m).x1min, x1mx = size.h_view(m).x1max;
+      const Real drc = (x1mx - x1mn)/cnx1;
+      for (int k = ckl; k <= cku; ++k) {
+        for (int g = 0; g < cn; ++g) {
+          if (mbbcs.h_view(m,BoundaryFace::outer_x1) == BoundaryFlag::user) {
+            e_out = std::fmax(e_out, std::fabs(hc(m,0,k,cjs,cie+1+g)
+                                               - C*(x1mx + (g + 0.5)*drc)));
+            ++n_out;
+          }
+          if (mbbcs.h_view(m,BoundaryFace::inner_x1) == BoundaryFlag::user) {
+            e_in = std::fmax(e_in, std::fabs(hc(m,0,k,cjs,cis-1-g)
+                                             - C*(x1mn - (g + 0.5)*drc)));
+            ++n_in;
+          } else if (mbbcs.h_view(m,BoundaryFace::inner_x1) == BoundaryFlag::axis) {
+            e_in = std::fmax(e_in, std::fabs(hc(m,0,k,cjs,cis-1-g)
+                                             + hc(m,0,k,cjs,cis+g)));
+            ++n_in;
+          }
+        }
+      }
+      for (int i = cis - 1; i <= cie + 1; ++i) {
+        if (mbbcs.h_view(m,BoundaryFace::inner_x3) == BoundaryFlag::outflow) {
+          e_z = std::fmax(e_z, std::fabs(hc(m,0,cks-1,cjs,i) - hc(m,0,cks,cjs,i)));
+          ++n_z;
+        }
+        if (mbbcs.h_view(m,BoundaryFace::outer_x3) == BoundaryFlag::outflow) {
+          e_z = std::fmax(e_z, std::fabs(hc(m,0,cke+1,cjs,i) - hc(m,0,cke,cjs,i)));
+          ++n_z;
+        }
+      }
+    }
+#if MPI_PARALLEL_ENABLED
+    MPI_Allreduce(MPI_IN_PLACE, &n_out, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
+    MPI_Allreduce(MPI_IN_PLACE, &n_in, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
+    MPI_Allreduce(MPI_IN_PLACE, &e_out, 1, MPI_ATHENA_REAL, MPI_MAX, MPI_COMM_WORLD);
+    MPI_Allreduce(MPI_IN_PLACE, &e_in, 1, MPI_ATHENA_REAL, MPI_MAX, MPI_COMM_WORLD);
+    MPI_Allreduce(MPI_IN_PLACE, &e_z, 1, MPI_ATHENA_REAL, MPI_MAX, MPI_COMM_WORLD);
+#endif
+    std::cout << "### resb_driven_outer_test (SMR coarse ghosts): outer driven "
+              << e_out/(C*R) << " (" << n_out << " cells), inner " << e_in/(C*R)
+              << " (" << n_in << "), z faces " << e_z/(C*R) << " (" << n_z << ")"
+              << std::endl;
+    test.CheckTrue(n_out > 0 && n_in > 0, "SMR: blocks with physical radial faces seen");
+    test.CheckNear(e_out, 0.0, 0.0, 1.0e-12*C*R,
+                   "SMR: outer driven coarse ghost = C r at the coarse ghost centre");
+    test.CheckNear(e_in, 0.0, 0.0, 1.0e-12*C*R,
+                   "SMR: inner coarse ghost (axis parity, or driven C r on an annulus)");
+    test.CheckNear(e_z, 0.0, 0.0, 1.0e-12*C*R,
+                   "SMR: coarse ghosts at physical z faces are zero-gradient");
+  }
 
   // ---- nocurrent (vacuum) mode: the outer ghost is the live 1/r extension of B(ie) ----
   pmhd->presb_op->SetOuterVacuumGhosts(true);
@@ -217,11 +327,43 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
                                              - hb(m,0,ks,js,ie)*r_ie/r_g));
     }
   }
+  // #371: on a refined mesh the coarse outer ghost is the same 1/r extension of the
+  // coarse B(cie), at the coarse cell centres
+  Real vac_cerr = 0.0;
+  if (pmy_mesh_->multilevel) {
+    auto hc = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(),
+                                                  pmhd->presb_op->coarse());
+    const int cie = indcs.cie, cjs = indcs.cjs, cnx1 = indcs.cnx1, cn = indcs.ng/2;
+    for (int m = 0; m <= nmb1; ++m) {
+      if (size.h_view(m).x1max != R) { continue; }
+      const Real x1mn = size.h_view(m).x1min;
+      Real r_ie = CellCenterX(cnx1-1, cnx1, x1mn, R);
+      for (int k = indcs.cks; k <= indcs.cke; ++k) {
+        for (int g = 0; g < cn; ++g) {
+          Real r_g = CellCenterX(cnx1+g, cnx1, x1mn, R);
+          vac_cerr = std::fmax(vac_cerr, std::fabs(hc(m,0,k,cjs,cie+1+g)
+                                                   - hc(m,0,k,cjs,cie)*r_ie/r_g));
+        }
+      }
+    }
+  }
+#if MPI_PARALLEL_ENABLED
+  {
+    Real e2[2] = {vac_err, vac_cerr};
+    MPI_Allreduce(MPI_IN_PLACE, e2, 2, MPI_ATHENA_REAL, MPI_MAX, MPI_COMM_WORLD);
+    vac_err = e2[0]; vac_cerr = e2[1];
+  }
+#endif
   pmhd->presb_op->SetOuterVacuumGhosts(false);
+  if (pmy_mesh_->multilevel) {
+    test.CheckNear(vac_cerr, 0.0, 0.0, 1.0e-14*C*R,
+                   "SMR nocurrent mode: coarse outer ghost = B(cie) r_ie/r_g");
+  }
   test.CheckNear(vac_err, 0.0, 0.0, 1.0e-14*C*R,
                  "nocurrent mode: outer ghost = B(ie) r_ie/r_g (live 1/r extension)");
 
   // ---- variable-eta leg (the #276 issue's acceptance test, with the #207 curl form):
+  // (skipped on the refined mesh of the #371 SMR deck, see the file header)
   // a current core B = C r (r < a, eta = 0) inside a vacuum field B = C a^2/r (J_z = 0)
   // whose eta is large and steps by 1e3 at r = 0.75 R.  In the variable-eta (curl) form
   // the face E_z = eta_f (r_i B_i - r_{i-1} B_{i-1})/(r_f dr) is 0 on every face: r B is
@@ -229,7 +371,7 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   // driven outer ghost C a^2/r_g the outer face carries E_z = 0 too, so the field must
   // stay fixed to round-off; the old B_phi = 0 ghost drains the outer cell at the large
   // eta.  a = 0.5 R and 0.75 R are cell faces of the 64-cell grid.
-  {
+  if (pin->GetOrAddBoolean("problem", "vacuum_leg", true)) {
     const Real a = 0.5*R, eta0 = pin->GetReal("mhd", "resb_eta");
     g_core_a = a;
     auto bprof = KOKKOS_LAMBDA(Real r) { return (r < a) ? C*r : C*a*a/r; };
@@ -250,7 +392,10 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
       eta(m,k,j,i) = (r < a) ? 0.0 : ((r < 0.75*R) ? eta0 : 1.0e3*eta0);
     });
     pmhd->presb_op->EnableVariableEta(true);
-    const Real dtv_exp = pmhd->presb_op->ExplicitStableDt();
+    Real dtv_exp = pmhd->presb_op->ExplicitStableDt();
+#if MPI_PARALLEL_ENABLED
+    MPI_Allreduce(MPI_IN_PLACE, &dtv_exp, 1, MPI_ATHENA_REAL, MPI_MIN, MPI_COMM_WORLD);
+#endif
     const Real dtv = 50.0*dtv_exp;
     for (int n = 0; n < nsteps; ++n) {
       pmhd->ResbSuperstep(integ, *pmhd->presb_op, dtv);
@@ -268,6 +413,13 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
         if (e > lmax) { lmax = e; }
         if (i == ie && size.d_view(m).x1max == R && e > lout) { lout = e; }
       }, Kokkos::Max<Real>(verr), Kokkos::Max<Real>(vout));
+    {
+      Real e2[2] = {std::fmax(verr, 0.0), std::fmax(vout, 0.0)};
+#if MPI_PARALLEL_ENABLED
+      MPI_Allreduce(MPI_IN_PLACE, e2, 2, MPI_ATHENA_REAL, MPI_MAX, MPI_COMM_WORLD);
+#endif
+      verr = e2[0]; vout = e2[1];
+    }
     const Real bR = C*a*a/R;
     std::cout << "### resb_driven_outer_test (variable eta, vacuum 1/r): max|dB|/B(R) = "
               << verr/bR << ", outer cell |dB|/B(R) = " << vout/bR << std::endl;
@@ -278,5 +430,5 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   }
 
   test.Finish();
-  std::exit(EXIT_SUCCESS);
+  // return (not exit) so an MPI run reaches MPI_Finalize (#371 MPI leg); nlim = 0
 }
