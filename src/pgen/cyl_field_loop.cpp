@@ -59,7 +59,7 @@
 //! (src/outputs/derived_variables.cpp), an independent oracle.
 
 namespace {
-bool hist_gface_ = false;   // (r,phi) face-ghost div(B) column (#363), default off
+bool hist_gface_ = false;   // face-ghost div(B) column (#363, (r,z) #375), default off
 }  // namespace
 
 void CylFieldLoopDivBHistory(HistoryData *pdata, Mesh *pm) {
@@ -175,10 +175,15 @@ void CylFieldLoopDivBHistory(HistoryData *pdata, Mesh *pm) {
     const int n1 = nx1 + 2*ng;
     const int n3 = (ke - ks + 1) + 2*ng;
     const Real rmin_mesh = pm->mesh_size.x1min, rmax_mesh = pm->mesh_size.x1max;
-    Real divb_ghost = 0.0;
+    // With <problem> hist_gface = true (#375) also the maximum over the FACE ghost cells
+    // only (out of range in r or in z, not both).  The edge/corner ghosts are written by
+    // overlapping edge/corner buffers (buffs_fc.cpp, upstream design) and need not be
+    // div-free next to a coarser face neighbour; the face ghosts measure the copies of
+    // the shared faces.
+    Real divb_ghost = 0.0, divb_gface = 0.0;
     Kokkos::parallel_reduce("cylfl_divb_ghost",
     Kokkos::RangePolicy<>(DevExeSpace(), 0, nmb*n3*n1),
-    KOKKOS_LAMBDA(const int idx, Real &lmax) {
+    KOKKOS_LAMBDA(const int idx, Real &lmax, Real &lfmax) {
       int m = idx/(n3*n1);
       int k = (idx - m*n3*n1)/n1;
       int i = idx - m*n3*n1 - k*n1;
@@ -197,7 +202,10 @@ void CylFieldLoopDivBHistory(HistoryData *pdata, Mesh *pm) {
                 + Face3Area(csys, dx1, dx2, rm, rp)
                   *(b0.x3f(m,k+1,js,i) - b0.x3f(m,k,js,i))/vol;
       lmax = fmax(lmax, fabs(divb));
-    }, Kokkos::Max<Real>(divb_ghost));
+      if (!((i < is || i > ie) && (k < ks || k > ke))) {
+        lfmax = fmax(lfmax, fabs(divb));
+      }
+    }, Kokkos::Max<Real>(divb_ghost), Kokkos::Max<Real>(divb_gface));
     pdata->nhist = 5;
     pdata->label[3] = "bphi-copy";
     pdata->hdata[3] = bphi_copy;
@@ -205,6 +213,12 @@ void CylFieldLoopDivBHistory(HistoryData *pdata, Mesh *pm) {
     pdata->hdata[4] = divb_ghost;
     pdata->SetMax(3);  // #357: both are maxima -> MPI_MAX across ranks
     pdata->SetMax(4);
+    if (hist_gface_) {
+      pdata->label[5] = "divb-gface";
+      pdata->hdata[5] = divb_gface;
+      pdata->SetMax(5);
+      pdata->nhist = 6;
+    }
   }
   // (r,phi) mode with <problem> hist_gface = true (#363): also max|div(B)| over the FACE
   // ghost cells inside the domain (out of the active range in r or in phi, not both;

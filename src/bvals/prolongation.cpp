@@ -483,8 +483,10 @@ void MeshBoundaryValuesFC::ProlongateFC(DvceFaceFld4D<Real> &b, DvceFaceFld4D<Re
           Real rp   = LeftEdgeX(fi+2-indcs.is, nx1, x1mn, x1mx);
           ProlongFCInternalRZ(m,fk,fj,fi,b, rm, rmid, rp, mbsize.d_view(m).dx3);
         } else if (csys == CoordSystem::cartesian) {
-          // in multi-D call inlined prolongation operator for FC fields at internal faces
-          ProlongFCInternal(m,fk,fj,fi,three_d,b);
+          // in multi-D call inlined prolongation operator for FC fields at internal
+          // faces, with the fine cell widths for the aspect-ratio terms (#374)
+          ProlongFCInternal(m,fk,fj,fi,three_d,b, mbsize.d_view(m).dx1,
+                            mbsize.d_view(m).dx2, mbsize.d_view(m).dx3);
         } else {
           // 2D (r,phi): the flux-form Balsara branch, as RefineFC uses for new blocks
           // (#38).  The Cartesian formula leaves div(B) = O(B dr/r) in the fine ghost
@@ -493,8 +495,9 @@ void MeshBoundaryValuesFC::ProlongateFC(DvceFaceFld4D<Real> &b, DvceFaceFld4D<Re
           Real rm   = LeftEdgeX(fi  -indcs.is, nx1, x1mn, x1mx);
           Real rmid = LeftEdgeX(fi+1-indcs.is, nx1, x1mn, x1mx);
           Real rp   = LeftEdgeX(fi+2-indcs.is, nx1, x1mn, x1mx);
-          ProlongFCInternal(m,fk,fj,fi,three_d,b, csys, rm, rmid, rp,
-                            mbsize.d_view(m).dx1, mbsize.d_view(m).dx2);
+          ProlongFCInternal(m,fk,fj,fi,three_d,b, mbsize.d_view(m).dx1,
+                            mbsize.d_view(m).dx2, mbsize.d_view(m).dx3, csys,
+                            rm, rmid, rp);
         }
       });
     }

@@ -54,6 +54,10 @@ class MeshRefinement {
   // a same-level neighbour (all, and over MPI) and the largest flux-matching shift
   int nface_synced = 0, nface_synced_mpi = 0;
   Real face_sync_maxshift = 0.0;
+  // #375: block faces of new MeshBlocks taken from FINER new neighbours (restricted), the
+  // finer neighbours' messages over MPI, and the largest flux-matching shift
+  int nface_fine_synced = 0, nface_fine_synced_mpi = 0;
+  Real face_fine_maxshift = 0.0;
   int ncyc_check_amr;        // # of cycles between checking mesh for ref/derefinement
   int refinement_interval;   // # of cycles between allowing successive ref/derefinement
   bool prolong_prims;        // flag to enable prolongation of primitive vars

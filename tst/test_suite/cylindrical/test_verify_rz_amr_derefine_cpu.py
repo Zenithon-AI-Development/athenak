@@ -1,5 +1,6 @@
 """
-(r,z) AMR refine-then-DEREFINE, no mass in- or outflow (#346; #309 items 6-8; #363).
+(r,z) AMR refine-then-DEREFINE, no mass in- or outflow (#346; #309 items 6-8; #363;
+#375).
 
 inputs/cyl_field_loop_rz_amr.athinput with a density blob on the field loop (the
 cyl_field_loop pgen's blob_amp/blob_w) and a density-slope criterion in place of the
@@ -33,6 +34,18 @@ test_verify_cyl_rz_amr_cpu (div(B) < 1e-10 for O(1e-3) fields; mass < 1e-12, mor
 100x the measured round-off and 14x below the #363 drift).  The MPI companion
 (test_verify_rz_amr_derefine_mpicpu) runs the same deck on 4 ranks.
 
+#375 (four levels, `nlev=4`): a regrid can create a level-L block X next to a level-(L+1)
+block F created in the same regrid.  X's copy of the shared face was interpolated from
+X's coarse parent, F's faces are the evolved faces of F's level-L parent: the copies
+disagree, and a later de-refinement joins them.  On main this deck with four levels gives
+active div(B) 1.2e-3 and mass drift 2.3e-14; with the fix (X takes the restriction of F's
+faces) 1.7e-15 and 7.5e-15.  With four levels the edge/corner ghost cells next to a
+coarser face neighbour are not div-free (overlapping edge/corner buffers,
+src/bvals/buffs_fc.cpp, upstream design: 1.1e-3 with and without the fix; #393), so the
+ghost gate of that run is on the FACE ghosts (the `divb-gface` column, hist_gface) and the
+all-ghost maximum is reported only.  The four-level run also asserts faces were taken
+from finer new neighbours, with the same shift gate.
+
 Oracle: Layer 1 -- analytic.  The FV identity div(B) = 0 with cylindrical face areas
 (Toth & Roe 2002, JCP 180, 736) in every active and ghost cell; exact mass conservation of
 the finite-volume update in a closed domain; identity of the two copies of one face.  No
@@ -44,6 +57,7 @@ import glob
 import os
 
 import numpy as np
+import pytest
 import test_suite.testutils as testutils
 import test_suite.verification.amr_face_sync as sync
 import athena_read
@@ -73,7 +87,8 @@ def make_deck(rdir, base):
         out.append(ln)
         if s == "<problem>":
             out += ["blob_amp = 0.5   # density blob on the loop (#346)",
-                    "blob_w   = 0.1   # blob width"]
+                    "blob_w   = 0.1   # blob width",
+                    "hist_gface = true  # face-ghost div(B) column (#375)"]
     path = os.path.join(rdir, f"{base}.athinput")
     os.makedirs(rdir, exist_ok=True)
     with open(path, "w") as f:
@@ -97,13 +112,14 @@ def _deck_value(path, key):
     raise AssertionError(f"{key} not in <problem> of {path}")
 
 
-def check_history(hst_file, deck):
+def check_history(hst_file, deck, nlev=2):
     hst = athena_read.hst(hst_file)
     t = np.asarray(hst["time"], dtype=float)
     nmb = np.asarray(hst["nmb"], dtype=float)
     mass = np.asarray(hst["mass"], dtype=float)
     divb = np.asarray(hst["max-divb"], dtype=float)
     divg = np.asarray(hst["divb-ghost"], dtype=float)
+    gface = np.asarray(hst["divb-gface"], dtype=float)
     bcopy = np.asarray(hst["bphi-copy"], dtype=float)
     assert len(t) > 50 and t[-1] > 0.55, f"run too short: {len(t)} rows, t={t[-1]}"
     first_up = int(np.argmax(nmb > NROOT_MB))
@@ -114,9 +130,12 @@ def check_history(hst_file, deck):
     assert len(drops) > 0, f"the mesh never de-refined (MeshBlocks {nmb.tolist()})"
     drift = float(np.abs(mass / mass[0] - 1.0).max())
     print(f"mass drift {drift:.3e}; max div(B) active {divb.max():.3e}, ghost "
-          f"{divg.max():.3e}; B_phi copy difference {bcopy.max():.3e}")
+          f"{divg.max():.3e} (face ghosts {gface.max():.3e}); B_phi copy difference "
+          f"{bcopy.max():.3e}")
     assert drift < MASS_TOL, f"mass drift {drift:.3e} (#363: same-level face copies)"
-    assert divg.max() < DIVB_TOL, f"ghost-cell div(B) {divg.max():.3e} (#363)"
+    assert gface.max() < DIVB_TOL, f"face-ghost div(B) {gface.max():.3e} (#363, #375)"
+    if nlev == 2:
+        assert divg.max() < DIVB_TOL, f"ghost-cell div(B) {divg.max():.3e} (#363)"
     assert divb.max() < DIVB_TOL, f"active-cell div(B) {divb.max():.3e}"
     # the copy check is vacuous unless B_phi is present: the base deck's rigid rotation
     # (omega != 0) winds B_phi up from the poloidal loop
@@ -126,20 +145,26 @@ def check_history(hst_file, deck):
     )
 
 
-def run_derefine(nranks=0):
-    base = f"rz_deref_{nranks}"
+def run_derefine(nranks=0, nlev=2):
+    base = f"rz_deref_{nranks}_l{nlev}"
     run_dir = testutils.pgen_build_dir(
         "cyl_field_loop_mpi" if nranks > 0 else "cyl_field_loop")
     run_dir = os.path.join(run_dir, "src")
     os.makedirs(run_dir, exist_ok=True)
     deck = make_deck(run_dir, base)
     try:
-        _, stdout = sync.build_and_run("cyl_field_loop", deck,
-                                       [f"job/basename={base}"] + ARGS, nranks=nranks)
-        check_history(os.path.join(run_dir, f"{base}.user.hst"), deck)
-        # finest cell 1/64 in r and z: a shift d of a shared face gives |div(B)| ~ d/dx
-        # in the ghost cell next to it, so d < DIVB_TOL*dx matches the div(B) gate
-        sync.check_sync(stdout, mpi=nranks > 0, shift_tol=DIVB_TOL/64.0)
+        _, stdout = sync.build_and_run(
+            "cyl_field_loop", deck,
+            [f"job/basename={base}", f"mesh_refinement/num_levels={nlev}"] + ARGS,
+            nranks=nranks)
+        check_history(os.path.join(run_dir, f"{base}.user.hst"), deck, nlev)
+        # finest cell 1/64 in r and z with two levels (halved per extra level): a shift d
+        # of a shared face gives |div(B)| ~ d/dx in the ghost cell next to it, so
+        # d < DIVB_TOL*dx matches the div(B) gate
+        dxf = 1.0/(64.0*2**(nlev - 2))
+        sync.check_sync(stdout, mpi=nranks > 0, shift_tol=DIVB_TOL*dxf)
+        if nlev > 2:
+            sync.check_fine_sync(stdout, mpi=nranks > 0, shift_tol=DIVB_TOL*dxf)
     finally:
         for f in glob.glob(os.path.join(run_dir, f"{base}.*")):
             try:
@@ -148,5 +173,6 @@ def run_derefine(nranks=0):
                 pass
 
 
-def test_verify_rz_amr_derefine():
-    run_derefine()
+@pytest.mark.parametrize("nlev", [2, 4])
+def test_verify_rz_amr_derefine(nlev):
+    run_derefine(nlev=nlev)

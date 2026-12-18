@@ -245,25 +245,45 @@ void ProlongFCInternalRZ(const int m, const int fk, const int fj, const int fi,
 //! of new fine cells within one coarse cell using divergence-preserving interpolation
 //! scheme of Toth & Roe, JCP 180, 736 (2002).
 //!
+//! Cartesian (#374): Toth & Roe build the interpolant from a divergence-free polynomial
+//! reconstruction in physical coordinates, so the cross terms carry the fine cell aspect
+//! ratios.  Equivalently it is the unit-cube formula applied to the face FLUXES
+//! Phi1 = dx2*dx3*B1, Phi2 = dx1*dx3*B2, Phi3 = dx1*dx2*B3 (div(B) = 0 is Sum(Phi) = 0
+//! for any aspect ratio), divided by the area of the face being filled: a term built
+//! from B_b that fills a B_a face is multiplied by A_b/A_a = dx_a/dx_b.  In 2D, with
+//! the reconstruction B1 = a0 + ax x + ay y + axx x^2 + axy x y and div(B) = 0
+//! (2 axx = -bxy), B1 at the internal face is the average of the two outer faces minus
+//! axx dx^2 = + (dx/dy)/4 times the cross difference of the four B2 faces.  The formula
+//! without the ratios is correct only for cubic cells (active div(B) ~2e-3 otherwise).
+//! Checked by test_unit_cart_prolong_divb (fine cells div-free and quadratic div-free
+//! fields reproduced exactly, for aspect ratios up to 8).  When the computed widths are
+//! equal (dx1 = dx2 = dx3 bit for bit) every ratio is exactly 1.0 and the result is
+//! bit-identical to the old formula; widths that differ by a few ulp (LeftEdgeX round-off
+//! on some domains) change the result at round-off only.
+//! dx1f/dx2f/dx3f are the FINE cell widths (dx3f is not read in 2D).
+//!
 //! In cylindrical (r,phi) geometry (issue #38, ADR-0004) the divergence-preserving
 //! construction is carried out on the magnetic FLUXES (Phi = Area*B) rather than the bare
 //! face fields: the finite-volume div(B) constraint Sum(Phi)=0 and the Toth & Roe
 //! interpolation are metric-agnostic in flux variables; the geometry enters only via
 //! the radial face area A1(r)=r*dphi*dz (Balsara, divergence-free AMR for MHD, JCP 174,
 //! 614 (2001)).  Pass `csys=cylindrical` and the inner/mid/outer fine radial face radii
-//! (rm,rmid,rp) and fine cell widths (dx1f=dr, dx2f=dphi) to select the cylindrical 2D
-//! branch.  The Cartesian path (default args) is byte-identical to the original scheme.
+//! (rm,rmid,rp) to select the cylindrical 2D branch.
 //! Only the 2D (r,phi) cylindrical case is implemented; 3D/1D cylindrical SMR/AMR is
 //! gated off in the Coordinates constructor.
 
 KOKKOS_INLINE_FUNCTION
 void ProlongFCInternal(const int m, const int fk, const int fj, const int fi,
                        const bool three_d, const DvceFaceFld4D<Real> &b,
+                       const Real dx1f, const Real dx2f, const Real dx3f,
                        const CoordSystem csys=CoordSystem::cartesian,
-                       const Real rm=0.0, const Real rmid=0.0, const Real rp=0.0,
-                       const Real dx1f=0.0, const Real dx2f=0.0) {
+                       const Real rm=0.0, const Real rmid=0.0, const Real rp=0.0) {
   // Prolongate internal fields in 3D
   if (three_d) {
+    // face-area ratios A_b/A_a = dx_a/dx_b for a B_b term that fills a B_a face (#374)
+    const Real r12 = dx1f/dx2f, r13 = dx1f/dx3f;  // into x1-faces: from B2, B3
+    const Real r21 = dx2f/dx1f, r23 = dx2f/dx3f;  // into x2-faces: from B1, B3
+    const Real r31 = dx3f/dx1f, r32 = dx3f/dx2f;  // into x3-faces: from B1, B2
     Real Uxx  = 0.0, Vyy  = 0.0, Wzz  = 0.0;
     Real Uxyz = 0.0, Vxyz = 0.0, Wxyz = 0.0;
     for (int jj=0; jj<2; jj++) {
@@ -272,14 +292,14 @@ void ProlongFCInternal(const int m, const int fk, const int fj, const int fi,
       for (int ii=0; ii<2; ii++) {
         int isgn = 2*ii - 1;
         int fii = fi + ii, fip = fi + 2*ii;
-        Uxx += isgn*(jsgn*(b.x2f(m,fk  ,fjp,fii) + b.x2f(m,fk+1,fjp,fii)) +
-                          (b.x3f(m,fk+2,fjj,fii) - b.x3f(m,fk  ,fjj,fii)));
+        Uxx += isgn*(jsgn*r12*(b.x2f(m,fk  ,fjp,fii) + b.x2f(m,fk+1,fjp,fii)) +
+                          r13*(b.x3f(m,fk+2,fjj,fii) - b.x3f(m,fk  ,fjj,fii)));
 
-        Vyy += jsgn*(     (b.x3f(m,fk+2,fjj,fii) - b.x3f(m,fk  ,fjj,fii)) +
-                     isgn*(b.x1f(m,fk  ,fjj,fip) + b.x1f(m,fk+1,fjj,fip)));
+        Vyy += jsgn*(     r23*(b.x3f(m,fk+2,fjj,fii) - b.x3f(m,fk  ,fjj,fii)) +
+                     isgn*r21*(b.x1f(m,fk  ,fjj,fip) + b.x1f(m,fk+1,fjj,fip)));
 
-        Wzz +=       isgn*(b.x1f(m,fk+1,fjj,fip) - b.x1f(m,fk  ,fjj,fip)) +
-                     jsgn*(b.x2f(m,fk+1,fjp,fii) - b.x2f(m,fk  ,fjp,fii));
+        Wzz +=       isgn*r31*(b.x1f(m,fk+1,fjj,fip) - b.x1f(m,fk  ,fjj,fip)) +
+                     jsgn*r32*(b.x2f(m,fk+1,fjp,fii) - b.x2f(m,fk  ,fjp,fii));
 
         Uxyz += isgn*jsgn*(b.x1f(m,fk+1,fjj,fip) - b.x1f(m,fk  ,fjj,fip));
         Vxyz += isgn*jsgn*(b.x2f(m,fk+1,fjp,fii) - b.x2f(m,fk  ,fjp,fii));
@@ -288,38 +308,42 @@ void ProlongFCInternal(const int m, const int fk, const int fj, const int fi,
     }
     Uxx *= 0.125;  Vyy *= 0.125;  Wzz *= 0.125;
     Uxyz *= 0.0625; Vxyz *= 0.0625; Wxyz *= 0.0625;
+    // the mixed terms, scaled to the face they fill
+    const Real Vxyz1 = r12*Vxyz, Wxyz1 = r13*Wxyz;  // into x1-faces
+    const Real Uxyz2 = r21*Uxyz, Wxyz2 = r23*Wxyz;  // into x2-faces
+    const Real Uxyz3 = r31*Uxyz, Vxyz3 = r32*Vxyz;  // into x3-faces
 
     b.x1f(m,fk  ,fj  ,fi+1) = 0.5*(b.x1f(m,fk  ,fj  ,fi  ) + b.x1f(m,fk  ,fj  ,fi+2))
-                            + Uxx - Vxyz - Wxyz;
+                            + Uxx - Vxyz1 - Wxyz1;
     b.x1f(m,fk  ,fj+1,fi+1) = 0.5*(b.x1f(m,fk  ,fj+1,fi  ) + b.x1f(m,fk  ,fj+1,fi+2))
-                            + Uxx - Vxyz + Wxyz;
+                            + Uxx - Vxyz1 + Wxyz1;
     b.x1f(m,fk+1,fj  ,fi+1) = 0.5*(b.x1f(m,fk+1,fj  ,fi  ) + b.x1f(m,fk+1,fj  ,fi+2))
-                            + Uxx + Vxyz - Wxyz;
+                            + Uxx + Vxyz1 - Wxyz1;
     b.x1f(m,fk+1,fj+1,fi+1) = 0.5*(b.x1f(m,fk+1,fj+1,fi  ) + b.x1f(m,fk+1,fj+1,fi+2))
-                            + Uxx + Vxyz + Wxyz;
+                            + Uxx + Vxyz1 + Wxyz1;
     b.x2f(m,fk  ,fj+1,fi  ) = 0.5*(b.x2f(m,fk  ,fj  ,fi  ) + b.x2f(m,fk  ,fj+2,fi  ))
-                            + Vyy - Uxyz - Wxyz;
+                            + Vyy - Uxyz2 - Wxyz2;
     b.x2f(m,fk  ,fj+1,fi+1) = 0.5*(b.x2f(m,fk  ,fj  ,fi+1) + b.x2f(m,fk  ,fj+2,fi+1))
-                            + Vyy - Uxyz + Wxyz;
+                            + Vyy - Uxyz2 + Wxyz2;
     b.x2f(m,fk+1,fj+1,fi  ) = 0.5*(b.x2f(m,fk+1,fj  ,fi  ) + b.x2f(m,fk+1,fj+2,fi  ))
-                            + Vyy + Uxyz - Wxyz;
+                            + Vyy + Uxyz2 - Wxyz2;
     b.x2f(m,fk+1,fj+1,fi+1) = 0.5*(b.x2f(m,fk+1,fj  ,fi+1) + b.x2f(m,fk+1,fj+2,fi+1))
-                            + Vyy + Uxyz + Wxyz;
+                            + Vyy + Uxyz2 + Wxyz2;
     b.x3f(m,fk+1,fj  ,fi  ) = 0.5*(b.x3f(m,fk+2,fj  ,fi  ) + b.x3f(m,fk  ,fj  ,fi  ))
-                            + Wzz - Uxyz - Vxyz;
+                            + Wzz - Uxyz3 - Vxyz3;
     b.x3f(m,fk+1,fj  ,fi+1) = 0.5*(b.x3f(m,fk+2,fj  ,fi+1) + b.x3f(m,fk  ,fj  ,fi+1))
-                            + Wzz - Uxyz + Vxyz;
+                            + Wzz - Uxyz3 + Vxyz3;
     b.x3f(m,fk+1,fj+1,fi  ) = 0.5*(b.x3f(m,fk+2,fj+1,fi  ) + b.x3f(m,fk  ,fj+1,fi  ))
-                            + Wzz + Uxyz - Vxyz;
+                            + Wzz + Uxyz3 - Vxyz3;
     b.x3f(m,fk+1,fj+1,fi+1) = 0.5*(b.x3f(m,fk+2,fj+1,fi+1) + b.x3f(m,fk  ,fj+1,fi+1))
-                            + Wzz + Uxyz + Vxyz;
+                            + Wzz + Uxyz3 + Vxyz3;
 
-  // Prolongate internal fields in 2D
+  // Prolongate internal fields in 2D (aspect ratios as in 3D, #374)
   } else if (csys == CoordSystem::cartesian) {
-    Real tmp1 = 0.25*(b.x2f(m,fk,fj+2,fi+1) - b.x2f(m,fk,fj,  fi+1)
-                    - b.x2f(m,fk,fj+2,fi  ) + b.x2f(m,fk,fj,  fi  ));
-    Real tmp2 = 0.25*(b.x1f(m,fk,fj,  fi  ) - b.x1f(m,fk,fj,  fi+2)
-                    - b.x1f(m,fk,fj+1,fi  ) + b.x1f(m,fk,fj+1,fi+2));
+    Real tmp1 = 0.25*(dx1f/dx2f)*(b.x2f(m,fk,fj+2,fi+1) - b.x2f(m,fk,fj,  fi+1)
+                                - b.x2f(m,fk,fj+2,fi  ) + b.x2f(m,fk,fj,  fi  ));
+    Real tmp2 = 0.25*(dx2f/dx1f)*(b.x1f(m,fk,fj,  fi  ) - b.x1f(m,fk,fj,  fi+2)
+                                - b.x1f(m,fk,fj+1,fi  ) + b.x1f(m,fk,fj+1,fi+2));
     b.x1f(m,fk,fj  ,fi+1) = 0.5*(b.x1f(m,fk,fj,  fi  ) + b.x1f(m,fk,fj,  fi+2)) + tmp1;
     b.x1f(m,fk,fj+1,fi+1) = 0.5*(b.x1f(m,fk,fj+1,fi  ) + b.x1f(m,fk,fj+1,fi+2)) + tmp1;
     b.x2f(m,fk,fj+1,fi  ) = 0.5*(b.x2f(m,fk,fj,  fi  ) + b.x2f(m,fk,fj+2,fi  )) + tmp2;

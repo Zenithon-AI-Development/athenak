@@ -1,5 +1,5 @@
 """
-(r,phi) AMR with refine and de-refine: div-free ghost cells (#363, #373).
+(r,phi) AMR with refine and de-refine: div-free ghost cells (#363, #373, #375).
 
 inputs/cyl_field_loop_amr.athinput (the #38 (r,phi) field loop) with a density blob on
 the loop (cyl_field_loop `blob_amp`), rigid rotation omega = 2 and a density-slope
@@ -21,6 +21,11 @@ Asserts, on every history row:
   * the end-of-run statistics show faces taken from same-level neighbours with a
     flux-matching shift below 1e-10 times the finest radial cell width.
 Mass is not gated: the radial boundaries are outflow.
+Run with two and with three levels.  With three levels a regrid can create a block next
+to a finer block created in the same regrid; the new block now takes the restriction of
+the finer block's faces (#375).  Red before #375: active and face-ghost div(B) 7.0e-5
+(three levels); 4.7e-16 with the fix.  The three-level run also asserts faces were taken
+from finer new neighbours, with the same shift gate.
 
 Oracle: Layer 1 -- analytic.  The FV identity div(B) = 0 with cylindrical face areas
 (Balsara 2001, JCP 174, 614; Toth & Roe 2002, JCP 180, 736) in every active and
@@ -32,6 +37,7 @@ import glob
 import os
 
 import numpy as np
+import pytest
 import test_suite.testutils as testutils
 import test_suite.verification.amr_face_sync as sync
 import athena_read
@@ -46,7 +52,7 @@ ARGS = ["meshblock/nx2=16", "time/nlim=-1", "time/tlim=2.0", "problem/omega=2.0"
 EXTRA = ["blob_amp = 0.5     # density blob on the loop (#363)",
          "blob_w   = 0.15    # blob width",
          "hist_gface = true  # face-ghost div(B) history column (#363)"]
-DR_FINE = 1.0/64.0   # (x1max - x1min)/(2*nx1) of the base deck
+DR_FINE = 1.0/64.0   # (x1max - x1min)/(2*nx1) of the base deck (two levels)
 
 
 def make_deck(rdir, base):
@@ -87,16 +93,20 @@ def check_history(hst_file):
         f"face-ghost div(B) {gface.max():.3e}: two copies of a shared face (#363)")
 
 
-def test_verify_rphi_amr_shared_face():
-    base = "rphi_sf"
+@pytest.mark.parametrize("nlev", [2, 3])
+def test_verify_rphi_amr_shared_face(nlev):
+    base = f"rphi_sf_l{nlev}"
+    dr_fine = DR_FINE/2**(nlev - 2)
     run_dir = os.path.join(testutils.pgen_build_dir("cyl_field_loop"), "src")
     deck = make_deck(run_dir, base)
     try:
         _, stdout = sync.build_and_run("cyl_field_loop", deck,
-                                       [f"job/basename={base}", "output1/dt=0.02"]
-                                       + ARGS)
+                                       [f"job/basename={base}", "output1/dt=0.02",
+                                        f"mesh_refinement/num_levels={nlev}"] + ARGS)
         check_history(os.path.join(run_dir, f"{base}.user.hst"))
-        sync.check_sync(stdout, mpi=False, shift_tol=DIVB_TOL*DR_FINE)
+        sync.check_sync(stdout, mpi=False, shift_tol=DIVB_TOL*dr_fine)
+        if nlev > 2:
+            sync.check_fine_sync(stdout, mpi=False, shift_tol=DIVB_TOL*dr_fine)
     finally:
         for f in glob.glob(os.path.join(run_dir, f"{base}.*")):
             try:

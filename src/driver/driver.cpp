@@ -489,6 +489,12 @@ void Driver::Finalize(Mesh *pmesh, ParameterInput *pin, Outputs *pout) {
                     MPI_COMM_WORLD);
       MPI_Allreduce(MPI_IN_PLACE, &(pmesh->pmr->face_sync_maxshift), 1, MPI_ATHENA_REAL,
                     MPI_MAX, MPI_COMM_WORLD);
+      MPI_Allreduce(MPI_IN_PLACE, &(pmesh->pmr->nface_fine_synced), 1, MPI_INT, MPI_SUM,
+                    MPI_COMM_WORLD);
+      MPI_Allreduce(MPI_IN_PLACE, &(pmesh->pmr->nface_fine_synced_mpi), 1, MPI_INT,
+                    MPI_SUM, MPI_COMM_WORLD);
+      MPI_Allreduce(MPI_IN_PLACE, &(pmesh->pmr->face_fine_maxshift), 1, MPI_ATHENA_REAL,
+                    MPI_MAX, MPI_COMM_WORLD);
     }
 #endif
     if (global_variable::my_rank == 0) {
@@ -520,6 +526,14 @@ void Driver::Finalize(Mesh *pmesh, ParameterInput *pin, Outputs *pout) {
             << "neighbours (" << pmesh->pmr->nface_synced_mpi
             << " over MPI), max flux-matching shift = "
             << pmesh->pmr->face_sync_maxshift << std::endl;
+        }
+        // #375: printed only when a new block took the restricted faces of a finer one
+        if (pmesh->pmr->nface_fine_synced > 0) {
+          std::cout << pmesh->pmr->nface_fine_synced
+            << " block faces of new MeshBlocks taken from finer new neighbours ("
+            << pmesh->pmr->nface_fine_synced_mpi
+            << " messages over MPI), max flux-matching shift = "
+            << pmesh->pmr->face_fine_maxshift << std::endl;
         }
       }
 
