@@ -115,7 +115,7 @@ void CoupledLinerBCs(Mesh *pm) {
 //! \brief User history output: the circuit current/voltage waveforms + the reduced flux.
 //!  Columns: I_circuit, V_cap, V_load, Bphi_flux.  The circuit scalars are global host
 //!  values (identical on every rank); written on rank 0 only (0 elsewhere) so the
-//!  in-place MPI_Reduce(SUM) in history.cpp yields the global value.  The flux is the
+//!  MPI_Reduce(SUM) in history.cpp yields the global value.  The flux is the
 //!  per-rank LOCAL partial (PoloidalFluxLocal), so the same SUM gives the global flux.
 void CoupledLinerHistory(HistoryData *pdata, Mesh *pm) {
   pdata->nhist = 4;

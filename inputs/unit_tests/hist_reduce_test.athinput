@@ -1,0 +1,56 @@
+# AthenaK input file for the #357 history-reduction unit test (unit_tests/hist_reduce_test).
+#
+# A uniform hydro state at rest on 4 MeshBlocks (one per rank on 4 ranks); the user
+# history writes rank-dependent values and the history output reduces them per column
+# (SUM / MAX / MIN).  Checked by tst/test_suite/unit_tests/test_unit_hist_reduce_*.py.
+
+<comment>
+problem   = history per-column cross-rank reduction (#357)
+
+<job>
+basename  = hist_reduce_test
+
+<mesh>
+nghost    = 2
+nx1       = 32
+x1min     = 0.0
+x1max     = 1.0
+ix1_bc    = periodic
+ox1_bc    = periodic
+nx2       = 1
+x2min     = -0.5
+x2max     = 0.5
+ix2_bc    = periodic
+ox2_bc    = periodic
+nx3       = 1
+x3min     = -0.5
+x3max     = 0.5
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<meshblock>
+nx1       = 8          # 4 MeshBlocks
+nx2       = 1
+nx3       = 1
+
+<time>
+evolution  = dynamic
+integrator = rk2
+cfl_number = 0.4
+nlim       = 3         # three cycles -> four history rows (t = 0 and every cycle)
+tlim       = 1.0
+ndiag      = 1
+
+<hydro>
+eos         = ideal
+reconstruct = plm
+rsolver     = hllc
+gamma       = 1.4
+
+<problem>
+user_hist = true
+
+<output1>
+file_type      = hst
+user_hist_only = true
+dcycle         = 1

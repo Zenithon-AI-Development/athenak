@@ -67,9 +67,9 @@ def test_maglif_coupled_circuit_mpi():
             os.remove(hst_file)
 
         # 2 radial MeshBlocks (64 zones each) -> one per rank: every flux partial and
-        # the circuit feedback cross the rank boundary.  The circuit-only history
-        # (problem/user_hist=false) keeps the MPI run off the rank-unsafe MAX cons
-        # columns (MagLIFConsHistory is documented single-rank-only).
+        # the circuit feedback cross the rank boundary.  Circuit-only history
+        # (problem/user_hist=false); the cons block under MPI is covered by
+        # test_verify_maglif_hist_max_mpicpu.py (#357).
         passed = testutils.run_command(
             [
                 "mpirun", "-np", str(NRANKS), "./athena", "-i", input_file,

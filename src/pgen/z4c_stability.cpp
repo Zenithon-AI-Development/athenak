@@ -26,6 +26,9 @@
 #include "z4c/z4c.hpp"
 #include "driver/driver.hpp"
 #include "pgen/pgen.hpp"
+#if MPI_PARALLEL_ENABLED
+#include <mpi.h>
+#endif
 
 #include <Kokkos_Random.hpp>
 
@@ -145,11 +148,13 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
 }
 
 void Z4cStabilityErrors(HistoryData *pdata, Mesh *pm) {
-  pdata->nhist = 12;
+  // #357: two columns (nhist was 12, leaving ten unlabelled columns of uninitialised
+  // hdata in the file)
+  pdata->nhist = 2;
   pdata->label[0] = "LINF-Err";
   pdata->label[1] = "RMS-Err";
 
-  Real l1_err[6];
+  Real l1_err[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
   Real linfty_err=0.0;
   int nvars=0;
 
@@ -222,6 +227,15 @@ void Z4cStabilityErrors(HistoryData *pdata, Mesh *pm) {
     }
   }
 
+#if MPI_PARALLEL_ENABLED
+  // #357: RMS-Err is NONLINEAR in the per-rank L1 partial sums, so sum them over all
+  // ranks first (every rank then holds the global L1 errors); rank 0 writes RMS-Err
+  // and the others 0, so the history's cross-rank SUM leaves it unchanged.
+  if (nvars > 0) {
+    MPI_Allreduce(MPI_IN_PLACE, l1_err, nvars, MPI_ATHENA_REAL, MPI_SUM, MPI_COMM_WORLD);
+  }
+#endif
+
   // normalize errors by number of cells
   Real vol=  (pmbp->pmesh->mesh_size.x1max - pmbp->pmesh->mesh_size.x1min)
             *(pmbp->pmesh->mesh_size.x2max - pmbp->pmesh->mesh_size.x2min)
@@ -236,7 +250,8 @@ void Z4cStabilityErrors(HistoryData *pdata, Mesh *pm) {
   }
   rms_err = std::sqrt(rms_err);
 
-  pdata->hdata[0] = linfty_err;
-  pdata->hdata[1] = rms_err;
+  pdata->hdata[0] = linfty_err;   // rank-local max; MPI_MAX across ranks (#357)
+  pdata->SetMax(0);
+  pdata->hdata[1] = (global_variable::my_rank == 0) ? rms_err : 0.0;
   return;
 }

@@ -230,9 +230,9 @@ void MagLIFBCs(Mesh *pm) {
 //!   maxdens= max rho                  (peak compression)
 //!   nmb    = local MeshBlock count    (rises when AMR refines)
 //!   ncells = active cell count        (AMR work proxy for the speedup vs uniform)
-//! History reduces by SUM across ranks (history.cpp); in a serial (_cpu) run that is the
-//! identity, so the two MAX columns report true global maxima -- this probe is _cpu-only
-//! by construction, exactly like cyl_field_loop's div(B) history (issue #38).
+//! #357: the two MAX columns are marked HistoryData::SetMax, so history.cpp reduces them
+//! across ranks with MPI_MAX (every other column is summed).  Before #357 every column
+//! was summed, so on N ranks maxdivb/maxdens were the SUM of the per-rank maxima.
 
 void MagLIFConsHistory(HistoryData *pdata, Mesh *pm) {
   MeshBlockPack *pmbp = pm->pmb_pack;
@@ -363,8 +363,10 @@ void MagLIFConsHistory(HistoryData *pdata, Mesh *pm) {
   pdata->hdata[0] = mass;
   pdata->hdata[1] = etot;
   pdata->hdata[2] = massr;
-  pdata->hdata[3] = maxdivb;
+  pdata->hdata[3] = maxdivb;   // rank-local maxima; MPI_MAX across ranks (#357)
   pdata->hdata[4] = maxdens;
+  pdata->SetMax(3);
+  pdata->SetMax(4);
   pdata->hdata[5] = static_cast<Real>(nmb);
   pdata->hdata[6] = static_cast<Real>(nmb*nkji);
   if (have_rad) { pdata->hdata[7] = erad_tot; }
@@ -378,7 +380,7 @@ namespace {
 //! after the pdata->nhist columns already filled (#236, ADR-0005 modes B/C).  MPI-safe
 //! by construction (the coupled_liner pattern): the circuit scalars are global host
 //! values (identical on every rank) written on rank 0 only, and the flux column is the
-//! per-rank LOCAL partial, so history.cpp's in-place MPI_Reduce(SUM) yields the global
+//! per-rank LOCAL partial, so history.cpp's MPI_Reduce(SUM) yields the global
 //! values on the root rank.
 
 void MagLIFAppendCircuitHistory(HistoryData *pdata, Mesh *pm) {

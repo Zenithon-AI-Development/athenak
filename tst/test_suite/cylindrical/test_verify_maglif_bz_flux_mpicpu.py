@@ -66,8 +66,8 @@ def test_maglif_br_history_mpi():
             for f in os.listdir(bindir):
                 if f.startswith(BASENAME + "."):
                     os.remove(os.path.join(bindir, f))
-        # 4 radial MeshBlocks of 64 zones, one per rank; the conservation block is
-        # single-rank-only (MAX columns), so only the BR block is enabled here.
+        # 4 radial MeshBlocks of 64 zones, one per rank; only the BR block is enabled
+        # here (the cons block under MPI: test_verify_maglif_hist_max_mpicpu.py, #357).
         ok = testutils.run_command([
             "mpirun", "-np", str(NRANKS), "./athena", "-i", INPUT,
             f"job/basename={BASENAME}", "meshblock/nx1=64", "problem/user_hist=false",

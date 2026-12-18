@@ -5,9 +5,8 @@ The MPI companion of test_verify_cyl_rz_amr_cpu: the same deck
 (inputs/cyl_field_loop_rz_amr.athinput) on 4 ranks, so the refined block and its coarse
 neighbours sit on different ranks and the (r,z) restriction / prolongation / flux and EMF
 corrections cross rank boundaries (MPI buffer packing of the (r,z) neighbour set: x1
-faces, x3 faces and x3x1 edges only).  The history reduction sums the per-rank columns:
-nmb and mass are global sums, and the summed per-rank max|div(B)| is an upper bound of
-the global maximum, so the round-off assertion stays valid.
+faces, x3 faces and x3x1 edges only).  The history reduction sums nmb and mass over the
+ranks and takes the global maximum of max|div(B)| (a MAX column since #357).
 
 Oracle: Layer 1 -- analytic.  Same as test_verify_cyl_rz_amr_cpu: the FV identity
 div(B) = 0 (< 1e-10) and exact mass conservation (< 1e-12) in the closed domain.

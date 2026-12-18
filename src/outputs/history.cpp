@@ -74,6 +74,7 @@ HistoryOutput::HistoryOutput(ParameterInput *pin, Mesh *pm, OutputParameters op)
 
 void HistoryOutput::LoadOutputData(Mesh *pm) {
   for (auto &data : hist_data) {
+    data.ResetReductions();  // #357: SUM unless the loader marks a column MAX/MIN
     if (data.physics == PhysicsModule::HydroDynamics) {
       LoadHydroHistoryData(&data, pm);
     } else if (data.physics == PhysicsModule::MagnetoHydroDynamics) {
@@ -399,14 +400,45 @@ void HistoryOutput::LoadMHDHistoryData(HistoryData *pdata, Mesh *pm) {
 
 void HistoryOutput::WriteOutputFile(Mesh *pm, ParameterInput *pin) {
   for (auto &data : hist_data) {
-    // first, perform in-place sum over all MPI ranks
+    // first, reduce over all MPI ranks onto rank 0
 #if MPI_PARALLEL_ENABLED
-    if (global_variable::my_rank == 0) {
-      MPI_Reduce(MPI_IN_PLACE, &(data.hdata[0]), data.nhist, MPI_ATHENA_REAL,
-         MPI_SUM, 0, MPI_COMM_WORLD);
+    // #357: columns marked MAX/MIN (HistoryData::SetMax/SetMin) take the global
+    // extremum; all others are summed (rank 0's marks decide; loaders must mark the
+    // same columns on every rank).  The all_sum choice is agreed over all ranks first,
+    // so every rank makes the same set of collectives even if a loader broke that rule.
+    int all_sum = 1;
+    for (int n=0; n<data.nhist; ++n) {
+      if (data.reduce[n] != HistReduce::kSum) { all_sum = 0; }
+    }
+    MPI_Allreduce(MPI_IN_PLACE, &all_sum, 1, MPI_INT, MPI_LAND, MPI_COMM_WORLD);
+    if (all_sum) {
+      // unchanged pre-#357 path: one in-place SUM (default output byte-identical)
+      if (global_variable::my_rank == 0) {
+        MPI_Reduce(MPI_IN_PLACE, &(data.hdata[0]), data.nhist, MPI_ATHENA_REAL,
+           MPI_SUM, 0, MPI_COMM_WORLD);
+      } else {
+        MPI_Reduce(&(data.hdata[0]), &(data.hdata[0]), data.nhist,
+           MPI_ATHENA_REAL, MPI_SUM, 0, MPI_COMM_WORLD);
+      }
     } else {
-      MPI_Reduce(&(data.hdata[0]), &(data.hdata[0]), data.nhist,
-         MPI_ATHENA_REAL, MPI_SUM, 0, MPI_COMM_WORLD);
+      // one reduction per operator over the whole row; rank 0 then picks, per
+      // column, the result of that column's operator
+      Real rsum[NHISTORY_VARIABLES], rmax[NHISTORY_VARIABLES], rmin[NHISTORY_VARIABLES];
+      MPI_Reduce(&(data.hdata[0]), rsum, data.nhist, MPI_ATHENA_REAL, MPI_SUM, 0,
+                 MPI_COMM_WORLD);
+      MPI_Reduce(&(data.hdata[0]), rmax, data.nhist, MPI_ATHENA_REAL, MPI_MAX, 0,
+                 MPI_COMM_WORLD);
+      MPI_Reduce(&(data.hdata[0]), rmin, data.nhist, MPI_ATHENA_REAL, MPI_MIN, 0,
+                 MPI_COMM_WORLD);
+      if (global_variable::my_rank == 0) {
+        for (int n=0; n<data.nhist; ++n) {
+          switch (data.reduce[n]) {
+            case HistReduce::kMax: data.hdata[n] = rmax[n]; break;
+            case HistReduce::kMin: data.hdata[n] = rmin[n]; break;
+            default:               data.hdata[n] = rsum[n]; break;
+          }
+        }
+      }
     }
 #endif
 
