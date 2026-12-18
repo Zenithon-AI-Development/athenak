@@ -1,0 +1,81 @@
+# AthenaK input file for the SMR leg (#371) of the coupled-resb driven-ghost unit test
+# (unit_tests/resb_driven_outer_test).  All checks run in UserProblem (nlim = 0).
+#
+# The same pgen as resb_driven_outer_test.athinput on a 2D axisymmetric (r,z) mesh
+# (ADR-0016) with static refinement: the band z in [0.25, 0.75] is refined to level 1
+# over the whole radius.  The coarse/fine faces at z = 0.25 and z = 0.75 then end on the
+# driven outer face r = R (and, in the annulus leg, on the driven inner face), so the
+# piecewise-linear prolongation of the fine ghost rows next to r = R reads the coarse
+# ghost across the driven face (#371).  B_phi = C r does not depend on z, so it stays an
+# exact steady state; the variable-eta 1/r leg is skipped here (linear prolongation is
+# not exact for 1/r, so that leg has no round-off oracle on a refined mesh).
+
+<comment>
+problem   = resb driven ghosts on an SMR (r,z) mesh: coarse ghosts (#371)
+
+<job>
+basename  = resb_driven_outer_smr_test
+
+<coord>
+system    = cylindrical          # (x1,x2,x3) = (r,phi,z)
+
+<mesh>
+nghost    = 2
+nx1       = 32                   # r (root level)
+x1min     = 0.0                  # r = 0 axis (antisymmetric axis ghost)
+x1max     = 1.0
+ix1_bc    = axis
+ox1_bc    = user                 # the test enrolls a driven B_phi = C r user BC
+nx2       = 1
+x2min     = 0.0
+x2max     = 6.283185307179586
+ix2_bc    = periodic
+ox2_bc    = periodic
+nx3       = 32                   # z (root level)
+x3min     = 0.0
+x3max     = 1.0
+ix3_bc    = periodic             # the outflow leg sets outflow (zero-gradient z faces)
+ox3_bc    = periodic
+
+<meshblock>
+nx1       = 8                    # 4 x 4 root MeshBlocks
+nx2       = 1
+nx3       = 8
+
+<mesh_refinement>
+refinement = static              # the mesh never regrids
+
+<refined_region1>
+level = 1                        # the z band [0.25, 0.75] over the whole radius
+x1min = 0.0
+x1max = 1.0
+x2min = 0.0
+x2max = 6.283185307179586
+x3min = 0.25
+x3max = 0.75
+
+<time>
+evolution            = dynamic
+integrator           = rk2
+parabolic_integrator = sts
+cfl_number           = 0.2
+nlim                 = 0         # no integration, just run UserProblem
+tlim                 = 0
+ndiag                = 1
+
+<mhd>
+eos                  = ideal
+reconstruct          = plm
+rsolver              = hlld
+gamma                = 1.6666666666666667
+nscalars             = 1
+resb_operator_split  = true
+resb_eta             = 10.0      # large: dx^2/eta << the super-step
+resb_couple_b0       = true      # the coupled path under test (#181, #276)
+resb_deposit_heat    = false     # wrapper legs: per-cell deposit refused, face split allowed
+resb_heat_face_split = false     # #280 local face Ohmic heat (wrapper leg)
+
+<problem>
+pgen_name = resb_driven_outer_test   # (ignored: built with -D PROBLEM=unit_tests/...)
+vacuum_leg = false               # 1/r leg skipped on the refined mesh (see header)
+expect_multilevel = true         # check that the refined band was built

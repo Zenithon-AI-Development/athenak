@@ -23,8 +23,18 @@ outer face is refused unless the #280 face split (local eta J^2) is on.
 #295 item 3: the same legs on an annulus (x1min = 0.25, user inner face filled with the
 profile): the coupled operator must take b0's inner ghost; the old antisymmetric (axis)
 ghost pins B_phi = 0 at r_min and drains the inner cells.
+#371: SMR legs (resb_driven_outer_smr_test.athinput, a 2D (r,z) mesh with the z band
+[0.25, 0.75] refined over the whole radius).  The coarse/fine faces in z end on the
+driven radial faces, so the prolongation of the fine ghost rows there reads the coarse
+ghost across the driven face.  B = C r stays an exact steady state of the refined
+discrete problem only if that coarse ghost holds the driven value (C r at the coarse
+ghost centre); the stale (zero) coarse ghost of the old code flattens the prolongation
+slope and drains the outer cells by 1.3e-3 C R.  The pgen also reads the coarse ghosts
+back directly: C r_g at the driven faces, -B(cis) at the axis, zero-gradient at physical
+z faces.
 References: closed form (steady uniform-current Z-pinch field; current-free
-1/r field).
+1/r field); Athena++ physical BCs on the coarse buffer before prolongation (Stone et
+al. 2020, ApJS 249, 4).
 """
 
 # Modules
@@ -115,3 +125,31 @@ def test_annulus_deposit_face_split_allowed():
                         "mhd/resb_heat_face_split=true"],
     )
     assert passed, "annulus deposit + face split reported a failure"
+
+
+SMR_DECK = os.path.join(testutils._repo_root(), "inputs", "unit_tests",
+                        "resb_driven_outer_smr_test.athinput")
+SMR_ANNULUS = ["mesh/x1min=0.25", "mesh/ix1_bc=user", "refined_region1/x1min=0.25"]
+
+
+def test_smr_axis():
+    """#371: refined z band ending on the driven outer face (axis inner face)."""
+    passed = testutils.run_unit_test("resb_driven_outer_test", input_file=SMR_DECK)
+    assert passed, "resb_driven_outer_test (SMR, axis) reported a failing check"
+
+
+def test_smr_outflow_z():
+    """#371: the same with physical (outflow) z faces: zero-gradient coarse z ghosts."""
+    passed = testutils.run_unit_test(
+        "resb_driven_outer_test", input_file=SMR_DECK,
+        args=["mesh/ix3_bc=outflow", "mesh/ox3_bc=outflow"],
+    )
+    assert passed, "resb_driven_outer_test (SMR, outflow z) reported a failing check"
+
+
+def test_smr_annulus():
+    """#371: refined z band ending on both driven radial faces of an annulus."""
+    passed = testutils.run_unit_test(
+        "resb_driven_outer_test", input_file=SMR_DECK, args=SMR_ANNULUS,
+    )
+    assert passed, "resb_driven_outer_test (SMR, annulus) reported a failing check"

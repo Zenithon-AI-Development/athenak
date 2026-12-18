@@ -393,10 +393,16 @@ void MHD::CoupleResbBphiFromB0() {
   // active cells.  Without this the default antisymmetric ghost pins B_phi = 0 at the
   // outer face and resistivity drains the drive field out through it every step.  On
   // internal block faces SyncParabolicGhosts overwrites these with neighbour data.
+  // #371: every k row, ghost rows included, so the coarse-level fill on an SMR/AMR mesh
+  // (ApplyCoarseBoundary) can average the driven ghosts at the corner where a c/f face
+  // in z meets the driven face; the fine stencil never reads those corner rows.  This
+  // needs the b0 x2f ghosts on the k ghost rows to be valid: the user x1 BC of a driven
+  // pgen must fill every k row (maglif, driven_pinch and coupled_liner do).
   presb_op->EnableDrivenOuterGhosts(nmb1 + 1);   // re-sizes after an AMR regrid
   auto og = presb_op->outer_ghost();
   const int ng = indcs.ng;
-  par_for("resb_b0_ghost_in", DevExeSpace(), 0, nmb1, ks, ke, 0, ng-1,
+  const int nk = og.extent_int(2);
+  par_for("resb_b0_ghost_in", DevExeSpace(), 0, nmb1, 0, nk-1, 0, ng-1,
   KOKKOS_LAMBDA(const int m, const int k, const int g) {
     Real avg = 0.0;
     for (int j = js; j <= je; ++j) { avg += b2f(m,k,j,ie+1+g); }
@@ -409,7 +415,7 @@ void MHD::CoupleResbBphiFromB0() {
   // boundary value lags the drive by about one step (first order in time through the
   // boundary only; relative size ~ dt dI/dt / I).
   auto ig = presb_op->inner_ghost();
-  par_for("resb_b0_ghost_in_inner", DevExeSpace(), 0, nmb1, ks, ke, 0, ng-1,
+  par_for("resb_b0_ghost_in_inner", DevExeSpace(), 0, nmb1, 0, nk-1, 0, ng-1,
   KOKKOS_LAMBDA(const int m, const int k, const int g) {
     Real avg = 0.0;
     for (int j = js; j <= je; ++j) { avg += b2f(m,k,j,is-1-g); }

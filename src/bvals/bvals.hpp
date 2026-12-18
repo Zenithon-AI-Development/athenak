@@ -24,6 +24,7 @@ enum class BoundaryFlag {undef=-1,block, reflect, inflow, outflow, diode, user, 
                          shear_periodic, vacuum, axis};
 
 #include <algorithm>
+#include <functional>
 #include <vector>
 
 #include "athena.hpp"
@@ -185,6 +186,13 @@ class MeshBoundaryValuesCC : public MeshBoundaryValues {
   // CorrectFlux for variables.  Buffer width is `a`'s 2nd extent, set per operator by the
   // InitializeBuffers(nvar) call that allocated this object (#108/[A1]).
   TaskStatus SyncParabolicGhosts(DvceArray5D<Real> &a, DvceArray5D<Real> &ca);
+  // #371: optional fill of the COARSE ghost cells at physical domain faces, run by
+  // SyncParabolicGhosts on a multilevel mesh after the coarse exchange and
+  // FillCoarseInBndryCC and before ProlongateCC.  The exchange fills coarse ghosts only
+  // where a neighbour exists, so without this the prolongation slopes next to a physical
+  // face read stale coarse ghosts.  Set by an operator whose fine ApplyBoundary fill
+  // has a coarse-level equivalent (the resb operator); empty => not called.
+  std::function<void(DvceArray5D<Real> &)> coarse_physical_bcs;
 
   // functions to prolongate conserved and primitive CC variables
   void FillCoarseInBndryCC(DvceArray5D<Real> &a, DvceArray5D<Real> &ca,

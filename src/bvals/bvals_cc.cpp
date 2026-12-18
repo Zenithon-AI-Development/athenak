@@ -431,7 +431,9 @@ TaskStatus MeshBoundaryValuesCC::RecvAndUnpackCC(DvceArray5D<Real> &a,
 //!   3. fill the coarse boundary array from same-level neighbors and prolongate into the
 //!      fine ghost zones -- multilevel only.
 //! PHYSICAL domain boundaries (no neighbor: nghbr.gid < 0) are untouched here -- those
-//! are the operator's own ApplyBoundary job (e.g. the insulated conduction fill).
+//! are the operator's own ApplyBoundary job (e.g. the insulated conduction fill).  The
+//! coarse ghosts at physical faces are filled only through the optional
+//! coarse_physical_bcs hook (#371), which runs just before the prolongation reads them.
 //! Buffer width = a's 2nd extent (this object's InitializeBuffers(nvar)); the multigroup
 //! FLD operator batches all groups into one exchange by sizing that width to all groups.
 //! On a single MeshBlock with no refinement this is a no-op, so a single-block run is
@@ -455,9 +457,12 @@ TaskStatus MeshBoundaryValuesCC::SyncParabolicGhosts(DvceArray5D<Real> &a,
   ClearRecv();
   ClearSend();
 
-  // (3) fill coarse boundary array + prolongate into fine ghost zones at c/f faces
+  // (3) fill coarse boundary array + prolongate into fine ghost zones at c/f faces.
+  // #371: between the two, the operator's physical-face rule fills the coarse ghosts
+  // that no neighbour sends (no-op unless the operator set coarse_physical_bcs).
   if (multilevel) {
     FillCoarseInBndryCC(a, ca);
+    if (coarse_physical_bcs) { coarse_physical_bcs(ca); }
     ProlongateCC(a, ca);
   }
   return TaskStatus::complete;

@@ -383,3 +383,37 @@ radially varying eta is the #207 variable-eta mode, which is on whenever eta is 
 split. The boundary ghost is b0's value from the end of the previous step, so it lags the
 drive by about one step (first order in time through the boundary only, relative size
 about dt (dI/dt)/I). This is noted in `CoupleResbBphiFromB0`; no change.
+
+## Addendum 7 (#371): driven ghosts in the coarse array (SMR/AMR)
+
+On an SMR/AMR mesh the resb ghost refresh (`SyncParabolicGhosts`) prolongs the fine
+ghosts at coarse/fine faces from the coarse scratch array. The min-mod slope of that
+prolongation reads the coarse ghost across a physical face when the c/f face ends on it
+(for example a refined z band that reaches the driven outer face r = R). The exchange
+fills coarse ghosts only where a neighbour exists, and `ApplyBoundary` filled only the
+fine array, so that coarse ghost was never written (zero from the allocation). The
+prolonged fine ghosts next to r = R then had a flat radial profile, and the z flux at the
+c/f face drained the outer cells (1.3e-3 C R in four super-steps of the SMR leg of
+`test_unit_resb_driven_outer_cpu.py`).
+
+From #371, `SyncParabolicGhosts` calls an optional `coarse_physical_bcs` hook between the
+coarse exchange and `ProlongateCC`. The resb operator sets it to `ApplyCoarseBoundary`,
+which applies the fine rules at the coarse level (as Athena++ applies physical BCs to its
+coarse buffer before prolongation), only on faces with no neighbour: a driven radial face
+takes the mean of the 2^d fine driven ghosts it covers (the linear interpolation to the
+coarse ghost centre, exact for a field linear in r and z); the vacuum (nocurrent) face the
+1/r extension at coarse centres; other radial faces the antisymmetric fill; z and phi faces
+zero-gradient. `CoupleResbBphiFromB0` now stores b0's driven ghosts on every k row,
+ghost rows included, because the corner where a c/f face in z meets the driven face needs
+them; the fine stencil never reads those rows, so uniform-grid runs are byte-identical.
+Multilevel runs change only where the prolongation read a stale coarse ghost. The hook
+is installed for every multilevel resb run, coupled or not, so uncoupled runs change too:
+their coarse ghosts at physical radial faces are now the antisymmetric (B_phi = 0 at the
+face) value the fine level uses, where before they were stale. This moves the (r,phi) AMR
+decks that have outer-radius blocks next to an x2 fine/coarse face
+(`grey_resb_regrid_test`, `local_coeff_regrid_test`); their tests still pass. The axis
+coarse ghost was already filled by `AxisParityCoarseCC` (#309). The regrid path
+(`RefineCC` of `bphi`) reads only face-adjacent coarse cells and is not changed here. The
+other parabolic operators (conduction, grey and multigroup FLD) have the same stale
+coarse ghosts at physical faces (#396).
+
