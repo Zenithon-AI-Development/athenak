@@ -195,8 +195,11 @@ class TaskList {
   }
 
   // INSERT new Task with ID, given dependency, and a pointer to a member function of
-  // class T in a position BEFORE the task with ID 'location'.  Returns ID of new task,
-  // or taskID(0) if location not found. Usage:
+  // class T in a position BEFORE the task with ID 'location'.  NOTE (#381): every other
+  // task that depended on the dependency of 'location' is changed to depend on the new
+  // task instead, which drops that dependency for them unless 'dep' includes it (the
+  // old turbulence stage task made RKUpdate stop waiting for RecvFlux this way).
+  // Returns ID of new task, or taskID(0) if location not found. Usage:
   //     taskid = tl.InsertTask(&T::DoSomething, T, dependency, location);
   template <class F, class T>
   TaskID InsertTask(F func, T *obj, TaskID &dep, TaskID &loc) {

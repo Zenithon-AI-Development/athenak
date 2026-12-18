@@ -42,7 +42,6 @@ class TurbulenceDriver {
 
   // functions
   void IncludeInitializeModesTask(std::shared_ptr<TaskList> tl, TaskID start);
-  void IncludeAddForcingTask(std::shared_ptr<TaskList> tl, TaskID start);
   TaskStatus InitializeModes(Driver *pdrive, int stage);
   TaskStatus AddForcing(Driver *pdrive, int stage);
   TaskStatus RefreshAfterForcing(Driver *pdrive, int stage);

@@ -1,0 +1,73 @@
+# AthenaK input file for the #378/#381 unit test (unit_tests/turb_driver_test): uniform
+# gas at rest in a periodic box, turbulence driving on.  The pgen checks the energy
+# identity <E>(t) = <E>(0) + dedt t and (problem/check = ou) the Ornstein-Uhlenbeck
+# correlation of the force.  The tests override the integrator, tcorr, the physics
+# (inputs/unit_tests/turb_driver_mhd.athinput) and the mesh (an SMR region on 4 ranks).
+
+<comment>
+problem   = turbulence driver: energy injection rate and OU correlation (#378, #381)
+
+<job>
+basename  = turb_driver_test
+
+<mesh>
+nghost    = 2
+nx1       = 16
+x1min     = -0.5
+x1max     = 0.5
+ix1_bc    = periodic
+ox1_bc    = periodic
+nx2       = 16
+x2min     = -0.5
+x2max     = 0.5
+ix2_bc    = periodic
+ox2_bc    = periodic
+nx3       = 16
+x3min     = -0.5
+x3max     = 0.5
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<meshblock>
+nx1       = 8
+nx2       = 8
+nx3       = 8
+
+<mesh_refinement>
+refinement = none      # the tests set adaptive (refused) or static (SMR, <refined_region1>)
+num_levels = 2         # used only with refinement = adaptive
+max_nmb_per_rank = 64  # used only with refinement = adaptive
+
+<refined_region1>
+level     = 1          # used only with refinement = static
+x1min     = -0.25
+x1max     = 0.0
+x2min     = -0.25
+x2max     = 0.0
+x3min     = -0.25
+x3max     = 0.0
+
+<time>
+evolution  = dynamic
+integrator = rk2
+cfl_number = 0.3
+nlim       = 50
+tlim       = 10.0
+ndiag      = 10
+
+<hydro>
+eos         = ideal
+reconstruct = plm
+rsolver     = hllc
+gamma       = 1.4
+
+<turb_driving>
+type   = hydro
+tcorr  = 0.05          # f = exp(-dt/tcorr) ~ 0.7 per step (dt ~ 0.016)
+dedt   = 0.1
+nlow   = 1
+nhigh  = 2
+
+<problem>
+user_srcs = true
+check     = energy     # energy | ou
