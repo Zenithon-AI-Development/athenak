@@ -1,0 +1,89 @@
+# AthenaK input file: built-in MHD history totals in the 2D axisymmetric (r,z) mode
+# (issue #401, ADR-0016).
+#
+# A solid cylinder r in [0, 1] (axis at r = 0, reflecting outer wall), z in [0, 2]
+# (periodic), full azimuth dphi = 2 pi on the one phi cell (nx2 = 1), of UNIFORM density
+# rho and uniform axial field B_z, with a pressure jump at r_s = 0.5 (a cell face: r faces
+# at n/32).  At t = 0 the mhd.hst columns have the closed forms (V(a,b) = pi (b^2 - a^2) Lz):
+#   mass  = rho * pi r2^2 Lz
+#   3-ME  = 1/2 B_z^2 * pi r2^2 Lz,  1-ME = 2-ME = 0, all momenta and KE = 0
+#   tot-E = p_L/(g-1) V(0,r_s) + p_R/(g-1) V(r_s,r2) + 3-ME
+# The pressure jump drives a radial wave, so mass moves across radii.  Mass and total
+# energy are conserved to round-off in the closed domain (no flux through the axis
+# face A = 0, v_r = 0 and E_phi = 0 at the reflecting wall, periodic z).
+
+<comment>
+problem   = (r,z) MHD history volume check (#401)
+
+<job>
+basename  = cyl_hist_volume_rz
+
+<mesh>
+nghost    = 2
+nx1       = 32           # radial zones
+x1min     = 0.0          # axis
+x1max     = 1.0          # r_2
+ix1_bc    = axis
+ox1_bc    = reflect
+
+nx2       = 1            # ignorable azimuth: (r,z) mode
+x2min     = 0.0
+x2max     = 6.283185307179586   # 2 pi
+ix2_bc    = periodic
+ox2_bc    = periodic
+
+nx3       = 32           # axial zones
+x3min     = 0.0
+x3max     = 2.0          # L_z
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<coord>
+system    = cylindrical
+
+<meshblock>
+nx1       = 16           # 2 x 1 x 2 = 4 MeshBlocks (one per rank in the MPI test)
+nx2       = 1
+nx3       = 16
+
+<time>
+evolution  = dynamic
+integrator = rk2
+cfl_number = 0.3
+nlim       = -1
+tlim       = 0.8          # waves reach the axis/walls (t ~ 0.36) and reflect
+ndiag      = 1000
+
+<mhd>
+eos         = ideal
+reconstruct = plm
+rsolver     = hlld
+gamma       = 1.6666666666666667
+
+<problem>
+pgen_name = shock_tube
+shock_dir = 1
+xshock    = 0.5          # on the face between cells 15 and 16
+
+dl  = 1.0
+pl  = 1.0
+ul  = 0.0
+vl  = 0.0
+wl  = 0.0
+bxl = 0.0
+byl = 0.0
+bzl = 0.5
+
+dr  = 1.0                # uniform density
+pr  = 0.1
+ur  = 0.0
+vr  = 0.0
+wr  = 0.0
+bxr = 0.0
+byr = 0.0
+bzr = 0.5
+
+<output1>
+file_type   = hst
+dt          = 0.01
+data_format = %24.16e

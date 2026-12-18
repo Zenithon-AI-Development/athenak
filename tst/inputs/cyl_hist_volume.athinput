@@ -1,0 +1,85 @@
+# AthenaK input file: built-in history totals in cylindrical (r,phi,z) (issue #401).
+#
+# A closed annular sector r in [0.5, 1.5], phi in [0, pi/2], z in [0, 1] (reflecting
+# radial walls, periodic phi and z) holds a radial two-state Riemann problem with a
+# uniform axial velocity w.  The interface r_s = 1.0 lies on a cell face (r faces at
+# 0.5 + n/32), so at t = 0 every history column has a closed form with the annulus
+# volume V(a,b) = 1/2 (b^2 - a^2) * dphi * Lz:
+#   mass  = rho_L V(r1,r_s) + rho_R V(r_s,r2)
+#   3-mom = w * mass,  3-KE = 1/2 w^2 * mass,  1-mom = 2-mom = 1-KE = 2-KE = 0
+#   tot-E = p_L/(g-1) V(r1,r_s) + p_R/(g-1) V(r_s,r2) + 1/2 w^2 * mass
+# The radial wave then moves mass across radii.  In the closed domain mass, axial
+# momentum (no axial force, periodic z) and total energy (no geometric energy source)
+# are conserved by the finite-volume update to round-off, so their history columns must
+# stay constant.  The hydro.hst sum is only the conserved volume integral when it uses the
+# cylindrical cell volume (CellVolume, ADR-0004).
+
+<comment>
+problem   = cylindrical history volume check (#401)
+
+<job>
+basename  = cyl_hist_volume
+
+<mesh>
+nghost    = 2
+nx1       = 32           # radial zones
+x1min     = 0.5          # r_1
+x1max     = 1.5          # r_2
+ix1_bc    = reflect
+ox1_bc    = reflect
+
+nx2       = 8            # azimuthal zones
+x2min     = 0.0
+x2max     = 1.5707963267948966   # pi/2
+ix2_bc    = periodic
+ox2_bc    = periodic
+
+nx3       = 4            # axial zones
+x3min     = 0.0
+x3max     = 1.0          # L_z
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<coord>
+system    = cylindrical
+
+<meshblock>
+nx1       = 16           # 2 x 2 x 1 = 4 MeshBlocks (one per rank in the MPI test)
+nx2       = 4
+nx3       = 4
+
+<time>
+evolution  = dynamic
+integrator = rk2
+cfl_number = 0.3
+nlim       = -1
+tlim       = 0.8          # waves reach the axis/walls (t ~ 0.36) and reflect
+ndiag      = 1000
+
+<hydro>
+eos         = ideal
+reconstruct = plm
+rsolver     = hllc
+gamma       = 1.4
+
+<problem>
+pgen_name = shock_tube
+shock_dir = 1
+xshock    = 1.0          # on the face between cells 15 and 16
+
+dl = 2.0
+pl = 2.0
+ul = 0.0
+vl = 0.0
+wl = 0.3                 # uniform axial velocity
+
+dr = 0.5
+pr = 0.25
+ur = 0.0
+vr = 0.0
+wr = 0.3
+
+<output1>
+file_type   = hst
+dt          = 0.01
+data_format = %24.16e
