@@ -54,6 +54,20 @@
 namespace parabolic {
 
 //----------------------------------------------------------------------------------------
+//! \struct ImplicitBC
+//! \brief Physical-boundary description an operator hands the implicit backend (#330).
+//! Per domain side (inner_x1, outer_x1, inner_x2, outer_x2, inner_x3, outer_x3):
+//! `dirichlet[s]` false = zero-flux (zero-gradient ghost, the face carries no flux);
+//! true = the FACE value is `value[s]` (ghost 2 value - E, as the explicit operators
+//! fill).
+//! Internal block faces and periodic faces are never physical: their ghosts come from the
+//! neighbour exchange.
+struct ImplicitBC {
+  bool dirichlet[6] = {false, false, false, false, false, false};
+  Real value[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+};
+
+//----------------------------------------------------------------------------------------
 //! \class ParabolicOperator
 //! \brief Abstract operator-action interface consumed by the ParabolicIntegrator (#9) and
 //! any future implicit backend.  See the file comment for the full contract.
@@ -92,6 +106,20 @@ class ParabolicOperator {
   virtual bool MaximumPrincipleBounds(const DvceArray5D<Real> &u, bool with_bc,
                                       std::vector<Real> &lo, std::vector<Real> &hi) {
     (void)u; (void)with_bc; (void)lo; (void)hi;
+    return false;
+  }
+
+  //! \brief Lagged linearisation for the implicit backend (#330, ADR-0001 addendum).  An
+  //! operator whose action is a scalar face-flux divergence F_f = -K_f (u_R - u_L) with
+  //! K_f >= 0 writes K_f (evaluated from the state `u`, whose ghosts the caller has
+  //! refreshed with ApplyBoundary) on every face of the active cells into `kface`
+  //! (component 0; same layout as a DvceFaceFld5D with one variable), fills `bc`, and
+  //! returns true.  `ivar` receives the evolved component of `u`.  Default: false (the
+  //! operator has no implicit form; it stays on RKL2).
+  virtual bool ImplicitLinearisation(const DvceArray5D<Real> &u,
+                                     DvceFaceFld5D<Real> &kface, ImplicitBC &bc,
+                                     int &ivar) {
+    (void)u; (void)kface; (void)bc; (void)ivar;
     return false;
   }
 };

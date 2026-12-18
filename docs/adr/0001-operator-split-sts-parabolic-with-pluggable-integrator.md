@@ -169,3 +169,131 @@ steps when it fires. Isotropic conduction and alpha diffusion also obey a maximu
 switched on here (their committed legs have not shown the failure); anisotropic conduction does not
 obey one in this discretisation. The halving keeps the operator-split coupling cadence, so the
 splitting error is unchanged.
+
+## Addendum (#330, 2026-12-18): implicit (backward-Euler) grey FLD backend
+
+**Trigger.** The ADR names the trigger for the implicit backend: a real problem on which STS cannot
+scale. Radiation-on MagLIF B1 is that problem (#330). At 3.125 um the explicit FLD limit is set by
+flat, optically thin cells (vacuum now, hot fuel at stagnation), where `D = c/(3 chi)` is large; RKL2
+needs about 4,000 stages per half step, and the stage count grows like `sqrt(c dt/(chi dx^2))` in any
+explicit scheme. A raised opacity floor was measured and rejected for the stagnation phase (#330).
+The owner approved the implicit backend on 2026-12-18.
+
+**Scope.** Grey FLD only (`FLDGreyOperator`, field `erad`), opt in with `<mhd> fld_implicit = true`
+(default false: no new task, byte-identical). Multigroup FLD, conduction and resistive B keep RKL2;
+the multigroup port is a follow-up issue. The backend sits behind the existing `ParabolicOperator`
+contract: an operator that supports it supplies its lagged face conductances
+(`ParabolicOperator::ImplicitLinearisation`); the solver is physics-agnostic.
+
+**Discretisation (same as the explicit operator).** The face flux of the explicit operator is
+`F_f = -D_f (E_R - E_L)/w_f - (1/2) u alpha_f (E_R - E_L) = -K_f (E_R - E_L)`, with
+`D_f = c lambda(R_f)/chi_f`, the Larsen limiter `lambda`, the harmonic face `chi_f` (#204), the gated
+Lax-Friedrichs speed `alpha_f` (#194) and the face width `w_f` (`dx1`, `x1v dx2`, `dx3`). The
+implicit step keeps exactly this `K_f >= 0`. Lagged once, from the state at the start of the step,
+it is the linearly implicit step of Turner & Stone 2001 (ApJS 135, 95) and Howell & Greenough 2003
+(JCP 184, 53); those codes run near the hydro time step. At `dt >> dx/c` one lagged linearisation
+is not enough: in a flat cold region the frozen `K` is the thick value `c/(3 chi)` (`R = 0`), and
+one step carries energy far ahead of the light front. Measured on the Dirichlet front test
+(`test_unit_fld_implicit_cpu.py` (g), 256 cells, `t = 0.05`): at `dt/dt_exp` = 33682, 16841,
+8421 the L1 distance to an RKL2 reference is 5.6e-2, 3.6e-2, 2.2e-2 with one lagged
+linearisation and 1.56e-2, 8.8e-3, 4.8e-3 with the limiter iterated to convergence. So the
+solver can iterate the linearisation (Picard: re-evaluate `K_f` from the latest iterate and
+solve again) until `max|x_p - x_{p-1}| <= picard_tol S`, fatal if `npicard` passes do not reach
+it. Picard converges linearly here (43-55 passes for `picard_tol = 1e-6`); if B1 needs many
+more, a Newton-Krylov step on the same matrix-free operator is the follow-up. Stage 1 exposes `npicard`/`picard_tol` to the solver's caller and tests
+both modes; the wired option (stage 4) will default to converged Picard, with the pass counts
+measured on B1 recorded here.
+
+**Time discretisation.** Backward Euler on `E` alone:
+`V_i (E_i^{n+1} - E_i^n)/dt = -sum_f A_f F_f(E^{n+1})`. It is first order and L-stable. With
+`K_f >= 0` the matrix is a symmetric, strictly diagonally dominant M-matrix, so for every `dt` the
+EXACT solution of the linear system keeps `E >= 0` and the discrete maximum principle (no new
+extrema; bounds widened only by the Dirichlet value) (Varga 1962, Matrix Iterative Analysis, ch. 3;
+Berman & Plemmons 1994, ch. 6). The committed field differs from it by at most `2 tol S` per step
+(see Solver), so positivity and the maximum principle hold to that bound; the operator's positivity
+floor stays as a backstop, and non-finite input is fatal (the role the #255 guard has on the RKL2
+path). In cylindrical coordinates the matrix is symmetric to round-off (the face coefficient is
+formed from the volume and the divergence), which CG tolerates. Crank-Nicolson was rejected: its amplification
+factor tends to -1 for `dt >> dt_exp`, so it is not positive there. A second-order L-stable scheme
+(TR-BDF2) is possible later; the stack is first order in time already whenever a coupling task is on
+(ADR-0009 addendum, #287/#397).
+
+**Matter coupling: unchanged (operator split).** The point-implicit matter-radiation exchange
+(`mrad_coupling`, #23/#233) stays outside the transport step, Strang-wrapped exactly as now
+(`cpl/2 . FLD/2 . hydro . FLD/2 . cpl/2`). The implicit backend replaces only the RKL2 super-step of
+the `erad` composite (Strang) or the Lie FLD task. A fully coupled implicit `E`-`T_e` solve is not
+built: the exchange is local and already implicit, and coupling it into the transport solve would
+make the system nonlinear and nonsymmetric. The splitting error is the same as today.
+
+**Linear system.** Multiplied by the cell volume:
+`(V_i/dt) x_i + sum_f A_f K_f (x_i - x_nb(f)) = (V_i/dt) E_i^n + b_D,i`.
+Each face term appears with the same coefficient `A_f K_f` in the rows of both cells, so the matrix
+is symmetric; it is the weighted graph Laplacian plus the positive diagonal `V/dt`, so it is
+symmetric positive definite. Cartesian: `V = dx1 dx2 dx3`, `A_1 = dx2 dx3`. Cylindrical (r,z):
+`V = (1/2)(r_+^2 - r_-^2) dz`, `A_r = r_f dz`, `A_z = (1/2)(r_+^2 - r_-^2)`; the axis face has
+`A = 0` (no flux through the axis). (r,phi) uses the arc width `x1v dphi` as the explicit operator
+does. Inactive directions contribute a constant factor. The matrix-free product reuses the explicit
+flux and `FluxDiv*` kernels: `A x = V (x/dt + FluxDiv(F(x)))`.
+
+**Boundary conditions (those of the explicit operator).** Zero-gradient faces carry no flux and drop
+out. The inner-x1 Dirichlet source (ghost `2g - E`) adds `2 A K` to the diagonal and `2 A K g` to the
+right-hand side. Internal block faces and periodic faces take the neighbour's value through the
+existing ghost exchange (`SyncParabolicGhosts`), once per matrix-vector product.
+
+**Conservation.** The committed field is the flux-form update from the solver iterate `x`:
+`E^{n+1} = E^n - dt FluxDiv(F(x))`, with the same face fluxes on both sides of every face. So
+`sum V E` changes only by the boundary fluxes, to round-off, whatever the solver tolerance (before
+the positivity floor, which the tolerance bound keeps from firing while it is below the field). It
+differs from `x` by `dt r_i/V_i` (`r` the solver residual), which the stopping test bounds per cell.
+
+**Solver.** Preconditioned conjugate gradients (Hestenes & Stiefel 1952; Saad 2003, Iterative
+Methods for Sparse Linear Systems, alg. 9.1), matrix-free on Kokkos, initial guess `E^n`. Stopping
+test in the scaled maximum norm: with `W = V/dt`, every row of `W^-1 A` has diagonal excess at least
+1, so `||(W^-1 A)^-1||_inf <= 1` (Varah 1975, Linear Algebra Appl. 11, 3) and the error of the iterate
+is at most `eta = max_i |r_i|/W_i` in every cell. CG stops when the TRUE residual (recomputed at
+exit; CG restarts from `x` if the recurrence drifted) has `eta <= tol S`, with
+`S = max(max|E^n|, max|g|)` over the Dirichlet data `g`. By the maximum principle `S >= |x*|`, and
+unlike `max|b|/W` it does not grow with `dt` in the wall cells. The committed field is then within `2 tol S` of the exact
+backward-Euler solution in every cell, and backward Euler is non-expansive in this norm, so the
+bounds add over steps. A 2-norm test was rejected: in (r,z) it lets near-axis cells (volume
+`~1/N_r` of the outer ones) and cold cells next to hot ones carry errors far above `tol |E|`. The
+round-off adds at most about `56 eps (kappa + 1) S` per step (Higham 2002, lemma 3.1, counting the
+rounding of `b`, of the residual in both the stopping test and the commit, and of the commit;
+derivation in the test pgen header; the tests use `64 eps`), so `tol` must stay well above
+`eps kappa` (the fatal message reports the Gershgorin `kappa`). Measured: the Dirichlet front with
+`tol = 1e-10` converges at `kappa = 1.9e6` and stops at `kappa = 1.9e7`. Stage 4 chooses the policy
+for B1 (an effective tolerance `max(tol, c eps kappa)`, or a shorter step) and records it here. A Picard tolerance must be at least `20 tol` (the change between passes has a
+noise floor of `2 tol S`). Every `K_f` must be finite and `>= 0` (checked; a negative upwind weight
+would break the M-matrix). Caller parameters in stage 1: `tol`, `maxit`, `npicard`, `picard_tol`; the
+`<mhd>` names (`fld_implicit_tol`, ...) and their defaults come with the wiring in stage 4, which
+also decides whether non-convergence stays fatal or falls back to RKL2 for that step. Non-finite
+right-hand side, conductances or residuals are fatal. Dot products are rank-local Kokkos reductions
+plus one `MPI_Allreduce`, so every rank takes the same iterations. Preconditioners:
+1. Jacobi (stage 1). Iterations grow like `sqrt(kappa)`, about the RKL2 stage count: correct, but no
+   speed-up by itself.
+2. Geometric multigrid V-cycle (stage 2), symmetric so that it is a valid CG preconditioner:
+   cell-centred 2:1 coarsening inside each MeshBlock (power-of-two block sizes), coarse face
+   conductances by series (normal) and parallel (tangential) combination of the fine ones, coarse
+   `V/dt` by summation, restriction = sum, prolongation = its transpose (piecewise constant),
+   damped-Jacobi or Chebyshev smoothing (GPU friendly), one face-only halo exchange per level and
+   smoothing sweep, and the root grid (one cell per root MeshBlock) gathered to every rank and solved
+   exactly there (the block-structured design of Tomida & Stone 2023, ApJS 266, 7; multigrid
+   theory: Trottenberg, Oosterlee & Schueller 2001). Gate: iteration counts independent of
+   resolution.
+3. AMR/SMR (stage 3): the composite operator over the leaf blocks. At a fine/coarse face the coarse
+   flux is the sum of the fine sub-face fluxes, so energy is conserved across levels. Whether the
+   sub-face flux uses the explicit operator's prolonged ghost (which is not symmetric) or a
+   symmetric two-point flux between the fine and the coarse cell, and whether the levels are solved
+   as one composite system or by FAC, is decided in stage 3 with its tests and recorded here.
+
+**Stages and gates.** Each stage is one PR, tested and merged before the next.
+1. PCG + Jacobi on the uniform mesh, single and multi-block, MPI. Tests: manufactured linear
+   diffusion (first order in time, second in space, Cartesian and (r,z)); conservation to round-off;
+   agreement with the explicit operator as `dt -> 0`, lagged and with converged Picard at
+   `dt ~ 1e4 dt_exp`; maximum principle at `dt >> dt_exp`; the assembled operator (diagonal,
+   symmetry, M-matrix signs, row sums, positive definiteness, Dirichlet fixed point) in Cartesian
+   1D/2D/3D, (r,z), (r,phi) and (r,phi,z); 1 vs 4 MPI ranks equal within the solver bound; GPU (A100).
+2. Multigrid preconditioner; resolution-independent iteration counts.
+3. AMR/SMR composite levels; conservation across levels.
+4. Wiring (`fld_implicit`), the Marshak and multigroup-front oracles, and radiation-on B1 to
+   stagnation on the A100, compared with the explicit path over 0-52 ns.

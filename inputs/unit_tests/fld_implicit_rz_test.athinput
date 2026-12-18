@@ -1,0 +1,73 @@
+# AthenaK input file for the (r,z) battery of the implicit grey FLD unit test
+# (unit_tests/fld_implicit_test, #330 stage 1).  Cylindrical 2-D axisymmetric (r,z) mode
+# (ADR-0016): nx2 = 1, nx3 > 1.  Insulated Bessel-cosine mode J0(j11 r/R) cos(kz (z-z0)):
+# zero flux through r = R (J0'(j11) = 0) and through the z ends, no flux through the axis
+# (zero face area).  The z faces are reflect (not periodic): they are physical zero-flux
+# faces of the operator.  The wrapper overrides nx1/nx3, the MeshBlock size and nsteps;
+# for the operator battery also nx2 (r,phi wedge) and x1min/ix1_bc (off-axis Dirichlet).
+
+<comment>
+problem   = implicit grey FLD, (r,z) Bessel-cosine mode
+
+<job>
+basename  = fld_implicit_rz_test
+
+<coord>
+system    = cylindrical
+
+<mesh>
+nghost    = 2
+nx1       = 32
+x1min     = 0.0
+x1max     = 1.0
+ix1_bc    = axis
+ox1_bc    = reflect
+
+nx2       = 1
+x2min     = -3.14159265358979
+x2max     =  3.14159265358979
+ix2_bc    = periodic
+ox2_bc    = periodic
+
+nx3       = 32
+x3min     = -0.75
+x3max     = 0.75
+ix3_bc    = reflect
+ox3_bc    = reflect
+
+<meshblock>
+nx1       = 32
+nx2       = 1
+nx3       = 32
+
+<time>
+evolution            = dynamic
+integrator           = rk2
+parabolic_integrator = sts
+cfl_number           = 0.3
+nlim                 = 0
+tlim                 = 0
+ndiag                = 1
+
+<problem>
+battery   = rz
+c_light   = 1.0
+chi       = 1.0e6      # thick limit: D = c/(3 chi)
+n_larsen  = 2.0
+tol       = 1.0e-10    # PCG scaled residual (see fld_implicit_test.athinput)
+maxit     = 100000
+npicard   = 1
+picard_tol = 0.0
+esrc_front = -1.0      # operator battery: >= 0 Dirichlet inner-x1 wall (off axis)
+dt_fac    = 1.0e4      # operator battery: dt = dt_fac dt_exp
+e0        = 1.0
+eps       = 0.5
+t_end     = 1.0e5      # D (j11^2 + (pi/1.5)^2) t_end = 0.64
+nsteps    = 10
+mode_x3   = 1
+
+<mhd>
+eos         = ideal
+reconstruct = plm
+rsolver     = hlld
+gamma       = 1.666666666666667
