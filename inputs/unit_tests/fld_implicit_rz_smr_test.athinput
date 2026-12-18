@@ -77,10 +77,17 @@ precond   = jacobi     # jacobi | mg (geometric multigrid V-cycle, #330 stage 2)
 mg_nu     = 2          # multigrid pre- and post-smoothing sweeps
 cf_interp = quadratic  # SMR coarse/fine closure: quadratic (2nd order) | two_point (M-matrix)
 richardson = false    # mode/rz: also 2N steps of dt/2, report 2E(dt/2) - E(dt) (#330 stage 3)
-patch_dir = 3         # patch battery: direction of the linear field (1 = x1, 3 = x3)
+patch_dir = 3         # patch battery: direction of the linear field (1, 2, 3 = x1, x2, x3)
 dump      = false      # write the field (fld_implicit_field.<rank>.dat) for the wrappers
 esrc_front = -1.0      # operator battery: >= 0 Dirichlet inner-x1 wall (off axis)
-dt_fac    = 1.0e4      # operator battery: dt = dt_fac dt_exp
+dt_fac    = 1.0e4      # operator and front batteries: dt = dt_fac dt_exp
+chi_front = 8.0        # front: streaming band (as fld_implicit_smr_test.athinput)
+chi_decades = 3.0      # front: chi falls 10^3 across the box in r
+e_hi      = 1.0        # front: hot core next to the axis
+e_lo      = 1.0e-6     # front: cold outer part
+x_front   = 0.3        # front: radius of the jump
+upwind    = 1.0        # LF term on (the default of the explicit operator)
+fld_efloor = 1.0e-10   # positivity floor of the operator (PostSuperstepProject)
 e0        = 1.0
 eps       = 0.5
 t_end     = 1.0e5      # D (j11^2 + (pi/1.5)^2) t_end = 0.64

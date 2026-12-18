@@ -56,7 +56,9 @@ ImplicitDiffusionSolver::ImplicitDiffusionSolver(MeshBlockPack *pp, ParameterInp
     flux_("imp_flux", 1, 1, 1, 1, 1),
     pbval_(nullptr), coarse_("imp_coarse", 1, 1, 1, 1, 1), pbflx_(nullptr),
     pmg_(nullptr), precond_(precond), mg_nu_((mg_nu < 1) ? 1 : mg_nu), mesh_gen_(0),
-    quad_cf_(pp->pmesh->multilevel && cf_interp == "quadratic") {
+    quad_cf_(pp->pmesh->multilevel &&
+             (cf_interp == "quadratic" || cf_interp == "quadratic_unlimited")),
+    cf_limit_(cf_interp == "quadratic"), cflim_("imp_cflim", 1, 1, 1, 1, 1) {
   // picard_tol: each pass's x is within tol S of its own exact solution, so the change
   // between passes has a noise floor of 2 tol S; require a decade above it, and
   // npicard > 1 for it to mean anything
@@ -68,10 +70,21 @@ ImplicitDiffusionSolver::ImplicitDiffusionSolver(MeshBlockPack *pp, ParameterInp
               << "or (picard_tol >= 20 tol and npicard >= 2)" << std::endl;
     std::exit(EXIT_FAILURE);
   }
-  if (cf_interp != "two_point" && cf_interp != "quadratic") {
+  if (cf_interp != "two_point" && cf_interp != "quadratic" &&
+      cf_interp != "quadratic_unlimited") {
     std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
               << "implicit diffusion coarse/fine closure '" << cf_interp << "' unknown "
-              << "(two_point | quadratic)" << std::endl;
+              << "(quadratic | quadratic_unlimited | two_point)" << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
+  if (pp->pmesh->multilevel && pp->pmesh->three_d && !pp->pmesh->rz_d &&
+      pp->pcoord->coord_system == CoordSystem::cylindrical) {
+    // CorrectFlux restricts x3 fluxes with a plain mean in 3D cylindrical coordinates
+    // (flux_correct_cc.cpp), but the four fine x3 sub-faces are annuli of different area:
+    // the composite operator would be neither conservative nor (two_point) symmetric
+    std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
+              << "implicit diffusion on SMR/AMR meshes supports Cartesian and 2D "
+              << "cylindrical meshes, not 3D cylindrical (r,phi,z)" << std::endl;
     std::exit(EXIT_FAILURE);
   }
   if (precond != "mg" && precond != "jacobi") {
@@ -119,6 +132,8 @@ void ImplicitDiffusionSolver::Allocate() {
   if (quad_cf_) {
     kpre_ = DvceFaceFld5D<Real>("imp_kpre", nmb, 1, n3, n2, n1);
     Kokkos::realloc(rh_, nmb, 1, n3, n2, n1);
+    Kokkos::realloc(cflim_, nmb, 1, n3, n2, n1);
+    Kokkos::deep_copy(cflim_, 1.0);   // until the first Linearise: unlimited
     Kokkos::realloc(s_, nmb, 1, n3, n2, n1);
     Kokkos::realloc(t_, nmb, 1, n3, n2, n1);
     Kokkos::realloc(sh_, nmb, 1, n3, n2, n1);
@@ -211,7 +226,7 @@ void ImplicitDiffusionSolver::FillGhosts(DvceArray5D<Real> &v, bool homogeneous)
     // coarse copies of the same-level neighbours' cells next to this block, so the
     // tangential stencil can read them (as SyncParabolicGhosts before ProlongateCC)
     pbval_->FillCoarseInBndryCC(v, coarse_);
-    QuadraticCoarseGhosts(v);
+    QuadraticCoarseGhosts(v, cf_mode_);
   } else {
     InjectCoarseGhosts(v);
   }
@@ -292,6 +307,7 @@ void ImplicitDiffusionSolver::InjectCoarseGhosts(DvceArray5D<Real> &v) {
   auto &rbuf = pbval_->recvbuf;
   auto &indcs = pmy_pack->pmesh->mb_indcs;
   const int cis = indcs.cis, cjs = indcs.cjs, cks = indcs.cks;
+  const int cie = indcs.cie, cje = indcs.cje, cke = indcs.cke;
   const int is = indcs.is, js = indcs.js, ks = indcs.ks;
   const bool multi_d = pmy_pack->pmesh->multi_d, three_d = pmy_pack->pmesh->three_d;
   auto ca = coarse_;
@@ -310,6 +326,12 @@ void ImplicitDiffusionSolver::InjectCoarseGhosts(DvceArray5D<Real> &v) {
         const int k = idx/nji + kl;
         const int j = (idx - (k - kl)*nji)/ni + jl;
         const int i = idx - (k - kl)*nji - (j - jl)*ni + il;
+        // face ghosts only (one coordinate outside the coarse interior): the operator
+        // never reads edge/corner ghosts, whose coarse values are not filled here
+        const int nout = ((i < cis || i > cie) ? 1 : 0)
+                       + ((multi_d && (j < cjs || j > cje)) ? 1 : 0)
+                       + ((three_d && (k < cks || k > cke)) ? 1 : 0);
+        if (nout != 1) return;
         const int fi = (i - cis)*2 + is;
         const int fj = multi_d ? ((j - cjs)*2 + js) : j;
         const int fk = three_d ? ((k - cks)*2 + ks) : k;
@@ -345,8 +367,28 @@ void ImplicitDiffusionSolver::InjectCoarseGhosts(DvceArray5D<Real> &v) {
 //! direction the 3-point stencil is shifted inwards (one-sided quadratic), so no
 //! coarse physical ghost is read.  Needs coarse_ filled by RestrictCC, the exchange and
 //! FillCoarseInBndryCC.
+//!
+//! Limiter (cf_interp = quadratic; quadratic_unlimited skips it): the -1/5 weight lets a
+//! steep front put the quadratic ghost far outside its data (f2 hot, f1 and c cold give
+//! g ~ -e_hot/5, a negative E after the step), and the negative tangential weights let a
+//! hot coarse neighbour drain a cold coarse cell along the interface.  So a ghost is
+//! marked in cflim_ to take the two-point value g = (2/3) c + (1/3) f1 (c the coarse
+//! cell itself) if its quadratic value lies outside [min, max] of the values it is built
+//! from (f1, f2 and the coarse nodes), beyond a round-off allowance, or if one of those
+//! values is negative.  mode 1 (MarkLimitedGhosts, in Linearise) sets the marks on the
+//! lagged state; mode 2 (TightenLimitedGhosts, after each solve) applies the same test to
+//! the solution and only switches ghosts to two-point, and Step re-solves until no ghost
+//! switches.  With the unscaled K the two-point value gives exactly the flux of
+//! cf_interp = two_point, an M-matrix row with positive weights.  The range test is the
+//! min/max (no new extremum) limiter of Barth & Jespersen 1989 (AIAA 89-0366), applied
+//! to the coarse/fine interpolation as a limited prolongation is in Berger & Colella 1989
+//! (J. Comput. Phys. 82, 64).  The marks are fixed within each solve, so the operator is
+//! linear (Krylov) and conservative; smooth data keep the quadratic ghost.  At the
+//! committed solution every quadratic ghost is within its data range and built from
+//! non-negative values; this is not a proof of E >= 0 (the matrix is still not an
+//! M-matrix), so the operator's floor stays as the backstop, with its energy accounted.
 
-void ImplicitDiffusionSolver::QuadraticCoarseGhosts(DvceArray5D<Real> &v) {
+void ImplicitDiffusionSolver::QuadraticCoarseGhosts(DvceArray5D<Real> &v, int mode) {
   const int nmb = pmy_pack->nmb_thispack;
   const int nnghbr = pmy_pack->pmb->nnghbr;
   auto &nghbr = pmy_pack->pmb->nghbr;
@@ -363,6 +405,15 @@ void ImplicitDiffusionSolver::QuadraticCoarseGhosts(DvceArray5D<Real> &v) {
   const bool on1 = on[1], on2 = on[2];
   auto bcs = pmy_pack->pmb->mb_bcs;
   auto ca = coarse_;
+  auto lim = cflim_;
+  const bool limit = cf_limit_;
+  // allowance of the range test: the ghost is a weighted sum of at most 11 values with
+  // sum |w| < 4, so its rounding error is below 16 eps max|value| (the inner-product
+  // bound, Higham 2002, sec. 3.1, with margin); and the tested field is a solver
+  // iterate, known to tol S per cell (the stopping test), so a range excess below that
+  // is solver noise, not an overshoot
+  const Real rtol = 16.0*std::numeric_limits<Real>::epsilon();
+  const Real anoise = cf_noise_;
   Kokkos::TeamPolicy<> policy(DevExeSpace(), nmb*nnghbr, Kokkos::AUTO);
   Kokkos::parallel_for("imp_quadcf", policy, KOKKOS_LAMBDA(TeamMember_t tmember) {
     const int m = tmember.league_rank()/nnghbr;
@@ -420,8 +471,9 @@ void ImplicitDiffusionSolver::QuadraticCoarseGhosts(DvceArray5D<Real> &v) {
         const int nch0 = (nt > 0) ? 2 : 1, nch1 = (nt > 1) ? 2 : 1;
         for (int c0 = 0; c0 < nch0; ++c0) {
           for (int c1 = 0; c1 < nch1; ++c1) {
-            // coarse tangential interpolant on the coarse-centre line
-            Real ct = 0.0;
+            // coarse tangential interpolant on the coarse-centre line, and the range
+            // of the coarse nodes (limiter)
+            Real ct = 0.0, mn = ca(m,0,c[2],c[1],c[0]), mx = mn;
             const int na = (nt > 0) ? 3 : 1, nb = (nt > 1) ? 3 : 1;
             for (int p0 = 0; p0 < na; ++p0) {
               for (int p1 = 0; p1 < nb; ++p1) {
@@ -429,7 +481,10 @@ void ImplicitDiffusionSolver::QuadraticCoarseGhosts(DvceArray5D<Real> &v) {
                 Real ww = 1.0;
                 if (nt > 0) { cc[t[0]] += b0[0] + p0; ww *= w[0][c0][p0]; }
                 if (nt > 1) { cc[t[1]] += b0[1] + p1; ww *= w[1][c1][p1]; }
-                ct += ww*ca(m,0,cc[2],cc[1],cc[0]);
+                const Real cv = ca(m,0,cc[2],cc[1],cc[0]);
+                ct += ww*cv;
+                mn = Kokkos::fmin(mn, cv);
+                mx = Kokkos::fmax(mx, cv);
               }
             }
             // fine indices of this child on the normal line
@@ -442,13 +497,100 @@ void ImplicitDiffusionSolver::QuadraticCoarseGhosts(DvceArray5D<Real> &v) {
             int g[3] = {f[0], f[1], f[2]}, a1[3] = {f[0], f[1], f[2]};
             int a2[3] = {f[0], f[1], f[2]};
             g[d] = gq; a1[d] = f1q; a2[d] = f2q;
-            v(m,0,g[2],g[1],g[0]) = (8.0/15.0)*ct + (2.0/3.0)*v(m,0,a1[2],a1[1],a1[0])
-                                    - 0.2*v(m,0,a2[2],a2[1],a2[0]);
+            const Real vf1 = v(m,0,a1[2],a1[1],a1[0]), vf2 = v(m,0,a2[2],a2[1],a2[0]);
+            const Real gquad = (8.0/15.0)*ct + (2.0/3.0)*vf1 - 0.2*vf2;
+            Real use = 1.0;
+            if (limit) {
+              use = (mode == 1) ? 1.0 : lim(m,0,g[2],g[1],g[0]);
+              if (mode > 0 && use > 0.5) {
+                mn = Kokkos::fmin(mn, Kokkos::fmin(vf1, vf2));
+                mx = Kokkos::fmax(mx, Kokkos::fmax(vf1, vf2));
+                const Real al = rtol*Kokkos::fmax(Kokkos::fabs(mn), Kokkos::fabs(mx))
+                                + anoise;
+                // out of range, or built from a negative value (a negative cell at
+                // the solution: there the two-point rows, an M-matrix, restore E >= 0)
+                use = (gquad >= mn - al && gquad <= mx + al && mn >= 0.0) ? 1.0 : 0.0;
+              }
+              if (mode > 0) { lim(m,0,g[2],g[1],g[0]) = use; }
+            }
+            v(m,0,g[2],g[1],g[0]) = (use > 0.5) ? gquad
+                : (2.0/3.0)*ca(m,0,c[2],c[1],c[0]) + (1.0/3.0)*vf1;
           }
         }
       });
     }
   });
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn MarkLimitedGhosts
+//! \brief Limiter marks of the quadratic closure (QuadraticCoarseGhosts) for this step,
+//! from the lagged state u (its evolved component): the field is copied into x_ (free
+//! until Step's right-hand side) and its ghosts filled in decide mode.  Counts the fine
+//! ghosts at coarser faces and those that take the two-point value (all ranks).
+
+void ImplicitDiffusionSolver::MarkLimitedGhosts(const DvceArray5D<Real> &u) {
+  auto &indcs = pmy_pack->pmesh->mb_indcs;
+  const int is = indcs.is, ie = indcs.ie, js = indcs.js, je = indcs.je;
+  const int ks = indcs.ks, ke = indcs.ke;
+  const int nmb1 = pmy_pack->nmb_thispack - 1;
+  const int iv = ivar_;
+  auto x = x_, ua = u;
+  par_for("imp_cflim_cp", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
+  KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+    x(m,0,k,j,i) = ua(m,iv,k,j,i);
+  });
+  Kokkos::deep_copy(cflim_, -1.0);
+  cf_noise_ = tol_*MaxAbs(x_);
+  cf_mode_ = 1;
+  FillGhosts(x_, false);
+  cf_mode_ = 0;
+  const Real *ptr = cflim_.data();
+  const int64_t n = static_cast<int64_t>(cflim_.size());
+  int64_t cnt[2] = {0, 0};
+  Kokkos::parallel_reduce("imp_cflim_cnt",
+  Kokkos::RangePolicy<DevExeSpace, Kokkos::IndexType<int64_t>>(0, n),
+  KOKKOS_LAMBDA(const int64_t &q, int64_t &ng, int64_t &ns) {
+    if (ptr[q] >= 0.0) { ++ng; }
+    if (ptr[q] == 0.0) { ++ns; }
+  }, Kokkos::Sum<int64_t>(cnt[0]), Kokkos::Sum<int64_t>(cnt[1]));
+#if MPI_PARALLEL_ENABLED
+  MPI_Allreduce(MPI_IN_PLACE, cnt, 2, MPI_INT64_T, MPI_SUM, MPI_COMM_WORLD);
+#endif
+  cf_ghosts_ += cnt[0];
+  cf_switched_ += cnt[1];
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn CountSwitched / TightenLimitedGhosts
+//! \brief Ghosts marked two-point (all ranks); tighten the marks on the solution x_ and
+//! return how many ghosts switched (0: every quadratic ghost is within its data range at
+//! the solution, so the step is consistent with the limiter).
+
+int64_t ImplicitDiffusionSolver::CountSwitched() {
+  const Real *ptr = cflim_.data();
+  const int64_t n = static_cast<int64_t>(cflim_.size());
+  int64_t ns = 0;
+  Kokkos::parallel_reduce("imp_cflim_sw",
+  Kokkos::RangePolicy<DevExeSpace, Kokkos::IndexType<int64_t>>(0, n),
+  KOKKOS_LAMBDA(const int64_t &q, int64_t &c) {
+    if (ptr[q] == 0.0) { ++c; }
+  }, Kokkos::Sum<int64_t>(ns));
+#if MPI_PARALLEL_ENABLED
+  MPI_Allreduce(MPI_IN_PLACE, &ns, 1, MPI_INT64_T, MPI_SUM, MPI_COMM_WORLD);
+#endif
+  return ns;
+}
+
+int64_t ImplicitDiffusionSolver::TightenLimitedGhosts() {
+  const int64_t before = CountSwitched();
+  cf_noise_ = tol_*scale_;
+  cf_mode_ = 2;
+  FillGhosts(x_, false);
+  cf_mode_ = 0;
+  const int64_t flips = CountSwitched() - before;
+  cf_switched_ += flips;
+  return flips;
 }
 
 //----------------------------------------------------------------------------------------
@@ -592,9 +734,10 @@ void ImplicitDiffusionSolver::Diagonal(Real dt) {
     d(m,0,k,j,i) = vol*(idt + dd);
     vdt(m,0,k,j,i) = vol*idt;
   });
-  // Gershgorin bound on the condition number (Golub & Van Loan 2013, thm 7.2.1): every
-  // off-diagonal row sum is <= diag - V/dt, so lambda_max <= max(2 diag - V/dt) and
-  // lambda_min >= min(V/dt).
+  // Gershgorin bound on the condition number (Golub & Van Loan 2013, thm 7.2.1) of the
+  // symmetric M-matrix (A itself, or with cf_interp = quadratic the two_point matrix the
+  // preconditioner is built from): every off-diagonal row sum is <= diag - V/dt, so
+  // lambda_max <= max(2 diag - V/dt) and lambda_min >= min(V/dt).
   const int nx2 = indcs.nx2, nx3 = indcs.nx3;
   const int nmkji = (pmy_pack->nmb_thispack)*nx3*nx2*nx1;
   const int nkji = nx3*nx2*nx1, nji = nx2*nx1;
@@ -792,10 +935,11 @@ int ImplicitDiffusionSolver::SolvePCG(Real dt, Real scale, Real &relres) {
 //! preconditioning) for the non-symmetric composite operator of cf_interp = quadratic.
 //! The preconditioner M^-1 is the one PCG uses (Jacobi or the multigrid V-cycle), built
 //! from the symmetric two-point composite matrix, a close approximation of A.  The
-//! stopping test is PCG's: the scaled true-residual max norm max_i |r_i|/W_i <= tol S,
-//! rechecked on the true residual at exit; restarts (fresh shadow residual) on a
-//! breakdown, as for PCG.  Unlike the M-matrix case, |x - x*| <= max|r|/W is not proven
-//! for this operator (Varah's bound needs diagonal dominance), so tol is a residual
+//! stopping test is PCG's: the scaled max norm max_i |r_i|/W_i <= tol S of the TRUE
+//! residual: every exit of the recurrence (converged, or a near-breakdown) restarts from
+//! r = b - A x with a fresh shadow residual, and only that r ends the solve.  Unlike the
+//! M-matrix case, |x - x*| <= max|r|/W is not proven for this operator (Varah's bound
+//! needs diagonal dominance), so tol is a residual
 //! tolerance here.
 
 int ImplicitDiffusionSolver::SolveBiCGStab(Real dt, Real scale, Real &relres) {
@@ -841,11 +985,14 @@ int ImplicitDiffusionSolver::SolveBiCGStab(Real dt, Real scale, Real &relres) {
     if (eta <= target) { relres = eta/scale; return it; }
     if (it >= maxit_) { break; }
     Real rho = 1.0, alpha = 1.0, omega = 1.0;
-    bool broke = false;
+    // near-breakdown test: an inner product below 64 eps of its Cauchy-Schwarz scale
+    // |u||v| is round-off noise (Higham 2002, sec. 3.1), so the recurrence is restarted
+    const Real brk = 64.0*std::numeric_limits<Real>::epsilon();
+    const Real rhn = std::sqrt(Dot(rh_, rh_));
     while (eta > target && it < maxit_) {
       const Real rho1 = Dot(rh_, r_);
       if (!std::isfinite(rho1)) { fatal("non-finite BiCGStab inner product"); }
-      if (rho1 == 0.0 || omega == 0.0) { broke = true; break; }
+      if (std::fabs(rho1) <= brk*rhn*std::sqrt(Dot(r_, r_)) || omega == 0.0) break;
       const Real beta = (rho1/rho)*(alpha/omega);
       rho = rho1;
       const Real om = omega;
@@ -857,7 +1004,7 @@ int ImplicitDiffusionSolver::SolveBiCGStab(Real dt, Real scale, Real &relres) {
       MatVec(z_, v, dt);                    // v = A ph
       const Real rhv = Dot(rh_, ap_);
       if (!std::isfinite(rhv)) { fatal("non-finite A p"); }
-      if (rhv == 0.0) { broke = true; break; }
+      if (std::fabs(rhv) <= brk*rhn*std::sqrt(Dot(ap_, ap_))) break;
       alpha = rho/rhv;
       const Real al = alpha;
       par_for("imp_b_s", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
@@ -871,14 +1018,13 @@ int ImplicitDiffusionSolver::SolveBiCGStab(Real dt, Real scale, Real &relres) {
           x(m,0,k,j,i) += al*ph(m,0,k,j,i);
           r(m,0,k,j,i) = s(m,0,k,j,i);
         });
-        eta = MaxScaled(r_);
         break;
       }
       Precondition(s_, sh_);                // sh = M^-1 s
       MatVec(sh_, t_, dt);                  // t = A sh
       const Real tt = Dot(t_, t_);
       if (!std::isfinite(tt)) { fatal("non-finite A s"); }
-      if (tt == 0.0) { broke = true; break; }
+      if (tt == 0.0) break;
       omega = Dot(t_, s_)/tt;
       const Real w = omega;
       par_for("imp_b_x", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
@@ -889,7 +1035,8 @@ int ImplicitDiffusionSolver::SolveBiCGStab(Real dt, Real scale, Real &relres) {
       eta = MaxScaled(r_);
       if (!std::isfinite(eta)) { fatal("non-finite residual"); }
     }
-    if (!broke && eta <= target) break;
+    // converged on the recurrence residual (or broke down): the restart's true
+    // residual r = b - A x decides; restarting also cures a residual gap
   }
   // true residual of the final x
   MatVec(x_, ap_, dt);
@@ -925,6 +1072,7 @@ void ImplicitDiffusionSolver::Linearise(ParabolicOperator &op, DvceArray5D<Real>
       Kokkos::deep_copy(kpre_.x2f, kface_.x2f);
       Kokkos::deep_copy(kpre_.x3f, kface_.x3f);
       CompositeConductances(kpre_);
+      if (cf_limit_) { MarkLimitedGhosts(u); }
     } else {
       CompositeConductances(kface_);
     }
@@ -963,6 +1111,9 @@ void ImplicitDiffusionSolver::Linearise(ParabolicOperator &op, DvceArray5D<Real>
 }
 
 void ImplicitDiffusionSolver::Step(ParabolicOperator &op, DvceArray5D<Real> u, Real dt) {
+  // a regrid since the last step: rebuild before any view below is captured
+  auto *pmr = pmy_pack->pmesh->pmr;
+  if (pmr != nullptr && pmr->mesh_generation != mesh_gen_) { Allocate(); }
   auto &indcs = pmy_pack->pmesh->mb_indcs;
   const int is = indcs.is, ie = indcs.ie, js = indcs.js, je = indcs.je;
   const int ks = indcs.ks, ke = indcs.ke;
@@ -1028,13 +1179,44 @@ void ImplicitDiffusionSolver::Step(ParabolicOperator &op, DvceArray5D<Real> u, R
     if (!(relres <= tol_)) {
       if (global_variable::my_rank == 0) {
         std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
-                  << std::endl << "implicit diffusion PCG did not converge: scaled "
+                  << std::endl << "implicit diffusion " << (quad_cf_ ? "BiCGStab" : "PCG")
+                  << " did not converge: scaled "
                   << "residual " << relres << " > tol " << tol_ << " after " << its
                   << " iterations (maxit " << maxit_ << "; Gershgorin kappa <= "
                   << kappa_bound_ << "; the round-off floor is ~ eps kappa, so tol must "
                   << "be well above it: raise tol or shorten dt)" << std::endl;
       }
       std::exit(EXIT_FAILURE);
+    }
+    if (quad_cf_ && cf_limit_) {
+      // the marks came from the lagged state; a front that reaches a fine/coarse face
+      // within the step can still put a quadratic ghost out of range at the solution:
+      // switch those to two-point and re-solve (warm start; b does not depend on the
+      // marks, the coarse/fine ghosts of the zero vector being zero).  Marks only go
+      // quadratic -> two-point, so this ends; kTighten bounds the cost, and a step that
+      // reaches it is counted (cf_unsettled) and keeps the floor as its backstop.
+      constexpr int kTighten = 10;
+      int rep = 0;
+      for (rep = 0; rep < kTighten; ++rep) {
+        if (TightenLimitedGhosts() == 0) break;
+        ++cf_resolves_;
+        Real rr = 0.0;
+        const int its2 = SolveBiCGStab(dt, scale_, rr);
+        last_iters_ += its2;
+        total_iters_ += its2;
+        last_relres_ = rr;
+        if (!(rr <= tol_)) {
+          if (global_variable::my_rank == 0) {
+            std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                      << std::endl << "implicit diffusion BiCGStab did not "
+                      << "converge after the coarse/fine limiter re-solve: scaled "
+                      << "residual " << rr
+                      << " > tol " << tol_ << std::endl;
+          }
+          std::exit(EXIT_FAILURE);
+        }
+      }
+      if (rep == kTighten) { ++cf_unsettled_; }
     }
     if (pass > 0) {   // Picard change against the previous iterate, scaled like tol
       par_for("imp_dpic", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,

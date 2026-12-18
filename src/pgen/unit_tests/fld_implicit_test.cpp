@@ -67,6 +67,7 @@
 #include <limits>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "athena.hpp"
@@ -213,7 +214,9 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   const std::string precond = pin->GetOrAddString("problem", "precond", "jacobi");
   const int mg_nu = pin->GetOrAddInteger("problem", "mg_nu", 2);
   const std::string cf_interp = pin->GetOrAddString("problem", "cf_interp", "quadratic");
-  const bool quad_cf = pmy_mesh_->multilevel && cf_interp == "quadratic";
+  // quadratic (limited) and quadratic_unlimited: the non-symmetric closure (BiCGStab)
+  const bool quad_cf = pmy_mesh_->multilevel &&
+                       (cf_interp == "quadratic" || cf_interp == "quadratic_unlimited");
   parabolic::ImplicitDiffusionSolver solver(pmbp, pin, tol, maxit, npicard, picard_tol,
                                             precond, mg_nu, cf_interp);
   // accumulated per-step bound (header comment), updated after every step
@@ -393,6 +396,8 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
       // per-step maximum principle: min/max of the new state within those of the old
       // state and the wall value, to that step's bound
       Real pmin = lo0, pmax = hi0, slack_lo = 1.0e300, slack_hi = 1.0e300;
+      int nfloor = 0;
+      std::ostringstream floor_at;
       for (int n = 0; n < nsteps; ++n) {
         const Real sb0 = sum_bound;
         step(op, erad, dt_fac*dt_exp);
@@ -423,12 +428,22 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
                 if (!std::isfinite(e)) finite = false;
                 emin = std::min(emin, e);
                 emaxv = std::max(emaxv, e);
+                if (e <= efloor && nfloor++ < 8) {   // where the floor holds the field
+                  auto &sz = pmbp->pmb->mb_size.h_view(m);
+                  floor_at << "(" << CellCenterX(i-g.is, g.nx1, sz.x1min, sz.x1max)
+                           << "," << CellCenterX(j-g.js, g.nx2, sz.x2min, sz.x2max)
+                           << "," << CellCenterX(k-g.ks, g.nx3, sz.x3min, sz.x3max)
+                           << ",n" << n << ")";
+                }
               }
       }
       emin = GMin(emin);
       emaxv = GMax(emaxv);
       const Real en1 = Energy(g, h);
-      const Real cons = std::fabs(en1 - en0)/en0;
+      // the positivity floor (PostSuperstepProject) adds sum V max(efloor - E, 0) and
+      // records it: the energy budget closes to round-off with it included
+      const Real inj = op.injected_energy();
+      const Real cons = std::fabs(en1 - en0 - inj)/en0;
       // max-principle tolerance: the accumulated per-step bound (header comment)
       const Real mbound = sum_bound;
       const Real cbound = 8.0*(nsteps + ncell)*eps_m;
@@ -438,16 +453,30 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
           << "\nmp_bound " << mbound << "\ncons " << cons << "\ncons_bound " << cbound
           << "\nkappa_bound " << kmax << "\niters " << solver.total_iterations()
           << "\npicard_passes " << solver.last_picard_passes() << "\nslack_lo "
-          << slack_lo << "\nslack_hi " << slack_hi << "\n";
-      test.CheckTrue(mp_step, "per-step discrete maximum principle to the step bound");
-      test.CheckTrue(mbound < lo0, "the max-principle bound binds (below the cold "
-                     "state)");
+          << slack_lo << "\nslack_hi " << slack_hi << "\nfloor_injected "
+          << inj/en0 << "\nefloor " << efloor << "\nfloor_at "
+          << (nfloor > 0 ? floor_at.str() : std::string("none"))
+          << "\nmp_step " << (mp_step ? 1 : 0)
+          << "\n";
       test.CheckTrue(finite, "implicit front stays finite");
-      test.CheckTrue(emin >= lo0 - mbound && emaxv <= hi0 + mbound,
-                     "discrete maximum principle (M-matrix) to the tolerance bound");
+      // positivity is guaranteed for both closures by the floor: E >= efloor after every
+      // step (the projection is a max, exact)
+      test.CheckTrue(emin >= efloor, "E >= efloor after the positivity projection");
+      if (!quad_cf) {
+        // M-matrix (two_point, uniform meshes): the discrete maximum principle holds to
+        // the tolerance bound, so the floor never fires while efloor < lo0 - mbound
+        test.CheckTrue(mp_step, "per-step discrete maximum principle to the step bound");
+        test.CheckTrue(mbound < lo0, "the max-principle bound binds (below the cold "
+                       "state)");
+        test.CheckTrue(emin >= lo0 - mbound && emaxv <= hi0 + mbound,
+                       "discrete maximum principle (M-matrix) to the tolerance bound");
+        if (efloor < lo0 - mbound) {
+          test.CheckTrue(inj == 0.0, "the positivity floor never fires (M-matrix)");
+        }
+      }
       if (esrc < 0.0) {
-        test.CheckTrue(cons <= cbound, "insulated nonlinear front conserves sum V E to "
-                       "round-off");
+        test.CheckTrue(cons <= cbound, "insulated nonlinear front conserves sum V E "
+                       "(with the floor energy) to round-off");
       }
     } else {
       const Real tlim = pin->GetOrAddReal("problem", "t_front", 0.05);
@@ -746,7 +775,59 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
         colsum_err = std::max(colsum_err, std::fabs(cs)/ca);
       }
     }
-    out << "colsum_err " << colsum_err << "\nquad_cf " << (quad_cf ? 1 : 0) << "\n";
+    // ||A^-1 W||_inf, the factor between the solver's stopping test (max_i |r_i|/W_i <=
+    // tol S) and the max-norm error of the solution.  For an M-matrix A^-1 >= 0 (Varga
+    // 1962, thm 3.18), so with row sums A 1 >= W: ||A^-1 W||_inf = max(A^-1 W 1) <=
+    // max(A^-1 A 1) = 1 (the argument of Varah 1975).  For the quadratic closure no bound
+    // is proven, so it is measured here.  LU with partial
+    // pivoting (Golub & Van Loan 2013, alg. 3.4.1), then A G = W column by column.
+    Real inv_w = 0.0;
+    {
+      std::vector<Real> L(A);
+      std::vector<int> piv(N);
+      for (int kc = 0; kc < N; ++kc) {
+        int pr = kc;
+        for (int r = kc + 1; r < N; ++r) {
+          if (std::fabs(L[static_cast<size_t>(r)*N + kc]) >
+              std::fabs(L[static_cast<size_t>(pr)*N + kc])) { pr = r; }
+        }
+        piv[kc] = pr;
+        if (pr != kc) {
+          for (int c = 0; c < N; ++c) {
+            std::swap(L[static_cast<size_t>(kc)*N + c],
+                      L[static_cast<size_t>(pr)*N + c]);
+          }
+        }
+        const Real pv = L[static_cast<size_t>(kc)*N + kc];
+        for (int r = kc + 1; r < N; ++r) {
+          const Real f = L[static_cast<size_t>(r)*N + kc]/pv;
+          L[static_cast<size_t>(r)*N + kc] = f;
+          if (f == 0.0) continue;
+          for (int c = kc + 1; c < N; ++c) {
+            L[static_cast<size_t>(r)*N + c] -= f*L[static_cast<size_t>(kc)*N + c];
+          }
+        }
+      }
+      std::vector<Real> rowsum(N, 0.0), y(N);
+      for (int c = 0; c < N; ++c) {
+        std::fill(y.begin(), y.end(), 0.0);
+        y[c] = wv[c];
+        for (int kc = 0; kc < N; ++kc) { std::swap(y[kc], y[piv[kc]]); }
+        for (int r = 0; r < N; ++r) {
+          for (int q = 0; q < r; ++q) { y[r] -= L[static_cast<size_t>(r)*N + q]*y[q]; }
+        }
+        for (int r = N - 1; r >= 0; --r) {
+          for (int q = r + 1; q < N; ++q) {
+            y[r] -= L[static_cast<size_t>(r)*N + q]*y[q];
+          }
+          y[r] /= L[static_cast<size_t>(r)*N + r];
+        }
+        for (int r = 0; r < N; ++r) { rowsum[r] += std::fabs(y[r]); }
+      }
+      for (int r = 0; r < N; ++r) { inv_w = std::max(inv_w, rowsum[r]); }
+    }
+    out << "colsum_err " << colsum_err << "\nquad_cf " << (quad_cf ? 1 : 0)
+        << "\ninv_w " << inv_w << "\n";
     if (dump && global_variable::my_rank == 0) {   // full A, for exact rank comparisons
       std::ofstream fa("fld_implicit_matrix.dat");
       fa << std::setprecision(17);
@@ -767,6 +848,9 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
       test.CheckTrue(sym_err <= rtol, "assembled operator symmetric");
       test.CheckTrue(offpos <= rtol, "off-diagonal entries <= 0 (M-matrix)");
       test.CheckTrue(spd, "assembled operator positive definite (Cholesky)");
+      // Varah's bound, with the rounding of the dense solve (Higham 2002, thm 9.4:
+      // backward error ~ N eps per entry, here N rtol)
+      test.CheckTrue(inv_w <= 1.0 + N*rtol, "||A^-1 W||_inf <= 1 (M-matrix)");
     }
     test.CheckTrue(ndir == ndir_expect && wall_mismatch == 0, "Dirichlet rows are "
                    "exactly the inner-x1 wall cells (none without the wall)");
@@ -890,8 +974,12 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     auto hd = Kokkos::create_mirror_view(solver.diagonal());
     Kokkos::deep_copy(hd, solver.diagonal());
     auto &ms = pmy_mesh_->mesh_size;
-    const Real lo = (pdir == 1) ? ms.x1min : ms.x3min;
-    const Real hi = (pdir == 1) ? ms.x1max : ms.x3max;
+    if (pdir < 1 || pdir > 3) {
+      std::cout << "patch battery: patch_dir must be 1, 2 or 3" << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
+    const Real lo = (pdir == 1) ? ms.x1min : ((pdir == 2) ? ms.x2min : ms.x3min);
+    const Real hi = (pdir == 1) ? ms.x1max : ((pdir == 2) ? ms.x2max : ms.x3max);
     const Real mid = 0.5*(lo + hi);
     DvceArray5D<Real> v("pv", nmb, 1, n3, n2, n1), av("pav", nmb, 1, n3, n2, n1);
     auto hv = Kokkos::create_mirror_view(v);
@@ -901,7 +989,7 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
         for (int j = g.js; j <= g.je; ++j)
           for (int i = g.is; i <= g.ie; ++i) {
             Cell c = g.At(m, k, j, i);
-            hv(m, 0, k, j, i) = ((pdir == 1) ? c.x1 : c.x3) - mid;
+            hv(m, 0, k, j, i) = ((pdir == 1) ? c.x1 : ((pdir == 2) ? c.x2 : c.x3)) - mid;
           }
     Kokkos::deep_copy(v, hv);
     solver.MatVec(v, av, dt);
@@ -914,12 +1002,13 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     for (int m = 0; m < nmb; ++m) {
       auto &sz = pmbp->pmb->mb_size.h_view(m);
       const Real dxd = (pdir == 1) ? (sz.x1max - sz.x1min)/indcs.nx1
-                                   : (sz.x3max - sz.x3min)/indcs.nx3;
+                     : ((pdir == 2) ? (sz.x2max - sz.x2min)/indcs.nx2
+                                    : (sz.x3max - sz.x3min)/indcs.nx3);
       for (int k = g.ks; k <= g.ke; ++k)
         for (int j = g.js; j <= g.je; ++j)
           for (int i = g.is; i <= g.ie; ++i) {
             Cell c = g.At(m, k, j, i);
-            const Real x = (pdir == 1) ? c.x1 : c.x3;
+            const Real x = (pdir == 1) ? c.x1 : ((pdir == 2) ? c.x2 : c.x3);
             vmax = std::max(vmax, std::fabs(x - mid));
             if (x - lo < dxd || hi - x < dxd) continue;
             const Real w = c.vol/dt;
@@ -974,7 +1063,10 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   }
 
   out << "precond " << precond << "\nmg_levels " << solver.mg_levels() << "\nmg_bottom "
-      << solver.mg_bottom() << "\ntotal_iters " << solver.total_iterations() << "\n";
+      << solver.mg_bottom() << "\ntotal_iters " << solver.total_iterations()
+      << "\ncf_ghosts " << solver.cf_ghosts() << "\ncf_switched "
+      << solver.cf_switched() << "\ncf_resolves " << solver.cf_resolves()
+      << "\ncf_unsettled " << solver.cf_unsettled() << "\n";
   if (dump) { Dump(g, h); }
   if (global_variable::my_rank == 0) {
     std::ofstream f("fld_implicit_" + battery + ".out");

@@ -10,7 +10,10 @@ coarse face flux = the sum of the fine sub-face fluxes (conservative):
   quadratic (default): the fine ghost is the quadratic interpolant of the tangentially
     interpolated coarse value and two fine cells (Martin & Cartwright 1996; Johansen &
     Colella 1998, J. Comput. Phys. 147, 60): second order, not symmetric, solved by
-    BiCGStab with the symmetric composite matrix as preconditioner;
+    BiCGStab with the symmetric composite matrix as preconditioner; limited: a ghost
+    outside the range of its data (Barth & Jespersen 1989), or built from a negative
+    value at the solution, takes the two-point value (re-solve); quadratic_unlimited
+    skips the limiter;
   two_point: the fine ghost is the coarse cell, the fine K uses the centre distance
     3 dx_f / 2 and the coarse K the sum of the fine ones: a symmetric M-matrix (PCG,
     maximum principle), but first order at the interface.
@@ -19,8 +22,11 @@ Checked here:
 (a) patch test (battery=patch): with a uniform conductance a field linear in x_d has
     zero discrete flux divergence at every cell whose d-faces are internal.  quadratic:
     any refinement (the interpolation is exact for linear fields), box refinement in 2D,
-    3D and (r,z); two_point: strip refinement (every fine/coarse face normal to d; with
-    tangential faces the coarse centre is offset and the residual is O(dx)).  Round-off
+    3D and (r,z), and boxes on a physical face (2D, x1- and x2-linear) and in a corner
+    (3D), where the tangential stencil is one-sided (in (r,z) only z-linear fields: in r
+    a linear field has a nonzero divergence); two_point: strip refinement (every
+    fine/coarse face normal to d; with tangential faces the coarse centre is offset and
+    the residual is O(dx)).  Round-off
     allowance 56 eps of the row's term scale (operator battery); a wrong two-point
     distance factor leaves 8e-3 (2D) and 6e-3 ((r,z)), measured;
 (b) the assembled operator (battery=operator) on 2D (zero-flux and Dirichlet), (r,z)
@@ -38,12 +44,17 @@ Checked here:
     N = 32 -> 64, 2D and (r,z): quadratic must show an order closer to the expected 2
     than to 1 (> 1.5, the ADR-0009/#287 midpoint convention; measured 2.11, 2.03);
     two_point only has to converge (measured 0.89, 0.90: first order, docs);
-(e) the nonlinear front on a composite mesh, insulated, both closures: conservation and
-    the maximum-principle bounds (pgen; for quadratic an observation, not a guarantee);
+(e) the nonlinear front on a composite mesh, insulated, both closures: conservation with
+    the floor energy included, E >= efloor, and for two_point the maximum principle;
 (f) multigrid iteration scaling on the 2D composite mesh (two_point, PCG, 10 stiff
     steps, N = 32..128): fitted exponent p < 1/2 with Jacobi alongside at p > 1/2, the
     criterion of test_unit_fld_implicit_mg_cpu (a).  The composite V-cycle uses
-    block-local transfers, and its counts grow slowly (A100, docs/verification.md).
+    block-local transfers, and its counts grow slowly (A100, docs/verification.md);
+(g) positivity at a fine/coarse face: a steep front (e_hi/e_lo = 1e6, dt = 100 dt_exp)
+    crossing it in both directions, 2D and (r,z), floor 1e-14 (it fires only on E < 0):
+    quadratic (limited) and two_point need no floor energy at all; quadratic_unlimited
+    must go negative on the 2D fine -> coarse crossing (the case is sensitive: measured
+    floor energy 2.2e-3 of the total, from the -1/5 weight of the quadratic ghost).
 
 Oracle: Layer 1 -- analytic: exactness of the closures for linear fields (patch test,
 Irons & Razzaque 1972), the M-matrix properties (Varga 1962) as in
@@ -67,6 +78,7 @@ MG = ["problem/precond=mg"]
 JAC = ["problem/precond=jacobi"]
 QUAD = ["problem/cf_interp=quadratic"]
 TWOPT = ["problem/cf_interp=two_point"]
+QUADU = ["problem/cf_interp=quadratic_unlimited"]
 CLOSURES = ((QUAD, "quadratic"), (TWOPT, "two_point"))
 # refined region of one octant [0, 0.4]^3 (one root block of 8^3/4^3): 960 cells, small
 # enough for the dense assembled-operator battery
@@ -81,6 +93,7 @@ def test_fld_implicit_smr():
     # (a) patch test
     strip2 = ["refined_region1/x2min=0", "refined_region1/x2max=1"]
     strip3 = strip2 + ["refined_region1/x3min=0", "refined_region1/x3max=1"]
+    edge2 = ["refined_region1/x2min=0", "refined_region1/x2max=0.5"]
     patch = [
         (DECK_SMR, base.mesh_args(32, 8, 32, 8), QUAD, "2d box quadratic"),
         (DECK_SMR, base.mesh_args(16, 4, 16, 4, 16, 4), QUAD, "3d box quadratic"),
@@ -92,6 +105,14 @@ def test_fld_implicit_smr():
          "rz strip two_point"),
         (DECK_SMR, base.mesh_args(16, 4, 16, 4, 16, 4) + strip3, TWOPT,
          "3d strip two_point"),
+        # refined box on the physical x2 = 0 face: the x1-normal fine/coarse faces end on
+        # it, so their tangential stencil is the one-sided (shifted) one
+        (DECK_SMR, base.mesh_args(32, 8, 32, 8) + edge2 + ["problem/patch_dir=2"],
+         QUAD, "2d box on the x2 face, x2-linear, quadratic"),
+        (DECK_SMR, base.mesh_args(32, 8, 32, 8) + edge2 + ["problem/patch_dir=1"],
+         QUAD, "2d box on the x2 face, x1-linear, quadratic"),
+        (DECK_SMR, base.mesh_args(16, 4, 16, 4, 16, 4) + OCT + ["problem/patch_dir=2"],
+         QUAD, "3d corner box, x2-linear, quadratic"),
     ]
     for deck, args, cf, label in patch:
         v = base.run(run_dir, deck, args + cf + ["problem/battery=patch"], "patch")
@@ -157,19 +178,53 @@ def test_fld_implicit_smr():
                     f"problem/nsteps={n*n//25}", "problem/richardson=true",
                     "problem/tol=1e-10"], battery)
                 errs.append(v["err_cont"])
+                print("  N", n, cfl, label, "interface ghosts", v["cf_ghosts"],
+                      "switched to two-point", v["cf_switched"])
             p = math.log2(errs[0]/errs[1])
             print("convergence", cfl, label, "err_cont N=32,64:", errs, "order", p)
             assert errs[1] < errs[0], f"{cfl} {label}: the error does not fall with N"
             if cfl == "quadratic":
                 assert p > 1.5, f"{label}: quadratic closure order {p} is not second"
 
-    # (e) nonlinear front on a composite mesh, insulated (conservation and the
-    # maximum-principle bounds checked by the pgen)
+    # (e) nonlinear front on a composite mesh, insulated (conservation with the floor
+    # energy, E >= efloor, and for two_point the maximum principle, checked by the pgen)
     for cf, cfl in CLOSURES:
         v = base.run(run_dir, DECK_SMR, base.mesh_args(64, 8, 64, 8)
                      + ["problem/battery=front", "problem/esrc_front=-1"] + MG + cf,
                      "front")
         print("front", cfl, "smr2d insulated: iters", v["total_iters"])
+
+    # (g) a steep front (e_hi/e_lo = 1e6) crossing a fine/coarse face, coarse -> fine
+    # and fine -> coarse, in 2D and (r,z), with the floor far below the cold state
+    # (1e-14), so it fires only on a negative E.  E >= 0 is the physical bound; the
+    # quadratic closure without the limiter breaks it on the fine -> coarse crossing
+    # (asserted, so the case does provoke it), the limited one and two_point must not
+    # need the floor at all, and the limiter must settle within its re-solve cap.
+    fr = ["problem/battery=front", "problem/esrc_front=-1", "problem/e_lo=1e-6",
+          "problem/fld_efloor=1e-14", "problem/dt_fac=100", "problem/nsteps=10"] + MG
+    crossings = [
+        (DECK_SMR, base.mesh_args(64, 8, 64, 8), "0.24", "2d coarse->fine"),
+        (DECK_SMR, base.mesh_args(64, 8, 64, 8), "0.74", "2d fine->coarse"),
+        (DECK_RZ_SMR, base.mesh_args(64, 8, 1, 1, 64, 8), "0.45", "rz fine->coarse"),
+        (DECK_RZ_SMR, base.mesh_args(64, 8, 1, 1, 64, 8), "0.55", "rz coarse->fine"),
+    ]
+    for deck, args, xf, label in crossings:
+        for cf, cfl in CLOSURES + ((QUADU, "quadratic_unlimited"),):
+            v = base.run(run_dir, deck, args + fr + cf + [f"problem/x_front={xf}"],
+                         "front")
+            print("crossing", label, cfl, ": emin", v["emin"], "floor energy",
+                  v["floor_injected"], "ghosts", v["cf_ghosts"], "switched",
+                  v["cf_switched"], "re-solves", v["cf_resolves"], "floored at",
+                  v["floor_at"])
+            if cfl == "quadratic_unlimited":
+                if label == "2d fine->coarse":
+                    assert v["floor_injected"] > 0.0, \
+                        "the crossing no longer drives the unlimited closure negative"
+            else:
+                assert v["floor_injected"] == 0.0, \
+                    f"{cfl} {label}: E went negative (floor energy " \
+                    f"{v['floor_injected']})"
+                assert v["cf_unsettled"] == 0, f"{label}: limiter did not settle"
 
     # (f) multigrid on the composite mesh (two_point, PCG): iteration exponent below 1/2
     # (the midpoint of the Jacobi-PCG and multigrid predictions, as

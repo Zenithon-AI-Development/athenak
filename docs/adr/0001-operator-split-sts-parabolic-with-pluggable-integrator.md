@@ -330,16 +330,54 @@ plus one `MPI_Allreduce`, so every rank takes the same iterations. Preconditione
    block is set by `cf_interp`:
    - `quadratic` (default): the quadratic interpolant of the tangentially interpolated coarse value
      and the two fine cells on the same normal line, `g = (8/15) c + (2/3) f1 - (1/5) f2` (Martin &
-     Cartwright 1996, LBNL-38800; Johansen & Colella 1998, J. Comput. Phys. 147, 60). The operator
-     is exact for linear fields on any refinement and second-order accurate, but it is not
-     symmetric and not an M-matrix, so the step uses right-preconditioned BiCGStab (van der Vorst
-     1992) and the maximum principle and the max-norm error bound of the uniform case are not
-     guaranteed at the interface.
+     Cartwright 1996, LBNL-38800; Johansen & Colella 1998, J. Comput. Phys. 147, 60), limited (below).
+     The unlimited operator is exact for linear fields in Cartesian directions and in z (in r the
+     coarse values are volume averages, centred at the r-centroid, so it is exact only to
+     `O(dr^2/r)`), and second-order accurate. It is not symmetric and not an M-matrix, so the step
+     uses right-preconditioned BiCGStab (van der Vorst 1992).
    - `two_point`: the ghost is the coarse cell, the fine conductance is scaled to the centre
-     distance `3 dx_f/2` and the coarse one is the sum of the fine ones. The matrix stays a
-     symmetric M-matrix (PCG, maximum principle, the Varah bound), but the tangential offset of the
-     coarse centre makes the scheme first order: the composite mesh is then less accurate than the
-     unrefined coarse mesh.
+     distance `3 dx_f/2`, and the coarse `K A` is the sum of the fine `K A`. The matrix stays a
+     symmetric M-matrix (PCG, maximum principle, the error bound below), but the tangential offset
+     of the coarse centre makes the scheme first order: the composite mesh is then less accurate
+     than the unrefined coarse mesh.
+   - `quadratic_unlimited`: the quadratic closure without the limiter, kept for the tests.
+
+   **Limiter.** The `-1/5` weight lets a steep front drive the quadratic ghost far outside its data
+   (hot `f2`, cold `f1` and `c` give `g ~ -e_hot/5`), and the negative tangential weights let a hot
+   coarse neighbour drain a cold coarse cell along the interface. Measured on a front with
+   `e_hi/e_lo = 1e6` crossing a fine/coarse face from fine to coarse (`dt = 100 dt_exp`, 10 steps),
+   the unlimited closure makes `E` negative and the positivity floor adds 2.2e-3 (2D, N = 64) and
+   2.7e-6 ((r,z)) of the total energy. So a ghost takes the two-point value `(2/3) c + (1/3) f1`
+   (with the unscaled `K` exactly the `two_point` flux, an M-matrix row) when its quadratic value
+   lies outside `[min, max]` of the values it is built from, beyond round-off and the solver noise
+   `tol S` of the tested field (the
+   no-new-extremum test of Barth & Jespersen 1989, AIAA 89-0366, used here for the coarse/fine
+   interpolation as limited prolongation is in Berger & Colella 1989, J. Comput. Phys. 82, 64), or
+   when one of those values is negative. The marks are set on the lagged state in `Linearise`,
+   checked again on the solution after each solve (ghosts only switch from quadratic to
+   two-point), and the step is re-solved until none switches (cap 10 re-solves, counted). Within a
+   solve the marks are fixed, so the operator is linear and conservative. Smooth data keep the
+   quadratic ghost: no ghost switched in any smooth-mode run (N = 32-128).
+
+   **What is guaranteed and what is observed.**
+   - Guaranteed, every closure: conservation of `sum V E` to round-off (flux form; the floor's
+     energy is recorded by the operator and closes the budget), and `E >= efloor` after the step
+     (the operator's floor).
+   - Guaranteed for `two_point` only: the discrete maximum principle and positivity without the
+     floor, to the solver bound (M-matrix), and `||A^-1 W||_inf <= 1`.
+   - Observed for `quadratic` (limited): no floor energy and `E >= 0.9999 e_lo` in all the
+     crossing-front cases (2D both directions, (r,z) both directions, 3D, N = 32-128). This is
+     not proven: at the committed solution every quadratic ghost is within its data range and built
+     from non-negative values, but the matrix is still not an M-matrix.
+
+   **Stopping test without the Varah bound.** The solver stops on the true residual,
+   `max_i |r_i|/W_i <= tol S`. The committed field is the flux-form update, so conservation does not
+   depend on `tol`. The max-norm error of the linear solve is at most `||A^-1 W||_inf tol S`. For
+   `two_point` this factor is at most 1 (an M-matrix with row sums `>= W`). For `quadratic` it is
+   not proven, so the operator battery computes it from the assembled matrix (dense LU) on every
+   composite case it runs: at most `1 + 1.3e-15` (2D and 3D insulated; 0.83 with the Dirichlet
+   wall). It is close to 1, so `tol` keeps the meaning it has on the uniform
+   mesh to within that factor.
 
    Measured spatial error against the continuum mode (relative max norm, Richardson in time,
    `dt ~ dx^2`; 2D refined central box, (r,z) refined region on the axis):
@@ -347,10 +385,10 @@ plus one `MPI_Allreduce`, so every rank takes the same iterations. Preconditione
    | mesh | N = 32 | 64 | 128 | 256 | order |
    |---|---|---|---|---|---|
    | uniform 2D | 1.17e-3 | 2.71e-4 | 6.65e-5 | 1.65e-5 | 2.0 |
-   | SMR 2D, quadratic | 1.16e-3 | 2.67e-4 | QUAD2D128 | QUAD2D256 | QUAD2DORD |
+   | SMR 2D, quadratic | 1.16e-3 | 2.67e-4 | 6.55e-5 | QUAD2D256 | QUAD2DORD |
    | SMR 2D, two_point | 9.94e-3 | 5.36e-3 | 2.87e-3 | 1.53e-3 | 0.9 |
    | uniform (r,z) | 8.07e-4 | 1.98e-4 | | | 2.0 |
-   | SMR (r,z), quadratic | 8.06e-4 | 1.97e-4 | QUADRZ128 | QUADRZ256 | QUADRZORD |
+   | SMR (r,z), quadratic | 8.06e-4 | 1.97e-4 | 4.90e-5 | QUADRZ256 | QUADRZORD |
    | SMR (r,z), two_point | 1.78e-3 | 9.53e-4 | 4.92e-4 | 2.50e-4 | 0.9-1.0 |
 
    The preconditioner is always built from the two_point matrix (symmetric positive definite):
@@ -360,8 +398,11 @@ plus one `MPI_Allreduce`, so every rank takes the same iterations. Preconditione
    fine/coarse faces) and a dense bottom with the fine/coarse couplings. It is bitwise independent
    of the decomposition. Its iteration counts grow slowly with resolution (A100, 10 stiff steps,
    PCG on two_point, 32^2 blocks: N = 64-1024: 76, 87, 95, 97, 104; Jacobi 1699 to 10228,
-   doubling). The solver rebuilds its arrays and the hierarchy when
-   `MeshRefinement::mesh_generation` changes (any regrid or load balance); stage 4 tests it on AMR.
+   doubling; BiCGStab on the limited quadratic closure: 41, 52, 56, 58, 62 for N = 64-1024, Jacobi
+   1080, 1658, 3561 for N = 64-256). The solver rebuilds its arrays and the hierarchy when
+   `MeshRefinement::mesh_generation` changes (any regrid or load balance), at the start of the
+   step; stage 4 tests it on AMR. 3D cylindrical (r,phi,z) composite meshes are refused: the x3
+   flux correction there is a plain mean over sub-faces of different area.
 
 **Stages and gates.** Each stage is one PR, tested and merged before the next.
 1. PCG + Jacobi on the uniform mesh, single and multi-block, MPI. Tests: manufactured linear
@@ -382,11 +423,16 @@ plus one `MPI_Allreduce`, so every rank takes the same iterations. Preconditione
    - `M^-1` is bitwise the same on 1, 2, 3 and 4 MPI ranks, including periodic wrap.
    - GPU (A100).
 3. AMR/SMR composite levels; conservation across levels. Tests (`test_unit_fld_implicit_smr_*`):
-   - patch test: a linear field has zero flux divergence (quadratic: any refinement; two_point:
-     strip refinement), round-off;
-   - the assembled operator: row sums `V/dt`, column sums of `A - W` zero; two_point also
-     symmetric, M-matrix signs, positive definite; `M^-1` symmetric and positive definite;
-   - conservation to round-off and the maximum-principle bounds on the nonlinear front;
+   - patch test: a linear field has zero flux divergence (quadratic: any refinement, Cartesian
+     directions and z; two_point: strip refinement), round-off;
+   - the assembled operator: row sums `V/dt`, column sums of `A - W` zero; `||A^-1 W||_inf`
+     computed; two_point also symmetric, M-matrix signs, positive definite, `||A^-1 W||_inf <= 1`;
+     `M^-1` symmetric and positive definite;
+   - conservation to round-off (with the floor energy) and `E >= efloor` on the nonlinear front;
+     two_point also the maximum principle;
+   - a steep front crossing a fine/coarse face both ways (2D, (r,z)): no floor energy for the
+     limited quadratic and two_point; the unlimited quadratic must need the floor (the case is
+     sensitive);
    - spatial order: quadratic > 1.5 (closer to 2 than to 1); two_point converges;
    - `A` and `M^-1` bitwise identical on 1, 3 and 4 MPI ranks; GPU (A100).
 4. Wiring (`fld_implicit`), the Marshak and multigroup-front oracles, and radiation-on B1 to

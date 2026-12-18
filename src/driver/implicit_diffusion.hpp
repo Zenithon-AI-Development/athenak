@@ -49,11 +49,15 @@
 //    tangentially interpolated coarse value and two fine cells (Martin & Cartwright
 //    1996; Johansen & Colella 1998, J. Comput. Phys. 147, 60): second-order accurate,
 //    but A is neither symmetric nor an M-matrix, so the step uses BiCGStab and the
-//    maximum-principle and max-norm error bounds above do not hold at the interface;
+//    maximum-principle and max-norm error bounds above do not hold at the interface.
+//    It is limited: a ghost outside the range of its data on the lagged state, or (after
+//    the solve) on the solution, or built from a negative value at the solution, takes
+//    the two-point value and the step is re-solved (MarkLimitedGhosts,
+//    TightenLimitedGhosts).  quadratic_unlimited skips the limiter (for tests);
 //  - two_point (InjectCoarseGhosts, CompositeConductances): the ghost is the coarse cell,
-//    the fine K is scaled to the centre distance 3 dx_f/2 and the coarse K is the sum of
-//    the fine ones, so A stays a symmetric M-matrix (PCG, all the bounds above), but the
-//    tangential offset of the coarse centre makes the scheme first order (measured,
+//    the fine K is scaled to the centre distance 3 dx_f/2 and the coarse K A is the sum
+//    of the fine K A, so A stays a symmetric M-matrix (PCG, all the bounds above), but
+//    the tangential offset of the coarse centre makes the scheme first order (measured,
 //    docs/verification.md).
 // Either way the preconditioner (Jacobi diagonal, multigrid) is built from the two_point
 // matrix, which is symmetric positive definite.  The arrays and the multigrid hierarchy
@@ -83,8 +87,8 @@ class ImplicitDiffusionSolver {
   //! (1 = linearly implicit, K from the start-of-step state); `picard_tol` > 0: stop the
   //! Picard passes once max|x_p - x_{p-1}| <= picard_tol S (fatal if npicard passes do
   //! not reach it); picard_tol = 0 runs exactly npicard passes.  `precond`: jacobi | mg;
-  //! `cf_interp`: coarse/fine closure on SMR/AMR meshes, quadratic | two_point (above;
-  //! ignored on uniform meshes).
+  //! `cf_interp`: coarse/fine closure on SMR/AMR meshes, quadratic | two_point |
+  //! quadratic_unlimited (above; ignored on uniform meshes).
   ImplicitDiffusionSolver(MeshBlockPack *pp, ParameterInput *pin, Real tol, int maxit,
                           int npicard, Real picard_tol = 0.0,
                           const std::string &precond = "jacobi", int mg_nu = 2,
@@ -119,7 +123,12 @@ class ImplicitDiffusionSolver {
   // private member functions
   void FillGhosts(DvceArray5D<Real> &v, bool homogeneous);
   void InjectCoarseGhosts(DvceArray5D<Real> &v);
-  void QuadraticCoarseGhosts(DvceArray5D<Real> &v);
+  // mode 0: apply the marks in cflim_; 1: set them from v; 2: tighten them on v (a
+  // quadratic ghost out of range becomes two-point; never the reverse)
+  void QuadraticCoarseGhosts(DvceArray5D<Real> &v, int mode = 0);
+  void MarkLimitedGhosts(const DvceArray5D<Real> &u);
+  int64_t TightenLimitedGhosts();
+  int64_t CountSwitched();
   void CompositeConductances(DvceFaceFld5D<Real> &kf);
   void Fluxes(const DvceArray5D<Real> &v);
   // out = V (a v + c FluxDiv(flux)) on active cells (V -> 1 if !with_vol; v = nullptr
@@ -156,6 +165,13 @@ class ImplicitDiffusionSolver {
   //! tests of the assembled operator: MatVec and Diagonal then use them)
   void Linearise(ParabolicOperator &op, DvceArray5D<Real> u);
   const DvceArray5D<Real> &diagonal() const { return diag_; }
+  //! limited quadratic closure: fine ghosts at coarser faces, and how many of them took
+  //! the two-point value, summed over all Linearise calls (all ranks)
+  int64_t cf_ghosts() const { return cf_ghosts_; }
+  int64_t cf_switched() const { return cf_switched_; }
+  //! limiter re-solves (marks tightened on the solution), and steps that hit the cap
+  int64_t cf_resolves() const { return cf_resolves_; }
+  int64_t cf_unsettled() const { return cf_unsettled_; }
 
  private:
   MeshBlockPack *pmy_pack;
@@ -185,7 +201,13 @@ class ImplicitDiffusionSolver {
   std::string precond_;
   int mg_nu_;
   int64_t mesh_gen_;          // MeshRefinement::mesh_generation the arrays were built for
-  bool quad_cf_;              // multilevel mesh with cf_interp = quadratic (BiCGStab)
+  bool quad_cf_;              // multilevel mesh with a quadratic closure (BiCGStab)
+  bool cf_limit_;             // cf_interp = quadratic: limited (per-ghost fallback)
+  DvceArray5D<Real> cflim_;   // per fine ghost: 1 quadratic, 0 two-point, -1 not a ghost
+  int64_t cf_ghosts_ = 0, cf_switched_ = 0;   // summed over the Linearise calls
+  int cf_mode_ = 0;           // FillGhosts: limiter mode of QuadraticCoarseGhosts
+  Real cf_noise_ = 0.0;       // limiter: solver noise tol S of the tested field
+  int64_t cf_resolves_ = 0, cf_unsettled_ = 0;   // limiter re-solves; steps at the cap
   DvceArray5D<Real> rh_, s_, t_, sh_;   // BiCGStab vectors (quad_cf_ only)
   void Allocate();
 };

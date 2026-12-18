@@ -803,7 +803,9 @@ void ImplicitMG::BuildHalo(int l) {
         const NeighborBlock &nb = nghbr.h_view(m, base + q);
         if (nb.gid < 0) continue;
         bool dup = false;
-        for (auto &o : nbs) { if (o.gid == nb.gid) dup = true; }
+        for (auto &o : nbs) {
+          if (o.gid == nb.gid) { dup = true; }
+        }
         if (!dup) nbs.push_back(nb);
       }
       const int rs = s ^ 1;   // the neighbour's face
@@ -898,7 +900,17 @@ void ImplicitMG::BuildHalo(int l) {
   for (const Msg &r : recvs) { if (r.rank == me) rtag[r.tag] = &r; }
   for (const Msg &o : sends) {
     if (o.rank == me) {
-      const Msg *r = rtag.at(o.tag);
+      auto hit = rtag.find(o.tag);
+      if (hit == rtag.end()) {   // inconsistent neighbour lists: stop every rank
+        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                  << std::endl << "multigrid composite halo: unmatched local message"
+                  << std::endl;
+#if MPI_PARALLEL_ENABLED
+        MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
+#endif
+        std::exit(EXIT_FAILURE);
+      }
+      const Msg *r = hit->second;
       for (int e = 0; e < o.len; ++e) {
         lsrc.push_back(o.off + e);
         ldst.push_back(r->off + e);
@@ -1047,8 +1059,10 @@ void ImplicitMG::BottomAssembleComposite(std::vector<Real> &chol) {
         const int g = nghbr.h_view(m, base + q).gid;
         if (g < 0) continue;
         bool dup = false;
-        for (int r = 0; r < nq; ++r) { if (p[7*c + 4*s + r] == g) dup = true; }
-        if (!dup) p[7*c + 4*s + (nq++)] = g;
+        for (int r = 0; r < nq; ++r) {
+          if (p[7*c + 4*s + r] == g) { dup = true; }
+        }
+        if (!dup) { p[7*c + 4*s + (nq++)] = g; }
       }
     }
   }

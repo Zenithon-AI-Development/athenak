@@ -77,7 +77,7 @@ precond   = jacobi     # jacobi | mg (geometric multigrid V-cycle, #330 stage 2)
 mg_nu     = 2          # multigrid pre- and post-smoothing sweeps
 cf_interp = quadratic  # SMR coarse/fine closure: quadratic (2nd order) | two_point (M-matrix)
 richardson = false    # mode/rz: also 2N steps of dt/2, report 2E(dt/2) - E(dt) (#330 stage 3)
-patch_dir = 1         # patch battery: direction of the linear field (1 = x1, 3 = x3)
+patch_dir = 1         # patch battery: direction of the linear field (1, 2, 3 = x1, x2, x3)
 e0        = 1.0        # mode background
 eps       = 0.5        # mode amplitude
 t_end     = 2.0e5      # mode: D k^2 t_end = 0.66 for k = pi (1D)
