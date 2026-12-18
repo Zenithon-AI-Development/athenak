@@ -326,10 +326,12 @@ void Mesh::BuildTreeFromRestart(ParameterInput *pin, IOWrapper &resfile,
                                                      bool single_file_per_rank) {
   // At this point, the restartfile is already open and the ParameterInput (input file)
   // data has already been read in main(). Thus the file pointer is set to after <par_end>
-  IOWrapperSizeT headeroffset = resfile.GetPosition();
+  // (#379: no position query here.  The old unused GetPosition() call omitted the
+  // single_file_per_rank flag, so under MPI it called MPI_File_get_position on a file
+  // opened with fopen and aborted every restart from per-rank files.)
 
-  // following must be identical to calculation of headeroffset (excluding size of
-  // ParameterInput data) in restart.cpp
+  // following must be identical to the header size (excluding the ParameterInput
+  // data) written in restart.cpp
   IOWrapperSizeT headersize = 3*sizeof(int) + 2*sizeof(Real)
     + sizeof(RegionSize) + 2*sizeof(RegionIndcs);
   char *headerdata = new char[headersize];

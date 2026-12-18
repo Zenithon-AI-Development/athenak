@@ -317,6 +317,34 @@ ProblemGenerator::ProblemGenerator(ParameterInput *pin, Mesh *pm, IOWrapper resf
     exit(EXIT_FAILURE);
   }
 
+  // #379: a file per rank holds the data of the MeshBlocks this rank owned when it was
+  // written, located by the load balance of that run.  It is only valid on the same
+  // number of ranks; then this rank's file ends exactly after its nmb_thisrank blocks.
+  // Check that (the last byte exists, the next does not), so a restart on another rank
+  // count stops here with a clear message instead of a read error further on.
+  if (single_file_per_rank) {
+    IOWrapperSizeT end = headeroffset + data_size*pm->nmb_thisrank;
+    char probe[2];
+    bool ok = (resfile.Read_bytes_at(&probe[0], 1, 1, end - 1, true) == 1) &&
+              (resfile.Read_bytes_at(&probe[1], 1, 1, end, true) == 0);
+    if (!ok) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                << std::endl << "per-rank restart file of rank "
+                << global_variable::my_rank
+                << " does not hold the " << pm->nmb_thisrank << " MeshBlock(s) this rank "
+                << "owns on " << global_variable::nranks << " ranks: restart from "
+                << "single_file_per_rank files needs the number of MPI ranks they were "
+                << "written with (more ranks than files stop earlier, at the open of a"
+                << " missing rank_ file)." << std::endl;
+#if MPI_PARALLEL_ENABLED
+      // only some ranks may fail the check: stop all of them (the others would wait
+      // in a later collective)
+      MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
+#endif
+      exit(EXIT_FAILURE);
+    }
+  }
+
   // read CC data into host array
   int mygids = pm->gids_eachrank[global_variable::my_rank];
   IOWrapperSizeT offset_myrank = headeroffset;

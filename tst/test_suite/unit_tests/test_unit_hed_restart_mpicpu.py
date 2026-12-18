@@ -5,10 +5,17 @@ The MPI companion of test_unit_hed_restart_cpu: the same pgen
 (src/pgen/unit_tests/hed_restart_test.cpp) built with -D Athena_ENABLE_MPI=ON, 4
 MeshBlocks on 4 ranks.  A shared restart file stores the tallies summed over the ranks;
 on restart rank 0 takes the sums and the other ranks restart theirs from zero, so the
-cross-rank sums continue.  (A file per rank, <output> single_file_per_rank, stores each
-rank's own values; that path is not run here because restarting from per-rank files
-fails under MPI on main for every deck: Mesh::BuildTreeFromRestart calls
-IOWrapper::GetPosition() without the per-rank flag, a separate issue.)
+cross-rank sums continue.
+
+Per-rank leg (#379): with <output1> single_file_per_rank = true each rank writes its own
+file under rst/rank_NNNNNNNN/ holding its own tallies and MeshBlocks.  Before #379 every
+restart from such files aborted under MPI (Mesh::BuildTreeFromRestart called
+IOWrapper::GetPosition() without the per-rank flag: MPI_File_get_position on a file opened
+with fopen).  The leg restarts the 4-rank run at cycle 10 from the per-rank files; a
+restart on 2 ranks from the same 4-rank files must stop with a clear FATAL (the files
+hold the blocks of the 4-rank load balance).  A second per-rank round trip uses 6
+MeshBlocks on the 4 ranks (2, 2, 1, 1 blocks), so ranks with different block counts
+are restarted too.
 
 Oracle: Layer 2 -- self-consistency.  The restarted run must end in the state of the
 uninterrupted run.  The field state (time, cycle, active-cell sums of energy, alpha
@@ -18,10 +25,15 @@ state is bit-identical); only the grouping differs (rank 0 holds the cycle-10 gl
 sum plus its own increments).  So they may differ by the round-off of two orderings of
 a sum of n positive terms: |error| <= 2 (n-1) u |sum|, u = 2^-53 (Higham, Accuracy and
 Stability of Numerical Algorithms, 2nd ed., eq. 4.4).  ndot is a one-step value: exact.
+Per-rank leg: every rank keeps its own tallies, so nothing is regrouped and the
+restarted run must be bit-identical to the uninterrupted one: the checksum line (17
+digits) equal as a string, and each rank's cycle-20 restart data (after the parameter
+header) byte-identical.
 Layer 1 -- analytic for the inject leg, as in the CPU test.
 """
 
 import os
+import subprocess
 
 import test_suite.testutils as testutils
 
@@ -81,11 +93,61 @@ def _round_trip(rundir, deck):
             f"{key} {b!r} vs {a!r} (rel {abs(b - a) / abs(a):.3e})")
 
 
+def _rank_rst(rundir, rank, index):
+    """Bytes of rank `rank`'s per-rank restart file after the <par_end> header (the
+    header holds the command-line tag, which differs between the legs)."""
+    path = os.path.join(rundir, "rst", f"rank_{rank:08d}", f"{NAME}.{index:05d}.rst")
+    with open(path, "rb") as f:
+        raw = f.read()
+    return raw[raw.index(b"<par_end>"):]
+
+
+def _per_rank_round_trip(rundir, deck, tag, extra=()):
+    """Run 20 cycles writing per-rank restart files, restart at cycle 10 from them, and
+    compare.  `extra` changes the block layout (e.g. uneven blocks per rank)."""
+    per_rank = ["output1/single_file_per_rank=true"] + list(extra)
+    nrank_files = 4
+    assert _run(deck, per_rank + [f"problem/tag={tag}full"]), "per-rank run failed"
+    full20 = [_rank_rst(rundir, r, 2) for r in range(nrank_files)]
+    # remove the cycle-20 files, so the comparison below reads files the restarted
+    # run wrote (os.remove of four known files)
+    for r in range(nrank_files):
+        os.remove(os.path.join(rundir, "rst", f"rank_{r:08d}", f"{NAME}.00002.rst"))
+    rst = os.path.join("rst", "rank_00000000", f"{NAME}.00001.rst")
+    assert os.path.exists(rst), f"mid-run per-rank restart file missing: {rst}"
+    assert _run(deck, per_rank + ["-r", rst, f"problem/tag={tag}restarted"]), \
+        f"restart from per-rank files failed on 4 ranks (#379) {extra}"
+    full = _read(rundir, f"{tag}full")
+    rest = _read(rundir, f"{tag}restarted")
+    assert "ncycle=20" in full, full
+    assert rest == full, f"per-rank restart changed the state:\n {full}\n {rest}"
+    for r in range(nrank_files):
+        assert _rank_rst(rundir, r, 2) == full20[r], \
+            f"rank {r}: cycle-20 restart data differs after a per-rank restart"
+    return rst, per_rank
+
+
+def _per_rank_legs(rundir, deck):
+    # one MeshBlock per rank
+    rst, per_rank = _per_rank_round_trip(rundir, deck, "pr")
+    # the 4-rank files hold the 4-rank load balance: 2 ranks must refuse them
+    proc = subprocess.run(["mpirun", "-np", "2", "./athena", "-i", deck, "-r", rst,
+                           "problem/tag=pr2"] + per_rank,
+                          cwd=rundir, capture_output=True, text=True)
+    out = proc.stdout + proc.stderr
+    assert proc.returncode != 0, "2-rank restart from 4-rank per-rank files ran"
+    assert "needs the number of MPI ranks they were written with" in out, out[-3000:]
+    # uneven layout: 6 MeshBlocks on 4 ranks (2, 2, 1, 1), so the restart reads both
+    # the collective (all ranks) and the per-rank-only branches
+    _per_rank_round_trip(rundir, deck, "pru", ["mesh/nx1=24", "meshblock/nx1=4"])
+
+
 def test_restart_and_inject_mpi():
     original_dir = os.getcwd()
     try:
         rundir, deck = _build()
         _round_trip(rundir, deck)
+        _per_rank_legs(rundir, deck)
         assert _run(deck, INJECT), "inject leg failed on 4 ranks (see test log)"
     finally:
         os.chdir(original_dir)
