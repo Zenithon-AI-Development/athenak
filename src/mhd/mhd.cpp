@@ -9,6 +9,7 @@
 #include <cmath>
 #include <iostream>
 #include <string>
+#include <vector>
 #include <algorithm>
 
 #include "athena.hpp"
@@ -1107,6 +1108,46 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
     }
     if (!(mgfld_arad > 0.0) || !(mgfld_kboltz > 0.0)) {
       fatal("mgfld_arad and mgfld_kboltz must be > 0");
+    }
+  }
+
+  // #414: the operators below write (or read) the total energy u0(IEN).  Without an
+  // energy equation (eos = isothermal, nmhd = 4) IEN = 4 is the first passive scalar, or
+  // past the end of u0 when nscalars = 0, so they would corrupt a scalar or memory:
+  //  - resb_couple_b0: bills the B_phi field-energy change to IEN (CoupleResbBphiToB0);
+  //  - mrad_coupling: exchanges energy between erad and the gas energy in IEN;
+  //  - acond_operator_split: conducts heat, T = (gamma-1)(E - KE - B^2/2)/rho from IEN;
+  //  - <mhd_srcterms> ism_cooling / rel_cooling: subtract the cooling from IEN;
+  //  - <mesh_refinement> prolong_primitives: the coarse/fine conversion in
+  //    prolong_prims.cpp uses the ideal-gas closure and always reads and writes IEN.
+  // eiq_coupling, ele_pdv, mgfld_coupling, <burn> and <preheat> already require use_e,
+  // and #380 refuses explicit conduction; the explicit Ohmic and viscous energy fluxes
+  // are skipped for a non-ideal EOS.  Isothermal MHD has no energy to bill, conduct or
+  // cool, so these knobs have no meaning there: refuse them.
+  if (nmhd < 5) {
+    std::vector<std::string> bad;
+    if (resb_couple_b0) { bad.push_back("resb_couple_b0"); }
+    if (mrad_coupling) { bad.push_back("mrad_coupling"); }
+    if (acond_operator_split) { bad.push_back("acond_operator_split"); }
+    if (psrc != nullptr && psrc->ism_cooling) {
+      bad.push_back("<mhd_srcterms> ism_cooling");
+    }
+    if (psrc != nullptr && psrc->rel_cooling) {
+      bad.push_back("<mhd_srcterms> rel_cooling");
+    }
+    if (pin->DoesParameterExist("mesh_refinement", "prolong_primitives") &&
+        pin->GetBoolean("mesh_refinement", "prolong_primitives")) {
+      bad.push_back("<mesh_refinement> prolong_primitives");
+    }
+    if (!bad.empty()) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                << std::endl << "<mhd> eos = " << eqn_of_state << " has no energy"
+                << " equation (no total energy u0(IEN)), but these options write or"
+                << " read it:";
+      for (const auto &b : bad) { std::cout << " " << b; }
+      std::cout << ". Use an EOS with an energy equation (eos = ideal) or turn them"
+                << " off (#414)." << std::endl;
+      std::exit(EXIT_FAILURE);
     }
   }
 

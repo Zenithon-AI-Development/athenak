@@ -475,6 +475,15 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
               << "maglif requires <coord> system = cylindrical" << std::endl;
     exit(EXIT_FAILURE);
   }
+  // #414: the initial state, the ox1 diode boundary and the user history write and read
+  // the total energy u0(IEN), and the non-ideal branch of the initial state assumes the
+  // tabulated EOS: refuse an EOS without an energy equation (isothermal)
+  if (!(pmbp->pmhd->peos->eos_data.is_ideal || pmbp->pmhd->peos->eos_data.is_tabulated)) {
+    std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
+              << "maglif requires <mhd> eos = ideal or tabulated_3t (an energy equation;"
+              << " #414)" << std::endl;
+    exit(EXIT_FAILURE);
+  }
 
   // ---- drive-source configuration (<problem> block; ADR-0005 modes A/B/C) ----
   // Mode A (driven / nocurrent) keeps the prescribed-current source; modes B/C (#236)

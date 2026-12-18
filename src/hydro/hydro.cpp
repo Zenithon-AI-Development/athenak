@@ -92,9 +92,34 @@ Hydro::Hydro(MeshBlockPack *ppack, ParameterInput *pin) :
     pcond = nullptr;
   }
 
+  // #414: the primitive prolongation (prolong_prims.cpp) converts the coarse and fine
+  // boundary state with the ideal-gas closure and always reads and writes IEN
+  if (nhydro < 5 && pin->DoesParameterExist("mesh_refinement", "prolong_primitives") &&
+      pin->GetBoolean("mesh_refinement", "prolong_primitives")) {
+    std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+              << std::endl << "<hydro> eos = isothermal has no energy equation (no"
+              << " total energy u0(IEN)), but these options write or read it: "
+              << "<mesh_refinement> prolong_primitives. Use an EOS with an energy"
+              << " equation (eos = ideal) or turn them off (#414)." << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
+
   // Source terms (if needed)
   if (pin->DoesBlockExist("hydro_srcterms")) {
     psrc = new SourceTerms("hydro_srcterms", ppack, pin);
+    // #414: the optically thin cooling terms subtract from the total energy u0(IEN),
+    // which an isothermal EOS (nhydro = 4) does not have (IEN is then the first passive
+    // scalar, or past the end of u0)
+    if (nhydro < 5 && (psrc->ism_cooling || psrc->rel_cooling)) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                << std::endl << "<hydro> eos = isothermal has no energy equation (no"
+                << " total energy u0(IEN)), but these options write or read it: "
+                << "<hydro_srcterms> "
+                << (psrc->ism_cooling ? "ism_cooling" : "rel_cooling")
+                << ". Use an EOS with an energy equation (eos = ideal) or turn them off"
+                << " (#414)." << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
   }
 
   // (3) read time-evolution option [already error checked in driver constructor]
