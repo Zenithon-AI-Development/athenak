@@ -966,17 +966,17 @@ void ProblemGenerator::OutputErrors(ParameterInput *pin, Mesh *pm) {
       Real bcc0 = 0.5*(b0_.x1f(m,k,j,i) + b0_.x1f(m,k,j,i+1));
       Real bcc1 = 0.5*(b1_.x1f(m,k,j,i) + b1_.x1f(m,k,j,i+1));
       evars.the_array[bindx] = vol*fabs(bcc0 - bcc1);
-      max_err = fmax(max_err, wmax*evars.the_array[IEN+1]);
+      max_err = fmax(max_err, wmax*evars.the_array[bindx]);
 
       bcc0 = 0.5*(b0_.x2f(m,k,j,i) + b0_.x2f(m,k,j+1,i));
       bcc1 = 0.5*(b1_.x2f(m,k,j,i) + b1_.x2f(m,k,j+1,i));
       evars.the_array[bindx+1] = vol*fabs(bcc0 - bcc1);
-      max_err = fmax(max_err, wmax*evars.the_array[IEN+2]);
+      max_err = fmax(max_err, wmax*evars.the_array[bindx+1]);
 
       bcc0 = 0.5*(b0_.x3f(m,k,j,i) + b0_.x3f(m,k+1,j,i));
       bcc1 = 0.5*(b1_.x3f(m,k,j,i) + b1_.x3f(m,k+1,j,i));
       evars.the_array[bindx+2] = vol*fabs(bcc0 - bcc1);
-      max_err = fmax(max_err, wmax*evars.the_array[IEN+3]);
+      max_err = fmax(max_err, wmax*evars.the_array[bindx+2]);
 
       // fill rest of the_array with zeros, if narray < NREDUCTION_VARIABLES
       for (int n=nvars; n<NREDUCTION_VARIABLES; ++n) {
