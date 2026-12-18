@@ -122,7 +122,8 @@ three times against a run at dt/8 of the smallest (temporal error only):
   apart.
 - hydro + grey FLD + backward-Euler coupling, Strang: first order (0.93, 1.00, 1.07 as
   dt halves from cfl 0.1). From cfl 0.4 the observed order is 0.55 although the coupling
-  is not stiff there (c chi_a dt/2 ~ 0.04); the cause is not known yet (#397).
+  is not stiff there (c chi_a dt/2 ~ 0.04); explained in the #397 addendum below
+  (a pre-asymptotic cancellation; 0.74 with the committed method).
 
 Measured: hydro + resb (constant eta, no heat deposit, 1-D, uniform grid) is second
 order; hydro + grey FLD + grey coupling is first order. Not measured: nonlinear
@@ -132,6 +133,93 @@ multigroup coupling rows and the HED source row are first order by construction 
 Euler / Lie), not by measurement. So with any coupling task or HED source on (the MagLIF
 decks) the stack is first order in time; without them it is second order where measured. Making it
 second order needs a second-order coupling solver (for example trapezoidal / TR-BDF2
-half steps) and a symmetric placement of the HED sources; #397. The gates are
-the midpoint 1.5 between the two possible orders; the mrad leg fails if the coupling
-becomes second order, which is the signal to update this addendum.
+half steps) and a symmetric placement of the HED sources; done as the opt-in
+`strang_order = 2` in #397 (addendum below; the table above is the default,
+strang_order = 1). The gates are the midpoint 1.5 between the two possible orders.
+
+## Addendum (#397): second-order coupling sub-steps and symmetric HED sources
+
+Opt-in `<mhd> strang_order = 2` (default 1: the table above, byte-identical) makes the
+Strang chain's own sub-steps second order:
+
+| sub-step | strang_order = 1 | strang_order = 2 |
+|---|---|---|
+| grey coupling (`MatterRadCouplingHalf`) | BE, dt/2 twice | TR-BDF2, dt/2 twice |
+| multigroup coupling (`MatterRadCouplingMGHalf`) | BE | TR-BDF2 |
+| e-i exchange (`EIEquilibrationHalf`) | linearised BE | TR-BDF2 (Newton-converged BE stages) |
+| HED sources (`HEDSourceStep`) | [t, t+dt] before the hydro (Lie) | [t, t+dt/2] before, [t+dt/2, t+dt] after (symmetric) |
+
+**Method (utils/trbdf2.hpp).** TR-BDF2 (Bank et al. 1985, IEEE Trans. Electron Devices
+32, 1992; Hosea & Shampine 1996, Appl. Numer. Math. 20, 21), gamma = 2 - sqrt 2, is
+second order, L-stable, and needs only backward-Euler stage solves, so the existing
+nonlinear, table-correct, energy-conserving BE kernels are reused. Crank-Nicolson was
+rejected: it is A-stable but not L-stable (R(-inf) = -1), so a stiff exchange
+(c chi_a dt ~ 1e3 in the liner) flips sign every step instead of relaxing (Hairer & Wanner
+1996, Solving ODEs II, sec. IV.3). The TR stage is realised as the implicit midpoint rule
+(a BE solve over gamma h/2 and a linear extrapolation); it has the trapezoidal rule's
+linear stability function and order. Each stage conserves the exchange total, and
+A + B = 1, so energy is conserved to round-off as before. State-dependent coefficients
+are taken at the stage solution, not frozen at the stage start (a first-order error):
+the per-cell grey opacity and the e-i rate K(T_e, T_i, Zbar) with its heat capacities by
+a bracketed root solve of the BE balance (Illinois method, Dowell & Jarratt 1971; the
+e-i solve tries Newton first), whose bracket [0, full relaxation] follows from the
+monotone BE exchange; the 1T EOS-aware c_v by Picard. Tolerance 1e-11 relative (10x the
+table's own temperature-inversion tolerance), at most 60 iterations. No linear method of
+order > 1 preserves positivity for every step (Bolley & Crouzeix 1978): if a stage state
+or the result has an energy <= 0 (or below the table floor rho e(rho, T_min) on the
+tabulated paths), a stage solve does not converge, or (e-i) the result crosses
+T_e = T_i (for linear exchange whenever z = tau K (1/C_e + 1/C_i) > 1 + sqrt 2, where
+R(z) < 0), the cell takes the first-order BE step for that half step. So the e-i step is
+first order where z > 2.4; the grey and multigroup steps keep TR-BDF2 there (overshoot
+bounded by min R = -0.21). The fallback is not counted in the output; an instrumented
+build showed none in the order legs below, also with a 50x radiation-matter contrast.
+
+**Measured** (`test_verify_strang_order_cpu.py`, control run at dt/8, gate 1.5):
+
+- hydro + grey FLD + grey coupling (strang_coupling bump): strang_order = 1 p = 0.93-1.08
+  (cfl 0.1-0.0125); strang_order = 2 p = 1.69-1.99 (cfl 0.4-0.05).
+- hydro + coupled resb + preheat (cyl_zpinch, q over the whole run): Lie placement
+  p = 1.03-1.11; symmetric p = 1.96-2.06.
+- e-i exchange through the driver (uniform box): ideal EOS, Spitzer K: BE 1.02-1.10,
+  TR-BDF2 1.99-2.02; tabulated_3t Al, Lee-More: BE 1.01-1.10, TR-BDF2 1.99-2.02.
+- multigroup coupling (uniform box): ideal arrowhead BE 1.05-1.10, TR-BDF2 2.00-2.07;
+  tabulated electrons BE 1.01-1.10, TR-BDF2 1.99-2.04.
+- grey coupling alone, tabulated + opacity-local (coupling_order_test): B1 electron path
+  TR-BDF2 1.88-1.99; 1T EOS-aware path BE 0.99-1.09, TR-BDF2 2.01-2.02. One step at
+  c chi_a dt/2 = 1e6: the radiation reaches equilibrium with T_e (gap 3e-6 of the initial
+  gap; Crank-Nicolson would keep |R| -> 1), positive, conserved, and different from the
+  BE step (the TR-BDF2 step was taken). With a strong contrast (E_r = 12-50 a T_e^4, the
+  matter energy moves 1.2-1.5x) the measured orders on this tabulated path are erratic
+  for both methods (BE 0.84-1.35, TR-BDF2 1.08-3.4; the table data are only piecewise
+  smooth), with TR-BDF2 errors 20-50x below BE; this is not used as a gate.
+
+**The 0.55 at cfl 0.4 (#287).** Not reproduced on main or on the #399 merge commit with
+the committed method (0.74 for the (0.4, 0.2) pair). The sub-1 reading is a
+pre-asymptotic cancellation: the strang_order = 1 error is e1 = a dt - b dt^2 with the
+two terms anti-aligned (per-cell cosine -0.97 to -0.996 between e1 - e2 and the
+strang_order = 2 error e2; |e1 - e2|/dt and |e2|/dt^2 constant to 5% from cfl 0.4 to
+0.025). With r = b/a = 0.68 this gives p(0.4, 0.2) = log2(2(1 - 0.4 r)/(1 - 0.2 r)) = 0.75.
+It is not stiffness (c chi_a dt/2 = 0.04) and not RKL2 stage-count changes or the #255
+guard: the TR-BDF2 stack is second order (1.93) from the same cfl.
+
+**Still first order with strang_order = 2.** The burn and alpha sources keep their
+frozen-T_i / frozen-tau sub-solvers inside each half (first order in their own
+temperature feedback; follow-up #429). Only time-and-position sources (the preheat)
+are second order by the symmetric split alone; the burn tally `ndot` is then the rate of
+the second (post-hydro) half call. The e-i step in its stiff range (above). Not measured:
+stiff order reduction (Sportisse 2000; every order leg has c chi dt/2 < 0.1), AMR, MPI
+decomposition of the order study (the kernels are per cell), the #255 halving (not
+smooth in dt).
+
+**Why opt-in.** The default changes the answer of every Strang deck with a coupling or HED
+source (the snapshot baselines `maglif_*` and the B1 decks), so it is a deck decision.
+The faithful decks should set `strang_order = 2` with their next baseline capture;
+a deck with `<burn>` or `<alpha>` stays first order in those sources.
+
+**Effect on B1** (reduced GPU B1 of `test_verify_maglif_b1_operators_gpu.py`, 72x4x32,
+to 80 ns, strang_split = true, decks unchanged): mean relative |order 2 - order 1| at
+80 ns with the deck's e-i exchange only: e_ele 0.74%, v_z 0.17%, v_r 0.07%, B_phi 0.04%,
+rho 0.01%; with grey FLD + coupling on as well: e_ele 0.39%, v_z 0.16%, B_phi 0.03%,
+rho 0.01%. Same step count. Cost on an A100: 2.3x the wall time with the e-i exchange
+alone (61 s -> 141 s: the converged e-i stage solves invert the table several times per
+cell), 1.3x with FLD + coupling (226 s -> 296 s).

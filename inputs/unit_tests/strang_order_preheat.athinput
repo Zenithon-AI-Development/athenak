@@ -1,0 +1,87 @@
+# AthenaK input file for the Strang temporal-order study (#397), leg "preheat":
+# the zpinch leg (ideal MHD RK2 + coupled resistive B_phi, RKL2) plus the HED laser
+# preheat source (#235, srcterms/hed_sources.hpp): a constant-rate deposition q inside
+# r < 1 (the current channel's core) over the whole run.  The heated core expands, so
+# the source and the hydro do not commute.  strang_order = 1: the source is applied once
+# per step before the hyperbolic update (Lie placement, first order); 2: half before and
+# half after (symmetric, second order).  The wrapper
+# (tst/test_suite/unit_tests/test_verify_strang_order_cpu.py) sets strang_order and
+# cfl_number.
+
+<comment>
+problem   = Strang temporal order: hydro + coupled resb + HED preheat (#397)
+
+<job>
+basename  = strang_order_preheat
+
+<mesh>
+nghost    = 2
+nx1       = 128          # radial zones (fixed in the study; only dt changes)
+x1min     = 0.0          # r_min (the axis)
+x1max     = 5.0          # r_max (>> a, so B_phi ~ 0 at the outer boundary)
+ix1_bc    = axis
+ox1_bc    = outflow
+nx2       = 1
+x2min     = -0.5
+x2max     = 0.5
+ix2_bc    = periodic
+ox2_bc    = periodic
+nx3       = 1
+x3min     = -0.5
+x3max     = 0.5
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<coord>
+system    = cylindrical
+
+<meshblock>
+nx1       = 128
+nx2       = 1
+nx3       = 1
+
+<time>
+evolution            = dynamic
+integrator           = rk2       # 2nd order (Heun / SSP-RK2)
+parabolic_integrator = sts       # RKL2 super-step, 2nd order (Meyer et al. 2014)
+cfl_number           = 0.4       # the wrapper sets 0.4 ... 0.05 and the reference
+nlim                 = -1
+tlim                 = 0.5
+ndiag                = 1000
+
+<mhd>
+eos                 = ideal
+reconstruct         = plm
+rsolver             = hlld
+gamma               = 1.666666666666667
+resb_operator_split = true
+resb_eta            = 0.2        # diffusion length sqrt(eta tlim) = 0.32 a
+resb_couple_b0      = true       # diffuse the live b0 field (the MagLIF path)
+resb_deposit_heat   = false
+strang_split        = true
+strang_order        = 2          # #397: 2 symmetric HED split, 1 Lie placement
+
+<problem>
+pgen_name = cyl_zpinch
+d0   = 1.0
+p0   = 1.0
+b0   = 1.0
+a    = 1.0
+bz0  = 0.0
+
+<output1>
+file_type   = tab
+variable    = mhd_w_bcc
+data_format = %24.16e
+dt          = 0.5         # t = 0 and t = tlim
+slice_x2    = 0.0
+slice_x3    = 0.0
+
+<preheat>
+units     = code
+energy    = 6.283185307179586   # q = E/(pi R^2 (z_max - z_min) duration) = 2 (~ p0/tlim x 1)
+radius    = 1.0                 # the channel core, r < a
+z_min     = -0.5                # the mesh's axial extent (z unresolved: sets q)
+z_max     = 0.5
+t_start   = 0.0
+duration  = 1.0                 # covers the whole run (tlim = 0.5): a smooth source in t

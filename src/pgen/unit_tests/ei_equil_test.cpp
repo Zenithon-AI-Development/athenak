@@ -172,7 +172,7 @@ void Finalize(ParameterInput *pin, Mesh *pm) {
     });
     auto ht = Kokkos::create_mirror(tt);
     Kokkos::deep_copy(ht, tt);
-    std::cout << std::setprecision(10) << "### ei_equil_test[" << g_check << "] cycles="
+    std::cout << std::setprecision(16) << "### ei_equil_test[" << g_check << "] cycles="
               << pm->ncycle << " t=" << tend << " Te0=" << g_te0 << " Ti0=" << g_ti0
               << " Te=" << ht(0) << " Ti=" << ht(1) << " oracle Te=" << ht(2)
               << " Ti=" << ht(3) << " de/e=" << max_de << std::endl;
@@ -223,7 +223,8 @@ void Finalize(ParameterInput *pin, Mesh *pm) {
       b += h*(k1b + 2.0*k2b + 2.0*k3b + k4b)/6.0;
     }
     const Real d0 = (g_te0 - g_ti0)*tk;
-    std::cout << std::setprecision(10) << "### ei_equil_test[" << g_check << "] cycles="
+    // 16 digits: the #397 order study reads the error to the oracle from this line
+    std::cout << std::setprecision(16) << "### ei_equil_test[" << g_check << "] cycles="
               << pm->ncycle << " t_s=" << tsec << " Te=" << te << " Ti=" << ti
               << " oracle Te=" << a << " Ti=" << b << " dT/dT0=" << (te - ti)/d0
               << " oracle=" << (a - b)/d0 << std::endl;
