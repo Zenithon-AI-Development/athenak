@@ -16,6 +16,7 @@
 #include "athena.hpp"
 #include "parameter_input.hpp"
 #include "mesh/mesh.hpp"
+#include "mesh/meshblock.hpp"
 #include "mesh/meshblock_pack.hpp"
 #include "coordinates/coordinates.hpp"
 #include "coordinates/coord_geometry.hpp"
@@ -40,7 +41,8 @@ ResistiveBphiOperator::ResistiveBphiOperator(MeshBlockPack *pp, ParameterInput *
         bphi.extent_int(2), bphi.extent_int(3), bphi.extent_int(4)),
   pbval_(nullptr),
   coarse_("resb_coarse", 1, 1, 1, 1, 1),
-  pbval_flux_(nullptr) {
+  pbval_flux_(nullptr),
+  outer_ghost_("resb_outer_ghost", 1, 1, 1, 1, 1) {
   const int nvar = bphi.extent_int(1);   // single B_phi component
   // own boundary-values object for the per-substage neighbour ghost exchange: unique MPI
   // communicator for this operator's exchange (avoids tag collision with the MHD field's
@@ -513,12 +515,31 @@ Real ResistiveBphiOperator::ExplicitStableDt() {
 }
 
 //----------------------------------------------------------------------------------------
+//! \fn void ResistiveBphiOperator::EnableDrivenOuterGhosts()
+//! \brief #276: allocate the fixed outer-x1 ghost store (nmb, 1, n3, n2, ng) and switch
+//! ApplyBoundary's outer fill from the antisymmetric B_phi=0 ghost to it.  Re-callable
+//! (e.g. after an AMR regrid grows nmb): reallocates only when it must grow/reshape.
+
+void ResistiveBphiOperator::EnableDrivenOuterGhosts(int nmb) {
+  driven_outer_ = true;
+  const int ng = pmy_pack->pmesh->mb_indcs.ng;
+  const int n3 = bphi_.extent_int(2), n2 = bphi_.extent_int(3);
+  if (outer_ghost_.extent_int(0) < nmb || outer_ghost_.extent_int(2) != n3 ||
+      outer_ghost_.extent_int(3) != n2 || outer_ghost_.extent_int(4) != ng) {
+    Kokkos::realloc(outer_ghost_, nmb, 1, n3, n2, ng);
+  }
+}
+
+//----------------------------------------------------------------------------------------
 //! \fn void ResistiveBphiOperator::ApplyBoundary()
-//! \brief Antisymmetric ghost B_phi(i-1) = -B_phi(i) at BOTH radial ends: at inner_x1
-//! this is the r=0 axisymmetric axis ghost (B_phi is odd across the axis); at outer_x1 it
-//! realizes a Dirichlet B_phi=0 at the outer face (the node of the J_1 verification mode,
-//! and a sensible "no field at the outer radius" default until the circuit-driven B_phi
-//! BC (#21/#29) replaces it in a wired run).  x2/x3 use a zero-gradient (copy nearest).
+//! \brief Antisymmetric ghost B_phi(i-1) = -B_phi(i) at the inner radial end: the r=0
+//! axisymmetric axis ghost (B_phi is odd across the axis).  At outer_x1 the default is
+//! the same antisymmetric fill, a Dirichlet B_phi=0 at the outer face (the node of the
+//! J_1 verification mode).  In a circuit-driven run that would remove the drive field
+//! through the outer face every step (#276), so when driven outer ghosts are enabled the
+//! outer ghosts are instead the fixed values in outer_ghost_ (the live b0's driven
+//! ghost, refreshed by MHD::CoupleResbBphiFromB0).  x2/x3 use a zero-gradient (copy
+//! nearest).
 
 void ResistiveBphiOperator::ApplyBoundary(DvceArray5D<Real> &u) {
   auto &indcs = pmy_pack->pmesh->mb_indcs;
@@ -533,11 +554,33 @@ void ResistiveBphiOperator::ApplyBoundary(DvceArray5D<Real> &u) {
   bool x2on = pmy_pack->pmesh->multi_d;  // x2 active (not in the (r,z) mode)
   bool x3on = pmy_pack->pmesh->three_d;  // x3 active
 
-  // x1 ghosts: antisymmetric at both ends (axis at inner; Dirichlet-0 node at outer).
+  // x1 ghosts: antisymmetric at the axis (inner).  Outer: the Dirichlet-0 node by
+  // default; when driven outer ghosts are on (#276), blocks whose outer_x1 face is a user
+  // (circuit) boundary take either the fixed driven value copied from b0 (driven and
+  // circuit modes) or, in vacuum mode (nocurrent), the current-free 1/r extension of the
+  // live interior, B_g = B(ie) r_ie/r_g, refreshed every substage.  Other outer faces
+  // keep the old fill.
+  const bool driven = driven_outer_;
+  const bool vacuum = outer_vacuum_;
+  auto og = outer_ghost_;
+  auto &mbbcs = pmy_pack->pmb->mb_bcs;
+  auto size = pmy_pack->pmb->mb_size;
+  const int nx1 = indcs.nx1;
   par_for("resb_bcx1", DevExeSpace(), 0, nmb1, 0, nvar-1, 0, n3-1, 0, n2-1, 0, ng-1,
   KOKKOS_LAMBDA(const int m, const int n, const int k, const int j, const int g) {
     u(m,n,k,j,is-1-g) = -u(m,n,k,j,is+g);
-    u(m,n,k,j,ie+1+g) = -u(m,n,k,j,ie-g);
+    if (driven && mbbcs.d_view(m,BoundaryFace::outer_x1) == BoundaryFlag::user) {
+      if (vacuum) {
+        Real x1min = size.d_view(m).x1min, x1max = size.d_view(m).x1max;
+        Real r_ie = CellCenterX(nx1-1, nx1, x1min, x1max);
+        Real r_g  = CellCenterX(nx1+g, nx1, x1min, x1max);
+        u(m,n,k,j,ie+1+g) = u(m,n,k,j,ie)*r_ie/r_g;
+      } else {
+        u(m,n,k,j,ie+1+g) = og(m,0,k,j,g);
+      }
+    } else {
+      u(m,n,k,j,ie+1+g) = -u(m,n,k,j,ie-g);
+    }
   });
   if (x2on) {
     int n1 = u.extent_int(4);
@@ -560,7 +603,8 @@ void ResistiveBphiOperator::ApplyBoundary(DvceArray5D<Real> &u) {
   // the coarse/fine boundary ghosts under SMR/AMR) with the neighbour's real B_phi via
   // the shared synchronous exchange (#108/[A1], wired by #113/[A6]).  Untouched at true
   // radial domain faces (no neighbour), so the axis keeps its antisymmetric ghost and the
-  // outer radius its Dirichlet-0 ghost -- a radially decomposed column behaves as one
-  // global cylinder.  Skipped (no-op) with pin==nullptr (legacy single-block run).
+  // outer radius its physical (Dirichlet-0, or driven/vacuum #276) ghost -- a radially
+  // decomposed column behaves as one global cylinder.  Skipped (no-op) with pin==nullptr
+  // (legacy single-block run).
   if (pbval_ != nullptr) { pbval_->SyncParabolicGhosts(u, coarse_); }
 }

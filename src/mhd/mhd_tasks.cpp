@@ -335,8 +335,9 @@ void MHD::ResbSuperstep(const parabolic::ParabolicIntegrator &integ,
 //! div(B) on write-back (#192; CoupleResbBphiToB0).  For an already-phi-uniform column
 //! the phi-mean equals every slice, so this reduces to a per-slice copy (paper-res leg
 //! and the maglif IC are unchanged to round-off).  Ghost zones of `bphi` are refilled by
-//! the operator's per-substage ApplyBoundary (antisymmetric axis + SyncParabolicGhosts),
-//! so only the active cells are seeded here.
+//! the operator's per-substage ApplyBoundary (antisymmetric axis + SyncParabolicGhosts);
+//! the outer-x1 ghost at a user (circuit) face is the b0 ghost stored below (#276), so
+//! only the active cells and that boundary value are seeded here.
 
 void MHD::CoupleResbBphiFromB0() {
   auto &indcs = pmy_pack->pmesh->mb_indcs;
@@ -355,6 +356,22 @@ void MHD::CoupleResbBphiFromB0() {
     for (int j = js; j <= je; ++j) { avg += b2f(m,k,j,i); }
     avg *= inv_nphi;
     for (int j = js; j <= je; ++j) { bph(m,0,k,j,i) = avg; }
+  });
+
+  // #276: the operator's outer-x1 ghost is b0.x2f's outer ghost (filled by the physical
+  // BC -- the circuit-driven mu0 I/(2 pi r) in a maglif run), phi-averaged like the
+  // active cells.  Without this the default antisymmetric ghost pins B_phi = 0 at the
+  // outer face and resistivity drains the drive field out through it every step.  On
+  // internal block faces SyncParabolicGhosts overwrites these with neighbour data.
+  presb_op->EnableDrivenOuterGhosts(nmb1 + 1);   // re-sizes after an AMR regrid
+  auto og = presb_op->outer_ghost();
+  const int ng = indcs.ng;
+  par_for("resb_b0_ghost_in", DevExeSpace(), 0, nmb1, ks, ke, 0, ng-1,
+  KOKKOS_LAMBDA(const int m, const int k, const int g) {
+    Real avg = 0.0;
+    for (int j = js; j <= je; ++j) { avg += b2f(m,k,j,ie+1+g); }
+    avg *= inv_nphi;
+    for (int j = js; j <= je; ++j) { og(m,0,k,j,g) = avg; }
   });
 }
 

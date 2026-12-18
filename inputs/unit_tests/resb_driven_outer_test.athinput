@@ -1,0 +1,58 @@
+# AthenaK input file for the coupled-resb driven outer-ghost unit test (#276)
+# (unit_tests/resb_driven_outer_test).  All checks run in UserProblem (nlim = 0).
+
+<comment>
+problem   = resb outer ghost takes the driven b0 boundary value (#276)
+
+<job>
+basename  = resb_driven_outer_test
+
+<coord>
+system    = cylindrical          # (x1,x2,x3) = (r,phi,z)
+
+<mesh>
+nghost    = 2
+nx1       = 64                   # r
+x1min     = 0.0                  # r = 0 axis (antisymmetric axis ghost)
+x1max     = 1.0
+ix1_bc    = axis
+ox1_bc    = user                 # the test enrolls a driven B_phi = C r user BC
+nx2       = 1
+x2min     = 0.0
+x2max     = 6.283185307179586
+ix2_bc    = periodic
+ox2_bc    = periodic
+nx3       = 1
+x3min     = 0.0
+x3max     = 1.0
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<meshblock>
+nx1       = 64
+nx2       = 1
+nx3       = 1
+
+<time>
+evolution            = dynamic
+integrator           = rk2
+parabolic_integrator = sts
+cfl_number           = 0.2
+nlim                 = 0         # no integration, just run UserProblem
+tlim                 = 0
+ndiag                = 1
+
+<mhd>
+eos                  = ideal
+reconstruct          = plm
+rsolver              = hlld
+gamma                = 1.6666666666666667
+nscalars             = 1
+resb_operator_split  = true
+resb_eta             = 10.0      # large: dx^2/eta << the super-step
+resb_couple_b0       = true      # the coupled path under test (#181, #276)
+resb_deposit_heat    = false     # wrapper legs: per-cell deposit refused, face split allowed
+resb_heat_face_split = false     # #280 local face Ohmic heat (wrapper leg)
+
+<problem>
+pgen_name = resb_driven_outer_test   # (ignored: built with -D PROBLEM=unit_tests/...)

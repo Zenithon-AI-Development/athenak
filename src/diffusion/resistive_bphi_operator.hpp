@@ -103,8 +103,10 @@ class ResistiveBphiOperator : public parabolic::ParabolicOperator {
   //! \brief Forward-Euler resistive stability dt, including the near-axis 1/r^2 term.
   Real ExplicitStableDt() override;
 
-  //! \brief Ghost-zone refresh: antisymmetric ghost B_phi(i-1) = -B_phi(i) at both radial
-  //! ends (the r=0 axis, and the outer Dirichlet B_phi=0 node of the verification mode);
+  //! \brief Ghost-zone refresh: antisymmetric ghost B_phi(i-1) = -B_phi(i) at the r=0
+  //! axis; at the outer radius either the antisymmetric (Dirichlet B_phi=0) ghost of the
+  //! verification mode (default) or, when driven outer ghosts are enabled (#276), the
+  //! fixed outer ghost values in outer_ghost() (the live b0's circuit-driven ghost);
   //! zero-gradient in x2/x3.  Called before every M(.) so the RKL2 substeps see a
   //! boundary-consistent stencil.
   void ApplyBoundary(DvceArray5D<Real> &u) override;
@@ -129,6 +131,18 @@ class ResistiveBphiOperator : public parabolic::ParabolicOperator {
   //! (shared by OperatorAction and OhmicHeat).  Public because it launches device
   //! lambdas (nvcc rejects extended lambdas inside private member functions).
   void ComputeFluxes(const DvceArray5D<Real> &u_in);
+
+  //! \brief #276: take the outer-x1 ghosts from outer_ghost() instead of the
+  //! antisymmetric B_phi=0 fill.  The coupled MHD path (resb_couple_b0) enables this and
+  //! refreshes outer_ghost() from b0.x2f's ghost cells (the circuit-driven boundary
+  //! value) before each super-step, so resistivity does not drain the driven field.
+  void EnableDrivenOuterGhosts(int nmb);
+  bool driven_outer_ghosts() const { return driven_outer_; }
+  //! \brief #276: on a user (circuit) outer face in "nocurrent" mode, use the
+  //! current-free 1/r extension of the live interior instead of the frozen b0 value.
+  void SetOuterVacuumGhosts(bool on) { outer_vacuum_ = on; }
+  //! \brief outer-x1 ghost values (nmb, 1, n3, n2, ng); index g = ghost layer ie+1+g.
+  DvceArray5D<Real> &outer_ghost() { return outer_ghost_; }
 
   static constexpr int IBPHI = 0;   // component slot holding B_phi in the field array
 
@@ -165,6 +179,11 @@ class ResistiveBphiOperator : public parabolic::ParabolicOperator {
   MeshBoundaryValuesCC *pbval_flux_;
   bool variable_eta_ = false;   // #207: variable-eta (harmonic + curl form) mode
   Real last_repair_fraction_ = 0.0;   // #280 repair diagnostic (last super-step)
+  // #276: fixed outer-x1 ghost values (Dirichlet, from the driven b0 boundary) used by
+  // ApplyBoundary when driven_outer_ is on; empty (1^5) otherwise.
+  bool driven_outer_ = false;
+  bool outer_vacuum_ = false;
+  DvceArray5D<Real> outer_ghost_;
 };
 
 #endif  // DIFFUSION_RESISTIVE_BPHI_OPERATOR_HPP_

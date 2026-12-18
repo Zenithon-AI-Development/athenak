@@ -699,6 +699,9 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
     // resb unit/verification pgens fill their own bphi IC, so they stay byte-identical);
     // the maglif faithful-B1 setup turns it on so resistivity acts on the driving field.
     resb_couple_b0 = pin->GetOrAddBoolean("mhd","resb_couple_b0",false);
+    // #276: when coupled, the operator's outer-x1 ghost is the live b0's (circuit-driven)
+    // boundary value, not the B_phi=0 node of the uncoupled verification mode.
+    if (resb_couple_b0) { presb_op->EnableDrivenOuterGhosts(nmb); }
     // Deposit the resistively-dissipated B_phi field energy as Ohmic heat on electrons
     // (#193).  Default off => the write-back drops the dissipated heat (#192 byte-
     // identical); the maglif faithful-B1 setup turns it on to close the energy budget
@@ -721,6 +724,20 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
       std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
                 << std::endl << "<mhd> resb_heat_face_split is not supported on a "
                 << "multilevel (SMR/AMR) mesh (#280)" << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
+    // #276 review: with the driven outer ghost, circuit (Poynting) energy enters through
+    // the outer face, so the #193 per-cell deposit 0.5*(b_old^2 - b_new^2) is negative in
+    // the cells the drive fills and would bill the circuit's work to the electrons.  The
+    // #280 face split deposits the local eta_f J_f^2 instead, which is correct there; the
+    // per-cell form is refused when a user (circuit) outer-x1 boundary drives the field.
+    if (resb_couple_b0 && resb_deposit_heat && !resb_heat_face_split &&
+        ppack->pmesh->mesh_bcs[BoundaryFace::outer_x1] == BoundaryFlag::user) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                << std::endl << "<mhd> resb_deposit_heat=true with resb_couple_b0 and a "
+                << "user (circuit) outer-x1 boundary needs resb_heat_face_split=true: "
+                << "the per-cell deposit would bill the circuit's boundary energy to the "
+                << "electrons (#276, #280)." << std::endl;
       std::exit(EXIT_FAILURE);
     }
   }

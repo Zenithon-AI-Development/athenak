@@ -249,3 +249,22 @@ uses the curl form). In the STS regime part of the heat is placed by the global 
 the field reaches; it is checked only on closed volumes. The maglif B1 deck does not turn the
 flag on yet: that is a call for the B1 recapture work (#325), which owns that deck's
 baselines.
+
+## Addendum 4 (#276): the coupled numbers above came from a draining outer ghost
+
+Before #276, `ResistiveBphiOperator::ApplyBoundary` filled the outer radial ghost with
+`-B_phi(ie-g)`, a Dirichlet B_phi = 0 at the outer face, also in coupled runs
+(`resb_couple_b0 = true`). In the circuit-driven B1 deck the outer face carries the drive
+field, so resb removed drive B_phi through the outer face every split step. The ohmic
+"energy drop" and the coupled-leg trajectories recorded earlier in this ADR (and in the
+coupled B1 GPU gates) include that loss, so do not use them as resistive-physics numbers.
+
+From #276 the coupled operator takes its outer ghost from the driven b0 ghost (phi-averaged
+`b0.x2f`, refreshed by `CoupleResbBphiFromB0`) on blocks whose outer_x1 face is the user
+(circuit) boundary. In `nocurrent` mode it uses the current-free extension
+B_g = B(ie) r_ie / r_g. Other faces keep the old fill, so uncoupled runs and the J_1
+verification mode are byte-identical. `resb_deposit_heat = true` with a coupled user outer
+boundary needs `resb_heat_face_split` (Addendum 3, the local eta_f J_f^2 deposit). The
+per-cell #193 deposit is refused there at start-up (FATAL), because it would bill the
+circuit's boundary energy to the electrons. The inner ghost on annuli and the
+one-substage boundary lag are tracked in #295.

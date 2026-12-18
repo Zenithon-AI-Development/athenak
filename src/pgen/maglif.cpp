@@ -76,6 +76,7 @@
 #include "eos/eos.hpp"
 #include "eos/eos_table_3t.hpp"
 #include "mhd/mhd.hpp"
+#include "diffusion/resistive_bphi_operator.hpp"
 #include "outputs/outputs.hpp"
 #include "circuit/drive_source.hpp"
 #include "circuit/drive_bphi_bc.hpp"
@@ -484,6 +485,14 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   std::string mode = pin->GetOrAddString("problem", "current_mode", "driven");
   nocurrent_mode_ = (mode == "nocurrent");
   circuit_mode_ = (mode == "voltage_rlc" || mode == "coupled_circuit");
+  // #276: the coupled resb operator copies the driven outer B_phi ghost from b0; in
+  // nocurrent mode that ghost is the current-free 1/r extension of the live interior,
+  // which the operator must re-evaluate every substage instead of freezing it.
+  if (pmy_mesh_->pmb_pack->pmhd != nullptr &&
+      pmy_mesh_->pmb_pack->pmhd->presb_op != nullptr &&
+      pmy_mesh_->pmb_pack->pmhd->resb_couple_b0) {
+    pmy_mesh_->pmb_pack->pmhd->presb_op->SetOuterVacuumGhosts(nocurrent_mode_);
+  }
   if (!circuit_mode_ && !nocurrent_mode_ && mode != "driven") {
     std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
               << std::endl << "unknown problem/current_mode '" << mode
