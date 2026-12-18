@@ -123,7 +123,12 @@ refine_initial   = true      # #343: adapt the mesh to the IC and sample the see
 <amr_criterion1>
 method      = slope     # normalized density slope 0.5|d rho|/rho (Lohner-style gradient
 variable    = mhd_w_d   #   estimator): refines the liner surfaces, the fuel-liner interface
-value_max   = 0.1       #   and the RT bubbles/spikes; smooth fuel and vacuum derefine
+value_max   = 0.02      #   and the RT bubbles/spikes; smooth fuel and vacuum derefine
+                        # 0.02, not 0.1 (#343, #249): with 0.1 the a_band gap to the uniform
+                        #   3.125 um run reaches 0.0129 at 43 ns (a 1-2 ns transient next to
+                        #   the liner surface; cause not isolated); with 0.02 the worst gap
+                        #   over 0-72 ns is 0.0028, for +5.6% MeshBlock-cycles, +1.4% wall
+                        #   (one run each)
 
 <coord>
 system    = cylindrical  # (x1,x2,x3) are (r,phi,z)
