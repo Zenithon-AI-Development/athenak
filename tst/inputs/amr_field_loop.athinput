@@ -1,0 +1,83 @@
+# AthenaK input: Cartesian 2D field loop + density blob advected diagonally through a
+# periodic box with a density-slope AMR criterion (issue #363).  Blocks ahead of the
+# blob refine and blocks behind it de-refine, so new fine blocks appear next to fine
+# blocks of the same level that already exist.  The 3D variant is set from the command
+# line (mesh/nx3, meshblock/nx3, problem/vz); see
+# tst/test_suite/verification/test_verify_amr_shared_face_cpu.py.
+
+<comment>
+problem   = Cartesian AMR field loop with a density blob (shared-face probe, #363)
+reference = Gardiner & Stone JCP 205, 509 (2005) field-loop test
+
+<job>
+basename  = amr_field_loop
+
+<mesh>
+nghost    = 2
+nx1       = 32
+x1min     = -0.5
+x1max     = 0.5
+ix1_bc    = periodic
+ox1_bc    = periodic
+
+nx2       = 32
+x2min     = -0.5
+x2max     = 0.5
+ix2_bc    = periodic
+ox2_bc    = periodic
+
+nx3       = 1
+x3min     = -0.5
+x3max     = 0.5
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<meshblock>
+nx1       = 8          # 4x4 root MeshBlocks
+nx2       = 8
+nx3       = 1
+
+<mesh_refinement>
+refinement       = adaptive
+num_levels       = 2
+max_nmb_per_rank = 512
+
+<amr_criterion1>
+method    = slope
+variable  = mhd_w_d
+value_max = 0.02
+
+<time>
+evolution  = dynamic
+integrator = rk2
+cfl_number = 0.3
+nlim       = -1
+tlim       = 0.6
+ndiag      = 100
+
+<mhd>
+eos         = ideal
+reconstruct = plm
+rsolver     = hlld
+gamma       = 1.666666666666667
+
+<problem>
+d0       = 1.0
+press    = 1.0
+amp      = 1.0e-3
+rad      = 0.3
+xc       = 0.0
+yc       = 0.0
+zc       = 0.0
+vx       = 1.0
+vy       = 0.5
+vz       = 0.0
+blob_amp = 0.5
+blob_w   = 0.1
+
+<output1>
+file_type      = hst
+variable       = mhd
+user_hist_only = true
+dt             = 0.01
+data_format    = %.16e

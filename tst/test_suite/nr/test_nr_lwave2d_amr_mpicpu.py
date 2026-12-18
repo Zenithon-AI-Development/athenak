@@ -18,7 +18,11 @@ errors = {
     ("hydro", "rk3", "ppmx", "0"): (6.2e-06, 0.55),
     ("hydro", "rk3", "wenoz", "0"): (5.7e-06, 0.67),
     ("mhd", "rk2", "plm", "0"): (1.3e-05, 0.28),
-    ("mhd", "rk3", "ppm4", "0"): (8.1e-06, 0.3),
+    # ratio re-baselined with #363 (a new AMR block takes its same-level neighbour's
+    # copy of the shared face field): L1 errors 2.702e-5 / 8.018e-6 (ratio 0.2968)
+    # before, 2.678e-5 / 8.038e-6 (ratio 0.3001) after; bound = measured + ~1%, the
+    # margin of the other rows
+    ("mhd", "rk3", "ppm4", "0"): (8.1e-06, 0.304),
     ("mhd", "rk3", "ppmx", "0"): (7e-06, 0.37),
     ("mhd", "rk3", "wenoz", "0"): (3.9e-06, 0.39),
 }

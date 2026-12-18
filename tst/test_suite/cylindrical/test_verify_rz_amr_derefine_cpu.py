@@ -17,22 +17,26 @@ Asserts, on every history row (dt = 0.01):
   * max|div(B)| < 1e-10 over the active cells (the gate of test_verify_cyl_rz_amr_cpu);
   * the two stored copies of the azimuthal face field, b0.x2f(j = js) and
     b0.x2f(j = je+1), are bitwise equal (item 8): both are written by the same
-    kernels (CT update, restriction, prolongation), so any difference is a bug.
+    kernels (CT update, restriction, prolongation), so any difference is a bug;
+  * total mass sum(rho V_cyl) conserved: relative drift < 1e-12 (the domain is closed);
+  * max|div(B)| < 1e-10 over the GHOST cells inside the domain too (#363);
+  * the end-of-run statistics show faces taken from same-level neighbours (the #363 case
+    happened) with a flux-matching shift below 1e-10*dx.
 
-Reported, not asserted (item 6 and 7 findings, issue #363): total mass sum(rho V_cyl)
-and max|div(B)| over the ghost cells inside the domain.  Both are exact in this closed
-domain in principle, but a block refined next to an existing same-level fine block
-gets its own min-mod copy of the shared face field (RefineFC), which same-level CT then
-keeps; the ghost cells see the two copies (div(B) ~3e-3) and the two blocks book
-different HLLD mass fluxes on that face (drift ~1e-11).  The same happens in Cartesian
-2-D and in upstream AthenaK.  #363 adds both gates (1e-12, 1e-10) with its fix.  Until
-then the two values carry provisional regression ceilings only (mass 1e-10, ghost div(B)
-1e-2: about 7x and 3x the measured 1.4e-11 and 2.9e-3), which catch a new, larger
-defect but are not oracles.
+#363: a block refined next to an existing same-level fine block used to keep its own
+min-mod copy of the shared face field (RefineFC), which same-level CT then kept; the
+ghost cells saw the two copies (div(B) 2.9e-3) and the two blocks booked different HLLD
+mass fluxes on that face (drift 1.4e-11).  MeshRefinement::SyncSharedFacesOfNewBlocks
+now gives the new block the neighbour's copy; with it this deck gives ghost div(B)
+4e-16 and mass drift 4.7e-15.  The gates are the round-off gates of
+test_verify_cyl_rz_amr_cpu (div(B) < 1e-10 for O(1e-3) fields; mass < 1e-12, more than
+100x the measured round-off and 14x below the #363 drift).  The MPI companion
+(test_verify_rz_amr_derefine_mpicpu) runs the same deck on 4 ranks.
 
 Oracle: Layer 1 -- analytic.  The FV identity div(B) = 0 with cylindrical face areas
-(Toth & Roe 2002, JCP 180, 736) in every active cell; identity of the two copies of one
-face.  No reference run.
+(Toth & Roe 2002, JCP 180, 736) in every active and ghost cell; exact mass conservation of
+the finite-volume update in a closed domain; identity of the two copies of one face.  No
+reference run.
 """
 
 # Modules
@@ -41,16 +45,13 @@ import os
 
 import numpy as np
 import test_suite.testutils as testutils
+import test_suite.verification.amr_face_sync as sync
 import athena_read
 
 INPUTS = os.path.join(testutils._repo_root(), "tst", "inputs")
 SRC = "cyl_field_loop_rz_amr.athinput"
-run_dir = testutils.pgen_run_dir("cyl_field_loop")
-
 DIVB_TOL = 1.0e-10   # test_verify_cyl_rz_amr_cpu.py gate (round-off of O(1e-3) fields)
-# provisional regression ceilings, not oracles (see the docstring; #363 replaces them)
-MASS_CEIL_363 = 1.0e-10
-GHOST_CEIL_363 = 1.0e-2
+MASS_TOL = 1.0e-12   # test_verify_cyl_rz_amr_cpu.py gate (closed domain, round-off)
 NROOT_MB = 4
 
 CRIT = ("\n<amr_criterion1>\nmethod = slope\nvariable = mhd_w_d\nvalue_max = 0.02\n")
@@ -114,9 +115,8 @@ def check_history(hst_file, deck):
     drift = float(np.abs(mass / mass[0] - 1.0).max())
     print(f"mass drift {drift:.3e}; max div(B) active {divb.max():.3e}, ghost "
           f"{divg.max():.3e}; B_phi copy difference {bcopy.max():.3e}")
-    print("  (mass drift and ghost div(B): provisional ceilings only, see #363)")
-    assert drift < MASS_CEIL_363, f"mass drift {drift:.3e} above the #363 ceiling"
-    assert divg.max() < GHOST_CEIL_363, f"ghost div(B) {divg.max():.3e} above ceiling"
+    assert drift < MASS_TOL, f"mass drift {drift:.3e} (#363: same-level face copies)"
+    assert divg.max() < DIVB_TOL, f"ghost-cell div(B) {divg.max():.3e} (#363)"
     assert divb.max() < DIVB_TOL, f"active-cell div(B) {divb.max():.3e}"
     # the copy check is vacuous unless B_phi is present: the base deck's rigid rotation
     # (omega != 0) winds B_phi up from the poloidal loop
@@ -126,20 +126,27 @@ def check_history(hst_file, deck):
     )
 
 
-def test_verify_rz_amr_derefine():
-    base = "rz_deref"
-    hst_file = os.path.join(run_dir, f"{base}.user.hst")
+def run_derefine(nranks=0):
+    base = f"rz_deref_{nranks}"
+    run_dir = testutils.pgen_build_dir(
+        "cyl_field_loop_mpi" if nranks > 0 else "cyl_field_loop")
+    run_dir = os.path.join(run_dir, "src")
+    os.makedirs(run_dir, exist_ok=True)
     deck = make_deck(run_dir, base)
     try:
-        if os.path.exists(hst_file):
-            os.remove(hst_file)
-        ok = testutils.run_pgen("cyl_field_loop", deck,
-                                args=[f"job/basename={base}"] + ARGS)
-        assert ok, "(r,z) refine/de-refine run failed"
-        check_history(hst_file, deck)
+        _, stdout = sync.build_and_run("cyl_field_loop", deck,
+                                       [f"job/basename={base}"] + ARGS, nranks=nranks)
+        check_history(os.path.join(run_dir, f"{base}.user.hst"), deck)
+        # finest cell 1/64 in r and z: a shift d of a shared face gives |div(B)| ~ d/dx
+        # in the ghost cell next to it, so d < DIVB_TOL*dx matches the div(B) gate
+        sync.check_sync(stdout, mpi=nranks > 0, shift_tol=DIVB_TOL/64.0)
     finally:
         for f in glob.glob(os.path.join(run_dir, f"{base}.*")):
             try:
                 os.remove(f)
             except OSError:
                 pass
+
+
+def test_verify_rz_amr_derefine():
+    run_derefine()

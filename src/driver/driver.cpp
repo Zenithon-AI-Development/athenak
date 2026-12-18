@@ -483,6 +483,12 @@ void Driver::Finalize(Mesh *pmesh, ParameterInput *pin, Outputs *pout) {
     if (pmesh->adaptive) {
       MPI_Allreduce(MPI_IN_PLACE, &(pmesh->pmr->nmb_sent_thisrank), 1, MPI_INT, MPI_SUM,
                     MPI_COMM_WORLD);
+      MPI_Allreduce(MPI_IN_PLACE, &(pmesh->pmr->nface_synced), 1, MPI_INT, MPI_SUM,
+                    MPI_COMM_WORLD);
+      MPI_Allreduce(MPI_IN_PLACE, &(pmesh->pmr->nface_synced_mpi), 1, MPI_INT, MPI_SUM,
+                    MPI_COMM_WORLD);
+      MPI_Allreduce(MPI_IN_PLACE, &(pmesh->pmr->face_sync_maxshift), 1, MPI_ATHENA_REAL,
+                    MPI_MAX, MPI_COMM_WORLD);
     }
 #endif
     if (global_variable::my_rank == 0) {
@@ -507,6 +513,14 @@ void Driver::Finalize(Mesh *pmesh, ParameterInput *pin, Outputs *pout) {
         std::cout << pmesh->pmr->nmb_sent_thisrank << " communicated for load balancing, "
           <<"load balancing efficiency = " << (lb_efficiency_/pmesh->ncycle) << std::endl;
 #endif
+        // #363: printed only when a new block took a same-level neighbour's faces
+        if (pmesh->pmr->nface_synced > 0) {
+          std::cout << pmesh->pmr->nface_synced
+            << " shared block faces of new MeshBlocks taken from same-level "
+            << "neighbours (" << pmesh->pmr->nface_synced_mpi
+            << " over MPI), max flux-matching shift = "
+            << pmesh->pmr->face_sync_maxshift << std::endl;
+        }
       }
 
       // Calculate and print the zone-cycles/cpu-second

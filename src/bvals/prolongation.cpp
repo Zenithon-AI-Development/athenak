@@ -20,6 +20,7 @@
 #include "mesh/restriction.hpp" // implements restriction operators
 
 #include "coordinates/cell_locations.hpp"
+#include "coordinates/coordinates.hpp"
 //----------------------------------------------------------------------------------------
 //! \fn void FillCoarseInBndryCC()
 //! \brief To ensure that the coarse array is up-to-date in all neighboring cells touched
@@ -366,6 +367,8 @@ void MeshBoundaryValuesFC::ProlongateFC(DvceFaceFld4D<Real> &b, DvceFaceFld4D<Re
   const bool rz_d = pmy_pack->pmesh->rz_d;
   auto &mbsize = pmy_pack->pmb->mb_size;
   auto &nx1 = indcs.nx1;
+  // (r,phi) internal faces need the flux-form branch too
+  const auto csys = pmy_pack->pcoord->coord_system;
 
   // Prolongate b.x1f/b.x2f/b.x3f at all shared coarse/fine cell edges
   // Code here is based on MeshRefinement::ProlongateSharedFieldX1/2/3() and
@@ -479,9 +482,19 @@ void MeshBoundaryValuesFC::ProlongateFC(DvceFaceFld4D<Real> &b, DvceFaceFld4D<Re
           Real rmid = LeftEdgeX(fi+1-indcs.is, nx1, x1mn, x1mx);
           Real rp   = LeftEdgeX(fi+2-indcs.is, nx1, x1mn, x1mx);
           ProlongFCInternalRZ(m,fk,fj,fi,b, rm, rmid, rp, mbsize.d_view(m).dx3);
-        } else {
+        } else if (csys == CoordSystem::cartesian) {
           // in multi-D call inlined prolongation operator for FC fields at internal faces
           ProlongFCInternal(m,fk,fj,fi,three_d,b);
+        } else {
+          // 2D (r,phi): the flux-form Balsara branch, as RefineFC uses for new blocks
+          // (#38).  The Cartesian formula leaves div(B) = O(B dr/r) in the fine ghost
+          // cells next to a coarser neighbour (#373).
+          Real x1mn = mbsize.d_view(m).x1min, x1mx = mbsize.d_view(m).x1max;
+          Real rm   = LeftEdgeX(fi  -indcs.is, nx1, x1mn, x1mx);
+          Real rmid = LeftEdgeX(fi+1-indcs.is, nx1, x1mn, x1mx);
+          Real rp   = LeftEdgeX(fi+2-indcs.is, nx1, x1mn, x1mx);
+          ProlongFCInternal(m,fk,fj,fi,three_d,b, csys, rm, rmid, rp,
+                            mbsize.d_view(m).dx1, mbsize.d_view(m).dx2);
         }
       });
     }
