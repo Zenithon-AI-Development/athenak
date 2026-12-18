@@ -369,10 +369,12 @@ Real MultigroupElectronExchangeTable(const Tbl &tbl, Real rho, Real e_ele, int n
   for (int it = 0; it < 200; ++it) {
     if ((((t - xh)*dg - g)*((t - xl)*dg - g) > 0.0)
         || (Kokkos::fabs(2.0*g) > Kokkos::fabs(dxold*dg))) {
+      // the step size is the half-width of the new bracket, as in rtsafe, NOT t - tn:
+      // the start point is already sqrt(xl*xh), so a bisection on the first iteration
+      // has t == tn and a zero "step" would pass the convergence test at once (#287)
       dxold = dx;
-      Real tn = Kokkos::sqrt(xl*xh);
-      dx = t - tn;
-      t = tn;
+      t = Kokkos::sqrt(xl*xh);
+      dx = 0.5*(xh - xl);
     } else {
       dxold = dx;
       dx = g/dg;

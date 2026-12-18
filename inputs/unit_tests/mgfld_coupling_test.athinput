@@ -54,11 +54,13 @@ nscalars     = 1                # passive scalar 0 carries e_ele (ADR-0002)
 strang_split = true             # MatterRadCouplingMGHalf is a Strang-branch task
 mgfld_operator_split = true
 mgfld_opacity_file  = inputs/radiation_fld/multigroup_opacity.cn4
-mgfld_c_light = 1.0
+mgfld_c_light = 10.0            # x10 with the #287 chi x length_cgs = 0.1: the same
+                                # c chi_P,g as before #287 (a fixture, not c/V)
 mgfld_rho_bg  = 1.0e-3          # chi_P,g = rho_bg kappa_P,g(rho_bg, T_bg) = 6.3, 12.6, 19
-                                # (table units g/cc, eV, cm^2/g, used as 1/code length,
-                                # as the transport chi_g: a numerical fixture, not
-                                # matched to <units> or to rho0)
+                                # per cm (table units g/cc, eV, cm^2/g), x length_cgs =
+                                # 0.63, 1.26, 1.9 per code length (#287 item 3; before,
+                                # the text table was used as 1/code length).  A numerical
+                                # fixture, not matched to rho0.
 mgfld_te_bg   = 1.0
 mgfld_coupling   = true         # #230 gate under test (off leg overrides)
 mgfld_ele_energy = true         # electrons are the matter target (gas legs override)

@@ -34,3 +34,45 @@ two boundaries — the EOS-table lookup and post-run reporting.
 unit = exactly 1 Mbar) — rejected as false precision; the degrees of freedom are honestly "one free
 conditioning knob + one physical anchor test". Per-lookup unit conversion in the hot c2p path — rejected
 for a single load-time scaling pass instead.
+
+## Addendum (#287 item 3): multigroup FLD opacity and constants in code units
+
+Before #287 the multigroup path broke the single-unit-system rule in two places. The
+group opacities from the text IONMIX reader (`chi_g = rho_bg kappa_g`, 1/cm) were used as
+1/code length; only the cn4 reader (#217) multiplied them by `length_cgs`. And
+`mgfld_c_light`, `mgfld_arad` and `mgfld_kboltz` were hand-set numbers that nothing
+checked against `<units>`.
+
+- **Both readers convert chi.** Both table formats are IONMIX units (g/cc, cm^2/g, eV),
+  so the frozen transport `chi_g` and the coupling's Planck `chi_P,g` are multiplied by
+  `length_cgs` whenever `<units> length_cgs` is given. A deck with no `<units>` is
+  unchanged (length unit 1 cm). Only test decks used the text reader with
+  `length_cgs != 1`; `mgfld_coupling_test` lock legs run 10x longer to stay locked.
+- **Opt-in `mgfld_constants_from_units`.** With it, `c = c_SI/(velocity_cgs 1e-2)`,
+  `a = 8 pi^5 e^4/(15 h^3 c^3)` = 137.202 erg cm^-3 eV^-4 divided by the code energy
+  density `density_cgs velocity_cgs^2` (erg/cc), and `k_B = 1`, because on the
+  `mgfld_eos_aware` (tabulated_3t) path both T and the group bounds are in eV. Exact SI
+  2019 constants (h, c, e) in `operator_si_calibration.hpp`. The flag refuses a deck that
+  also sets any of the three (two sources of truth) and refuses the ideal closure, where
+  the temperature unit is set by the deck's `mgfld_cv` and is not known to the code.
+- **Default off, with a units check.** Without the flag the deck values are used as
+  before, but a value that disagrees with `<units>` by more than 1e-6 prints a WARNING.
+- **Test:** `mgfld_local_chi_test` battery G checks c, a against CODATA by a different
+  route (`a = 4 sigma_SB/c (e/k_B)^4`) and relaxes a hot Al cell to
+  `sum_g E_g = a T^4 F` through the real coupling task. That check found a solver bug
+  (next item).
+- **rtsafe false convergence (fixed).** `MultigroupElectronExchangeTable` and the grey
+  `ElectronRadiationExchangeTable` (#233) start at `sqrt(Tmin Tmax)` and used `t - t_new`
+  as the step of a geometric bisection. When the first Newton step would leave the
+  bracket, the bisection lands on the start point, the step is 0, and the loop stopped at
+  the start point with an O(1) wrong exchange (Al at 20 eV: E_rad 1e5x too large). The
+  bisection step now reports the bracket half-width, as in Numerical Recipes `rtsafe`.
+  A grey leg (`test_direct_tabulated_first_bisect`) and battery G fail before the fix.
+  Reach: it needs a cell where the electron energy dominates and the Newton step from
+  `sqrt(Tmin Tmax)` falls below `Tmin`. With the hand-set `mrad_arad = 1e-6` of the B1
+  GPU legs (`maglif_b1_coupled_radon`, `maglif_b1_operators`) the #287 review found no
+  trigger for rho = 1e-4..1 (code) and T_e = 2..100 eV; with the physical a (5.1e-15 in
+  B1 units) it triggers at solid density, so it matters most for
+  `mgfld_constants_from_units`. The default (coupling off) is not affected.
+- **Grey path not changed.** `fld_c_light`, `mrad_arad` and `mrad_clight` are still
+  hand-set code units; #398.

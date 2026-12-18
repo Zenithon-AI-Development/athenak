@@ -148,6 +148,34 @@ Real OpacityCodeFromCgs(Real kappa_cm2g, Real rho_gcc, Real length_cgs) {
 }
 
 //----------------------------------------------------------------------------------------
+// ---- radiation constants in code units (#287 item 3, multigroup FLD + coupling) ----
+// Exact SI defining constants (2019 SI; CODATA 2018 lists them as exact).
+constexpr Real kPlanckSI      = 6.62607015e-34;   // h [J s]
+constexpr Real kLightSpeedSI  = 299792458.0;      // c [m/s]
+
+//! \fn Real LightSpeedCode
+//! \brief The speed of light in the code velocity unit Vu = V*1e-2 [m/s]: c/Vu.
+KOKKOS_INLINE_FUNCTION
+Real LightSpeedCode(Real velocity_cgs) {
+  return kLightSpeedSI / (velocity_cgs * 1.0e-2);
+}
+
+//! \fn Real RadiationConstantCodePerEv4
+//! \brief The radiation constant a (E_rad = a T^4) for T in eV and E in the code energy
+//!  density unit Pu = 0.1*D*V^2 [J/m^3].  With k_B T = e T_eV the Planck integral gives
+//!  a_eV = 8 pi^5 e^4 / (15 h^3 c^3) = 13.7202 J m^-3 eV^-4 (= 137.202 erg cm^-3 eV^-4;
+//!  the textbook a = 7.5657e-16 J m^-3 K^-4 times (e/k_B)^4).  Exact in the 2019 SI.
+KOKKOS_INLINE_FUNCTION
+Real RadiationConstantCodePerEv4(Real density_cgs, Real velocity_cgs) {
+  constexpr Real pi = braginskii::kPi;
+  constexpr Real e = braginskii::kElectronVolt;
+  constexpr Real h = kPlanckSI, c = kLightSpeedSI;
+  const Real a_ev = 8.0*pi*pi*pi*pi*pi*(e*e*e*e)/(15.0*h*h*h*c*c*c);   // J m^-3 eV^-4
+  const Real p_unit_pa = 0.1 * density_cgs * velocity_cgs * velocity_cgs;  // Pu [J/m^3]
+  return a_ev / p_unit_pa;
+}
+
+//----------------------------------------------------------------------------------------
 //! \struct OperatorSiCoefficients
 //! \brief The SI-calibrated reference-model-set operator coefficients in code units,
 //!  to drop into the MHD operator constructors in place of the ADR-0012 placeholders.

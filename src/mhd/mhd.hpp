@@ -374,6 +374,8 @@ class MHD {
   bool mgfld_eos_aware = false;   // tabulated_3t electron closure (no linearisation)
   Real mgfld_cv = 1.0;            // ideal: volumetric heat capacity (e = c_v T)
   Real mgfld_arad = 1.0;          // radiation constant a
+  // #287 item 3: derive mgfld_c_light, mgfld_arad, mgfld_kboltz from <units> (T in eV)
+  bool mgfld_constants_from_units = false;
   Real mgfld_kboltz = 1.0;        // x_g = eps_g/(kboltz T): group-bound energy per T unit
   DvceArray1D<Real> mg_cpl_bounds;  // group photon-energy bounds [ngroups+1]
   DvceArray1D<Real> mg_cpl_chi;     // per-group Planck extinction chi_P,g [1/length]

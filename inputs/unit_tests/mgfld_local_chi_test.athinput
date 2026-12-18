@@ -72,6 +72,7 @@ mgfld_kboltz         = 1.0                           # read only when mgfld_coup
 mgfld_cv             = 1.0                           # read only when mgfld_coupling
 mgfld_ele_energy     = false                         # battery F run sets true
 mgfld_eos_aware      = false                         # battery F run sets true
+mgfld_constants_from_units = false                   # #287 item 3 (refusal leg sets true)
 
 <units>
 length_cgs   = 0.1      # B1 deck units: 1 code length = 1 mm

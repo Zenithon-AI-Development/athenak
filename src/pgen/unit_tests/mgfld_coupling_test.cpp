@@ -172,6 +172,9 @@ void Finalize(ParameterInput *pin, Mesh *pm) {
   opacity::ReadIonmixOpacity(fname, otab);
   const Real rbg = pin->GetOrAddReal("mhd","mgfld_rho_bg",1.0);
   const Real tbg = pin->GetOrAddReal("mhd","mgfld_te_bg",1.0);
+  // #287 item 3: the table chi is 1/cm; the code converts it to 1/code-length
+  const Real lcgs = pin->DoesParameterExist("units","length_cgs")
+                    ? pin->GetReal("units","length_cgs") : 1.0;
   auto tbl = pmhd->eos_tbl;
   const bool lock = (g_check == "lock");
   const bool step = (g_check == "step");
@@ -186,7 +189,7 @@ void Finalize(ParameterInput *pin, Mesh *pm) {
   }
   par_for("mg_oracle", DevExeSpace(), 0, 0, KOKKOS_LAMBDA(const int) {
     Real chi[kNG], eps[kNG + 1];
-    for (int g = 0; g < ng; ++g) chi[g] = rbg*otab.PlanckAbsorption(g, rbg, tbg);
+    for (int g = 0; g < ng; ++g) chi[g] = rbg*otab.PlanckAbsorption(g, rbg, tbg)*lcgs;
     for (int g = 0; g <= ng; ++g) eps[g] = otab.GroupBound(g);
     auto emat = [&](Real t) { return tab ? rho*tbl.EnergyEle(rho, t) : cv*t; };
     auto slice = [&](int g, Real t) {
@@ -453,6 +456,9 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   opacity::ReadIonmixOpacity(fname, otab);
   const Real rbg = pin->GetOrAddReal("mhd","mgfld_rho_bg",1.0);
   const Real tbg = pin->GetOrAddReal("mhd","mgfld_te_bg",1.0);
+  // #287 item 3: the table chi is 1/cm; the code converts it to 1/code-length
+  const Real lcgs = pin->DoesParameterExist("units","length_cgs")
+                    ? pin->GetReal("units","length_cgs") : 1.0;
   const Real cl = pmhd->pmg_op->c_light(), arad = pmhd->mgfld_arad;
   const Real kb = pmhd->mgfld_kboltz;
   const Real ee_abs0 = g_u0(0,nmhd,indcs.ks,indcs.js,is + 2);
@@ -475,7 +481,7 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   par_for("mg_edge_oracle", DevExeSpace(), 0, 0, KOKKOS_LAMBDA(const int) {
     Real b[kNG], eps[kNG + 1];
     for (int g = 0; g < ng; ++g) {
-      Real beta = 0.5*dt*cl*rbg*otab.PlanckAbsorption(g, rbg, tbg);
+      Real beta = 0.5*dt*cl*rbg*otab.PlanckAbsorption(g, rbg, tbg)*lcgs;
       b[g] = beta/(1.0 + beta);
     }
     for (int g = 0; g <= ng; ++g) eps[g] = otab.GroupBound(g);
@@ -506,7 +512,7 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     Real tx = tbl.TempMax();
     o(3) = rho0*tbl.EnergyEle(rho0, tx);
     for (int g = 0; g < ng; ++g) {
-      Real beta = 0.5*dt*cl*rbg*otab.PlanckAbsorption(g, rbg, tbg);
+      Real beta = 0.5*dt*cl*rbg*otab.PlanckAbsorption(g, rbg, tbg)*lcgs;
       Real bg = arad*tx*tx*tx*tx*QuadBand(eps[g]/(kb*tx), eps[g+1]/(kb*tx), 4000);
       Real full = (c3(g) + beta*bg)/(1.0 + beta) - c3(g);
       o(4 + g) = (c3(ng + g) - c3(g))/full;

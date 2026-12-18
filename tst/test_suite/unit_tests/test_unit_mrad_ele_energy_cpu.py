@@ -64,6 +64,25 @@ def test_direct_tabulated():
     )
 
 
+def test_direct_tabulated_first_bisect():
+    """#287: weak radiation (a T^4 << e_ele) and E_r ~ 1-45 e_ele in the heating cells.
+    In cells 0-2 the solver's first Newton step from sqrt(Tmin Tmax) = 316 eV is 320-334
+    eV down, below Tmin = 1 eV, so the first step is a bisection (cells 3-7 take Newton).
+    Before the fix that step reported dx = 0, the solver stopped at 316 eV and X was
+    wrong by 28x to 4e8x in cells 0-2; the bisection oracle in the test catches it."""
+    _run(
+        ["problem/check=direct"]
+        + _tab_args()
+        + [
+            "problem/Te0=20.0",  # eV
+            "problem/er_frac=0.3",  # cell 0: E_r < a T^4 (cools, tiny X)
+            "problem/er_slope=1.0e6",  # cells 1-7: E_r ~ 1-7 x e_ele (heat)
+            "mhd/mrad_arad=1.0e-15",  # a T^4 ~ 1e-10 << e_ele ~ 2e-4 at 20 eV
+        ],
+        "direct tabulated, first step a bisection",
+    )
+
+
 def test_stiff_tabulated():
     """Stiff emission, E_r = 0, 4-7.5 eV where c_v,e T_e/e_ele ~ 2.7: a C_e T_e
     linearisation would push e_ele negative; the table solve keeps it positive."""
