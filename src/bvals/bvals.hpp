@@ -207,6 +207,11 @@ class MeshBoundaryValuesCC : public MeshBoundaryValues {
   // face takes the zero-gradient (or Dirichlet) value of the exchanged ghost next to it.
   void FillPhysicalZeroGradient(DvceArray5D<Real> &a, bool coarse, Real ix1_value = -1.0,
                                 int dlo = 0, int dhi = -1, int vlo = 0, int vhi = -1);
+  // #413: coarse ghosts at physical faces = restriction of the fine ghosts they cover
+  // (as FillCoarseInBndryCC next to a same-level neighbour).  For fields whose fine
+  // physical ghosts are set pointwise before the exchange (the per-cell coefficient
+  // fields fld_chi, mgfld_chi, resb_eta); installed as coarse_physical_bcs.
+  void RestrictPhysicalGhostsCC(DvceArray5D<Real> &a, DvceArray5D<Real> &ca);
 
   // functions to prolongate conserved and primitive CC variables
   void FillCoarseInBndryCC(DvceArray5D<Real> &a, DvceArray5D<Real> &ca,

@@ -17,6 +17,7 @@
 #include "parameter_input.hpp"
 #include "mesh/mesh.hpp"
 #include "mesh/mesh_refinement.hpp"   // MeshRefinement::RestrictCC (SyncParabolicGhosts)
+#include "coordinates/cell_locations.hpp"   // LeftEdgeX (RestrictPhysicalGhostsCC, rz)
 #include "bvals.hpp"
 
 //----------------------------------------------------------------------------------------
@@ -570,4 +571,102 @@ void MeshBoundaryValuesCC::FillPhysicalZeroGradient(DvceArray5D<Real> &ca, bool 
       }
     });
   }
+}
+
+namespace {
+//! a face with no neighbour (the exchange does not fill its ghosts)
+KOKKOS_INLINE_FUNCTION
+bool PhysicalFace(const BoundaryFlag b) {
+  return (b != BoundaryFlag::block && b != BoundaryFlag::periodic &&
+          b != BoundaryFlag::shear_periodic);
+}
+}  // namespace
+
+//----------------------------------------------------------------------------------------
+//! \fn void MeshBoundaryValuesCC::RestrictPhysicalGhostsCC()
+//! \brief #413: fill the COARSE ghost cells at physical domain faces of the coarse
+//! scratch `ca` with the restriction of the FINE ghost cells of `a` that they cover.
+//! Meant to be installed as coarse_physical_bcs for a field whose fine physical ghosts
+//! are already set before SyncParabolicGhosts and are not a copy rule: the per-cell
+//! coefficient fields (grey FLD chi, multigroup FLD chi_g, resb eta), which their
+//! refresh computes pointwise from u0 on every cell, ghosts included.
+//! A coarse cell is filled if, in at least one active direction, it lies across a face
+//! with no neighbour (not block, periodic or shear_periodic), and it is within ng/2
+//! coarse cells of the active range in every active direction, i.e. it is covered by
+//! the fine array (ng fine ghost layers = ng/2 coarse layers).  That is every coarse
+//! ghost across a physical face that ProlongateCC reads (its min-mod slopes read one
+//! coarse cell across the face).  Deeper coarse layers are not read and are not set.
+//! The restriction is the one FillCoarseInBndryCC uses for the ghosts next to a
+//! same-level neighbour: the mean of the 2^d fine cells, volume-weighted in r in the
+//! (r,z) mode (ADR-0016).  So every coarse ghost of a coefficient field, next to a
+//! neighbour or a physical face, is the cell average of the fine coefficient, as are the
+//! coarse active cells (RestrictCC), which the prolongation slopes difference it with.
+//! The fine ghosts it averages are never written by the exchange (no neighbour), so the
+//! order relative to the exchange does not matter; it runs before ProlongateCC.
+
+void MeshBoundaryValuesCC::RestrictPhysicalGhostsCC(DvceArray5D<Real> &a,
+                                                    DvceArray5D<Real> &ca) {
+  auto &indcs = pmy_pack->pmesh->mb_indcs;
+  const int cn = indcs.ng/2;
+  const int is = indcs.is, js = indcs.js, ks = indcs.ks;
+  const int cis = indcs.cis, cie = indcs.cie;
+  const int cjs = indcs.cjs, cje = indcs.cje;
+  const int cks = indcs.cks, cke = indcs.cke;
+  const int nx1 = indcs.nx1;
+  const int nmb1 = pmy_pack->nmb_thispack - 1;
+  const int nvar1 = ca.extent_int(1) - 1;
+  const bool x2on = pmy_pack->pmesh->multi_d;
+  const bool x3on = pmy_pack->pmesh->three_d;
+  const bool rz_d = pmy_pack->pmesh->rz_d;
+  // coarse index ranges covered by the fine array (inactive directions: the one cell)
+  const int il = cis - cn, iu = cie + cn;
+  const int jl = x2on ? cjs - cn : cjs, ju = x2on ? cje + cn : cje;
+  const int kl = x3on ? cks - cn : cks, ku = x3on ? cke + cn : cke;
+  auto &mbbcs = pmy_pack->pmb->mb_bcs;
+  auto &mbsize = pmy_pack->pmb->mb_size;
+  par_for("cbc_restrict_phys", DevExeSpace(), 0, nmb1, 0, nvar1, kl, ku, jl, ju, il, iu,
+  KOKKOS_LAMBDA(const int m, const int n, const int k, const int j, const int i) {
+    // is this coarse cell across a physical face in some direction?
+    bool across = (i < cis && PhysicalFace(mbbcs.d_view(m,BoundaryFace::inner_x1))) ||
+                  (i > cie && PhysicalFace(mbbcs.d_view(m,BoundaryFace::outer_x1)));
+    if (x2on) {
+      across = across ||
+               (j < cjs && PhysicalFace(mbbcs.d_view(m,BoundaryFace::inner_x2))) ||
+               (j > cje && PhysicalFace(mbbcs.d_view(m,BoundaryFace::outer_x2)));
+    }
+    if (x3on) {
+      across = across ||
+               (k < cks && PhysicalFace(mbbcs.d_view(m,BoundaryFace::inner_x3))) ||
+               (k > cke && PhysicalFace(mbbcs.d_view(m,BoundaryFace::outer_x3)));
+    }
+    if (!across) { return; }
+    // the 2^d fine cells under coarse cell (k,j,i)
+    const int fi = (i - cis)*2 + is;
+    const int fj = x2on ? (j - cjs)*2 + js : j;
+    const int fk = x3on ? (k - cks)*2 + ks : k;
+    const int nj = x2on ? 2 : 1, nk = x3on ? 2 : 1;
+    Real w[2] = {1.0, 1.0};
+    if (rz_d) {
+      // V = 1/2 (rp^2 - rm^2) as FillCoarseInBndryCC / RestrictCC; written with |r| so a
+      // ghost at r < 0 (across the axis, or an annulus with x1min < ng dx) gets the
+      // positive volume of its mirror cell and the weights never cancel.  On the axis
+      // AxisParityCoarseCC overwrites these coarse ghosts afterwards (#309).
+      Real x1mn = mbsize.d_view(m).x1min, x1mx = mbsize.d_view(m).x1max;
+      Real rm   = LeftEdgeX(fi  -is, nx1, x1mn, x1mx);
+      Real rmid = LeftEdgeX(fi+1-is, nx1, x1mn, x1mx);
+      Real rp   = LeftEdgeX(fi+2-is, nx1, x1mn, x1mx);
+      w[0] = 0.5*(rmid*Kokkos::fabs(rmid) - rm*Kokkos::fabs(rm));
+      w[1] = 0.5*(rp*Kokkos::fabs(rp) - rmid*Kokkos::fabs(rmid));
+    }
+    Real sum = 0.0, wsum = 0.0;
+    for (int dk = 0; dk < nk; ++dk) {
+      for (int dj = 0; dj < nj; ++dj) {
+        for (int di = 0; di < 2; ++di) {
+          sum  += w[di]*a(m,n,fk+dk,fj+dj,fi+di);
+          wsum += w[di];
+        }
+      }
+    }
+    ca(m,n,k,j,i) = sum/wsum;
+  });
 }
