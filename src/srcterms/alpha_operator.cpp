@@ -339,6 +339,9 @@ void AlphaDiffusionOperator::ApplyBoundary(DvceArray5D<Real> &u) {
     });
   }
   pbval_->SyncParabolicGhosts(u, coarse_);
+  // #411: re-apply the physical fill after the exchange, so corner/edge ghosts where a
+  // physical face meets a block face copy the exchanged ghost next to them.
+  pbval_->FillPhysicalZeroGradient(u, false, -1.0, 0, -1, ia, ia);
 }
 
 }  // namespace hed

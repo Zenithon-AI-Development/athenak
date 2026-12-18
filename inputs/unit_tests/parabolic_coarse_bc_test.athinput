@@ -1,4 +1,4 @@
-# AthenaK input file for unit_tests/parabolic_coarse_bc_test (#396).  All checks run in
+# AthenaK input file for unit_tests/parabolic_coarse_bc_test (#396, #411).  All checks run in
 # UserProblem (nlim = 0).
 #
 # A 2D box with physical (outflow) faces on every side and two static refined bands: one
@@ -75,3 +75,4 @@ gamma       = 1.6666666666666667
 
 <problem>
 pgen_name = parabolic_coarse_bc_test   # (ignored: built with -D PROBLEM=unit_tests/...)
+uniform   = false                      # true: uniform multi-block mesh, check (C) only (#411)

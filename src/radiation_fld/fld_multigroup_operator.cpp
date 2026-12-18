@@ -392,6 +392,9 @@ void FLDMultigroupOperator::ApplyBoundary(DvceArray5D<Real> &u) {
   // (#108/[A1], #111/[A4]).  Untouched at true physical boundaries (no neighbor), so
   // those keep the physical fill above; a no-op on a single block.
   pbval_->SyncParabolicGhosts(u, coarse_);
+  // #411: re-apply the physical fill after the exchange, so corner/edge ghosts where a
+  // physical face meets a block face copy the exchanged ghost next to them.
+  pbval_->FillPhysicalZeroGradient(u, false, esrc_, 0, nvar - 1);
 }
 
 //----------------------------------------------------------------------------------------

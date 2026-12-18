@@ -472,39 +472,58 @@ TaskStatus MeshBoundaryValuesCC::SyncParabolicGhosts(DvceArray5D<Real> &a,
 //! \fn void MeshBoundaryValuesCC::FillCoarsePhysicalZeroGradient()
 //! \brief #396: fill the COARSE ghost cells at physical domain faces of the coarse
 //! scratch `ca` with the coarse-level copy of the fine physical fill that the explicit
-//! parabolic operators apply in ApplyBoundary step (1): zero-gradient (the ghost copies
-//! the nearest active coarse cell) on every physical face, and, if ix1_value >= 0, for
-//! variables dlo..dhi the inner-x1 Dirichlet ghost 2*ix1_value - ca(cis) (face value
-//! ix1_value, the FLD radiation source).  Run through the coarse_physical_bcs hook of
-//! SyncParabolicGhosts, after the coarse exchange and FillCoarseInBndryCC and before
-//! ProlongateCC, as Athena++ applies its physical BCs to the coarse buffer before
-//! prolongation (BoundaryValues::ApplyPhysicalBoundariesOnCoarseLevel; Stone et al. 2020,
-//! ApJS 249, 4).  Without it the min-mod slope of a fine ghost at a coarse/fine face that
-//! ends on a physical face reads a coarse ghost no neighbour sends (zero, or stale from a
-//! regrid; same class as #371).
-//! Only faces with no neighbour are filled (block and periodic faces come from the
-//! exchange).  All ng coarse ghost layers are filled; x1 first over all rows, then x2 and
-//! x3 over all columns, so a corner ghost next to a physical face and a neighbour copies
-//! the neighbour's coarse ghost (x1 physical) or the filled x1 ghost (x2/x3 physical).
-//! (At such a corner this is the insulated-face value; the FINE fill, which runs before
-//! the exchange, leaves u(is,js) there instead, #411.)
+//! parabolic operators apply in ApplyBoundary (FillPhysicalZeroGradient below with
+//! coarse = true).  Run through the coarse_physical_bcs hook of SyncParabolicGhosts,
+//! after the coarse exchange and FillCoarseInBndryCC and before ProlongateCC, as Athena++
+//! applies its physical BCs to the coarse buffer before prolongation
+//! (BoundaryValues::ApplyPhysicalBoundariesOnCoarseLevel; Stone et al. 2020, ApJS 249,
+//! 4).  Without it the min-mod slope of a fine ghost at a coarse/fine face that ends on a
+//! physical face reads a coarse ghost no neighbour sends (zero, or stale from a regrid;
+//! same class as #371).
 
 void MeshBoundaryValuesCC::FillCoarsePhysicalZeroGradient(DvceArray5D<Real> &ca,
                                                           Real ix1_value, int dlo,
                                                           int dhi) {
+  FillPhysicalZeroGradient(ca, true, ix1_value, dlo, dhi);
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn void MeshBoundaryValuesCC::FillPhysicalZeroGradient()
+//! \brief Physical-face ghost fill of the explicit parabolic operators, on the fine array
+//! (coarse = false) or on the coarse scratch (coarse = true): zero-gradient (the ghost
+//! copies the nearest active cell) on every physical face, and, if ix1_value >= 0, for
+//! variables dlo..dhi the inner-x1 Dirichlet ghost 2*ix1_value - a(is) (face value
+//! ix1_value, the FLD radiation source).  Only variables vlo..vhi are written (vhi < 0 =>
+//! all).  Only faces with no neighbour are filled (block and periodic faces come from the
+//! exchange).  All ng ghost layers are filled; x1 first over all rows, then x2 and x3
+//! over all columns, so a corner or edge ghost next to a physical face and a neighbour
+//! copies the neighbour's ghost (x1 physical) or the filled x1 ghost (x2/x3 physical):
+//! the insulated-face value of the exchanged ghost, as Athena++ applies its physical BCs
+//! after the exchange (x1, then x2, then x3, each over the ghost-extended transverse
+//! range; BoundaryValues::ApplyPhysicalBoundaries, Stone et al. 2020, ApJS 249, 4).
+//! #411: the operators' fine fill runs BEFORE the exchange (so the exchange can
+//! overwrite every internal face), and the exchange does not reach a corner ghost whose
+//! diagonal neighbour is outside the domain: that corner kept u(is,js) instead of the
+//! zero-gradient copy u(is,js-1) of the exchanged ghost.  The operators therefore call
+//! this once more on the fine array after SyncParabolicGhosts.  On a physical face the
+//! repeat is idempotent away from those corners (it rewrites the same values).
+
+void MeshBoundaryValuesCC::FillPhysicalZeroGradient(DvceArray5D<Real> &ca, bool coarse,
+                                                    Real ix1_value, int dlo, int dhi,
+                                                    int vlo, int vhi) {
   auto &indcs = pmy_pack->pmesh->mb_indcs;
   const int ng = indcs.ng;
-  const int cis = indcs.cis, cie = indcs.cie;
-  const int cjs = indcs.cjs, cje = indcs.cje;
-  const int cks = indcs.cks, cke = indcs.cke;
+  const int cis = coarse ? indcs.cis : indcs.is, cie = coarse ? indcs.cie : indcs.ie;
+  const int cjs = coarse ? indcs.cjs : indcs.js, cje = coarse ? indcs.cje : indcs.je;
+  const int cks = coarse ? indcs.cks : indcs.ks, cke = coarse ? indcs.cke : indcs.ke;
   const int nmb1 = pmy_pack->nmb_thispack - 1;
-  const int nvar = ca.extent_int(1);
+  const int v0 = vlo, v1 = (vhi < 0) ? ca.extent_int(1) - 1 : vhi;
   const int n3 = ca.extent_int(2), n2 = ca.extent_int(3), n1 = ca.extent_int(4);
   const bool x2on = pmy_pack->pmesh->multi_d;
   const bool x3on = pmy_pack->pmesh->three_d;
   const bool dirichlet = (ix1_value >= 0.0);
   auto &mbbcs = pmy_pack->pmb->mb_bcs;
-  par_for("cbc_zg_x1", DevExeSpace(), 0, nmb1, 0, nvar-1, 0, n3-1, 0, n2-1, 0, ng-1,
+  par_for("cbc_zg_x1", DevExeSpace(), 0, nmb1, v0, v1, 0, n3-1, 0, n2-1, 0, ng-1,
   KOKKOS_LAMBDA(const int m, const int n, const int k, const int j, const int g) {
     const BoundaryFlag fin = mbbcs.d_view(m,BoundaryFace::inner_x1);
     const BoundaryFlag fout = mbbcs.d_view(m,BoundaryFace::outer_x1);
@@ -522,7 +541,7 @@ void MeshBoundaryValuesCC::FillCoarsePhysicalZeroGradient(DvceArray5D<Real> &ca,
     }
   });
   if (x2on) {
-    par_for("cbc_zg_x2", DevExeSpace(), 0, nmb1, 0, nvar-1, 0, n3-1, 0, ng-1, 0, n1-1,
+    par_for("cbc_zg_x2", DevExeSpace(), 0, nmb1, v0, v1, 0, n3-1, 0, ng-1, 0, n1-1,
     KOKKOS_LAMBDA(const int m, const int n, const int k, const int g, const int i) {
       const BoundaryFlag fin = mbbcs.d_view(m,BoundaryFace::inner_x2);
       const BoundaryFlag fout = mbbcs.d_view(m,BoundaryFace::outer_x2);
@@ -537,7 +556,7 @@ void MeshBoundaryValuesCC::FillCoarsePhysicalZeroGradient(DvceArray5D<Real> &ca,
     });
   }
   if (x3on) {
-    par_for("cbc_zg_x3", DevExeSpace(), 0, nmb1, 0, nvar-1, 0, ng-1, 0, n2-1, 0, n1-1,
+    par_for("cbc_zg_x3", DevExeSpace(), 0, nmb1, v0, v1, 0, ng-1, 0, n2-1, 0, n1-1,
     KOKKOS_LAMBDA(const int m, const int n, const int g, const int j, const int i) {
       const BoundaryFlag fin = mbbcs.d_view(m,BoundaryFace::inner_x3);
       const BoundaryFlag fout = mbbcs.d_view(m,BoundaryFace::outer_x3);

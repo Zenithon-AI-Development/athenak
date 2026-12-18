@@ -4,9 +4,10 @@
 // Licensed under the 3-clause BSD License (the "LICENSE")
 //========================================================================================
 //! \file parabolic_coarse_bc_test.cpp
-//  \brief Unit test (#396): the explicit parabolic operators fill the COARSE ghost cells
-//  at physical faces before the coarse/fine prolongation of SyncParabolicGhosts reads
-//  them, on an SMR mesh.
+//  \brief Unit test (#396, #411): the explicit parabolic operators fill the COARSE ghost
+//  cells at physical faces before the coarse/fine prolongation of SyncParabolicGhosts
+//  reads them, on an SMR mesh, and the FINE corner/edge ghosts where a physical face
+//  meets a block face after the exchange (#411).
 //
 //  On a multilevel mesh SyncParabolicGhosts prolongates the fine ghosts of a block next
 //  to a coarser neighbour from the coarse scratch array; the min-mod slope of a coarse
@@ -43,18 +44,40 @@
 //       f at the fine centre.  For the Dirichlet legs a = e_src, c = d = 0, so
 //       f(x1min) = e_src and the Dirichlet coarse ghost is the linear extension: the fine
 //       ghosts are the linear field exactly (a closed-form check of the source face).
-//  Corners where a physical x1 face meets a block face: the coarse fill copies the
-//  neighbour's coarse ghost (x1 pass after the exchange), so the x1 min-mod slope there
-//  is 0, the insulated-face value (as Athena++); the fine fill runs before the exchange
-//  and leaves u(is,js) in that fine corner (#411).  The test encodes the coarse rule.
+//   (C) #411: every FINE ghost cell across a physical face, corner and edge ghosts
+//       included, holds the operator's physical fill of the cell next to it along the
+//       physical direction(s) (the clamped cell): f there if it is active, else the
+//       value the exchange put there (f at the fine centre from a same-level or finer
+//       neighbour, the min-mod prolongation of (B) from a coarser one), and
+//       2 e_src - that across the inner-x1 Dirichlet face.  The corner and edge ghosts
+//       where a physical face meets a block face are also counted on their own: before
+//       #411 the fine fill ran only before the exchange, and the exchange does not reach
+//       them (no neighbour across the corner), so they kept u(is,js) instead of the
+//       zero-gradient copy of the exchanged ghost.  The coarse fill (A) already used the
+//       after-exchange order.  With problem/uniform = true (refinement = none) only (C)
+//       runs, on the uniform multi-block mesh.
+//       Also: the physical ghosts of variables an operator does not fill (alpha on
+//       variable 2 of 3) keep the sentinel, and the grey Dirichlet acts on irad only.
+//   (D) uniform mesh only (also with periodic x2): every ghost across a block or
+//       periodic face only holds the neighbour's value, f at the (wrapped) centre, so
+//       the refill does not overwrite exchanged ghosts.
+//  Oracle for (C): decomposition invariance.  On one MeshBlock covering the box the
+//  ghost at a global position next to a physical face is the operator's fill of the
+//  global cell next to it; for a corner ghost (is-1, js-1) of a block whose x2 face is
+//  internal that global cell is the neighbour's cell (is, js-1), the exchanged ghost.
+//  So (C) asserts that the ghost does not depend on how the box is split into blocks.
+//  This is also the order of Athena++ (physical BCs after the exchange, x1 then x2 then
+//  x3 over the ghost-extended rows; BoundaryValues::ApplyPhysicalBoundaries, Stone et
+//  al. 2020, ApJS 249, 4).
 //  Oracle: Layer 1 -- analytic (closed-form linear field; the BC rules of each operator's
 //  ApplyBoundary at the coarse level, as Athena++ ApplyPhysicalBoundariesOnCoarseLevel,
 //  Stone et al. 2020, ApJS 249, 4; min-mod prolongation, van Leer 1979).
 //  Red before #396: the coarse ghosts keep the stale value (A fails everywhere) and the
 //  fine ghosts next to the inner x1 face take the slope of the stale ghost (B fails).
+//  Red before #411: (C) fails at the mixed corner/edge ghosts, on SMR and uniform meshes.
 //
 //  Built/run by tst/test_suite/unit_tests/test_unit_parabolic_coarse_bc_cpu.py (2D and
-//  3D) and ..._mpicpu.py (4 ranks).
+//  3D, SMR and uniform) and ..._mpicpu.py (4 ranks).
 
 #include <cmath>
 #include <cstdlib>
@@ -119,6 +142,8 @@ struct Leg {
   Linear f;
   Real esrc;
   int dlo, dhi;
+  bool checkB = true;   // (B) assumes f(x1min) = e_src on the Dirichlet variables
+  int vlo = 0, vhi = -1;   // variables the operator fills (vhi < 0: all)
 };
 
 //----------------------------------------------------------------------------------------
@@ -183,8 +208,19 @@ void RunLeg(unit_test::UnitTest &test, MeshBlockPack *pmbp, Op &op, DvceArray5D<
     return -1;
   };
 
-  Real errA = 0.0, errB = 0.0, scale = std::fabs(leg.f.a) + 1.0;
-  Real nA = 0.0, nB = 0.0;
+  Real errA = 0.0, errB = 0.0, errC = 0.0, errM = 0.0, errV = 0.0, errD = 0.0;
+  Real nV = 0.0, nD = 0.0;
+  // mesh extent and periodicity (to wrap the position of a periodic image)
+  const auto &msz = pmbp->pmesh->mesh_size;
+  const auto &mbc = pmbp->pmesh->mesh_bcs;
+  const Real mmin[3] = {msz.x1min, msz.x2min, msz.x3min};
+  const Real mmax[3] = {msz.x1max, msz.x2max, msz.x3max};
+  const bool mper[3] = {mbc[BoundaryFace::inner_x1] == BoundaryFlag::periodic,
+                        mbc[BoundaryFace::inner_x2] == BoundaryFlag::periodic,
+                        mbc[BoundaryFace::inner_x3] == BoundaryFlag::periodic};
+  Real scale = std::fabs(leg.f.a) + 1.0;
+  Real nA = 0.0, nB = 0.0, nC = 0.0, nM = 0.0;
+  const bool multilevel = pmbp->pmesh->multilevel;
   for (int m = 0; m < nmb; ++m) {
     const int mylev = mblev.h_view(m);
     const Real dx1 = size.h_view(m).dx1, dx2 = size.h_view(m).dx2;
@@ -202,7 +238,7 @@ void RunLeg(unit_test::UnitTest &test, MeshBlockPack *pmbp, Op &op, DvceArray5D<
     const bool on[3] = {true, x2on, x3on};
 
     // ---- (A) coarse ghost read-back
-    for (int n = 0; n < nvar; ++n)
+    for (int n = 0; n < (multilevel ? nvar : 0); ++n)
     for (int ck = 0; ck < hc.extent_int(2); ++ck)
     for (int cj = 0; cj < hc.extent_int(3); ++cj)
     for (int ci = 0; ci < hc.extent_int(4); ++ci) {
@@ -240,20 +276,14 @@ void RunLeg(unit_test::UnitTest &test, MeshBlockPack *pmbp, Op &op, DvceArray5D<
       nA += 1.0;
     }
 
-    // ---- (B) prolonged fine ghosts in coarser-neighbour regions
-    for (int n = 0; n < nvar; ++n)
-    for (int k = 0; k < hu.extent_int(2); ++k)
-    for (int j = 0; j < hu.extent_int(3); ++j)
-    for (int i = 0; i < hu.extent_int(4); ++i) {
-      int f[3] = {i, j, k};
-      const int fs[3] = {is, js, ks}, fe[3] = {ie, je, ke};
-      int o[3];
-      for (int d = 0; d < 3; ++d) { o[d] = on[d] ? Off(f[d], fs[d], fe[d]) : 0; }
-      if (o[0] == 0 && o[1] == 0 && o[2] == 0) { continue; }
-      int lv = level_at(m, o[0], o[1], o[2]);
-      if (lv < 0 || lv >= mylev) { continue; }   // not prolonged from a coarser block
+    // value of the fine ghost cell f[] prolonged from a coarser neighbour: in a
+    // direction where the parent coarse cell touches a zero-gradient physical face the
+    // min-mod slope is 0 (f at the coarse centre in that direction), elsewhere the slope
+    // is exact (f at the fine centre)
+    const int fs[3] = {is, js, ks}, fe[3] = {ie, je, ke};
+    const Real dxs[3] = {dx1, dx2, dx3}, org[3] = {x0, y0, z0};
+    auto prolonged = [&](int n, const int f[3]) {
       Real pos[3];
-      const Real dxs[3] = {dx1, dx2, dx3}, org[3] = {x0, y0, z0};
       for (int d = 0; d < 3; ++d) {
         if (!on[d]) { pos[d] = 0.0; continue; }
         // parent coarse index (floor division)
@@ -268,24 +298,171 @@ void RunLeg(unit_test::UnitTest &test, MeshBlockPack *pmbp, Op &op, DvceArray5D<
           pos[d] = org[d] + (f[d] - fs[d] + 0.5)*dxs[d];      // exact linear slope
         }
       }
-      Real ex = leg.f.F(n, pos[0], pos[1], pos[2]);
-      errB = std::fmax(errB, std::fabs(hu(m,n,k,j,i) - ex)/scale);
-      nB += 1.0;
+      return leg.f.F(n, pos[0], pos[1], pos[2]);
+    };
+
+    // f at the fine centre of cell c[], wrapped into the mesh across periodic faces (an
+    // exchanged ghost across a periodic face holds the periodic image)
+    auto fpos = [&](int n, const int c[3]) {
+      Real p[3];
+      for (int d = 0; d < 3; ++d) {
+        if (!on[d]) { p[d] = 0.0; continue; }
+        p[d] = org[d] + (c[d] - fs[d] + 0.5)*dxs[d];
+        if (mper[d]) {
+          if (p[d] < mmin[d]) { p[d] += mmax[d] - mmin[d]; }
+          if (p[d] > mmax[d]) { p[d] -= mmax[d] - mmin[d]; }
+        }
+      }
+      return leg.f.F(n, p[0], p[1], p[2]);
+    };
+
+    // ---- (B) prolonged fine ghosts in coarser-neighbour regions
+    if (multilevel && leg.checkB) {
+      for (int n = 0; n < nvar; ++n)
+      for (int k = 0; k < hu.extent_int(2); ++k)
+      for (int j = 0; j < hu.extent_int(3); ++j)
+      for (int i = 0; i < hu.extent_int(4); ++i) {
+        int f[3] = {i, j, k};
+        int o[3];
+        for (int d = 0; d < 3; ++d) { o[d] = on[d] ? Off(f[d], fs[d], fe[d]) : 0; }
+        if (o[0] == 0 && o[1] == 0 && o[2] == 0) { continue; }
+        int lv = level_at(m, o[0], o[1], o[2]);
+        if (lv < 0 || lv >= mylev) { continue; }   // not prolonged from a coarser block
+        errB = std::fmax(errB, std::fabs(hu(m,n,k,j,i) - prolonged(n, f))/scale);
+        nB += 1.0;
+      }
+    }
+
+    // ---- (C) #411: every FINE ghost across a physical face (all ng layers, corners and
+    // edges included) holds the operator's physical fill of the cell next to it along
+    // the physical direction(s): the clamped cell cl[] (physical directions clamped into
+    // the active range).  If cl[] is active that is f there; if cl[] is a ghost on a
+    // block face it is the exchanged value: f at the fine centre from a same-level
+    // neighbour, the restriction from a finer one (exact for a linear field in
+    // Cartesian coordinates: f at the fine centre), the min-mod prolongation above from
+    // a coarser one.  Across the inner-x1 Dirichlet face the ghost is 2 e_src - that.
+    // On main a corner/edge ghost where a physical face meets a block face ("mixed")
+    // kept u(is,js) from the fill before the exchange.
+    for (int n = 0; n < nvar; ++n)
+    for (int k = 0; k < hu.extent_int(2); ++k)
+    for (int j = 0; j < hu.extent_int(3); ++j)
+    for (int i = 0; i < hu.extent_int(4); ++i) {
+      int f[3] = {i, j, k};
+      int o[3], cl[3];
+      bool any_phys = false, any_blk = false;
+      for (int d = 0; d < 3; ++d) {
+        o[d] = on[d] ? Off(f[d], fs[d], fe[d]) : 0;
+        cl[d] = f[d];
+        if (o[d] != 0) {
+          if (phys[d][(o[d] + 1)/2]) {
+            any_phys = true;
+            cl[d] = (o[d] < 0) ? fs[d] : fe[d];
+          } else {
+            any_blk = true;
+          }
+        }
+      }
+      if (!any_phys) { continue; }
+      if (n < leg.vlo || (leg.vhi >= 0 && n > leg.vhi)) {
+        // a variable the operator does not fill: never written (no neighbour sends a
+        // ghost across a physical face), so it keeps the sentinel
+        errV = std::fmax(errV, (hu(m,n,k,j,i) == SENT) ? 0.0 : 1.0);
+        nV += 1.0;
+        continue;
+      }
+      int ol[3];
+      for (int d = 0; d < 3; ++d) { ol[d] = on[d] ? Off(cl[d], fs[d], fe[d]) : 0; }
+      Real ex;
+      if (ol[0] == 0 && ol[1] == 0 && ol[2] == 0) {
+        ex = fpos(n, cl);
+      } else {
+        int lv = level_at(m, ol[0], ol[1], ol[2]);
+        if (lv < 0) { continue; }   // (no such cell in a box: guard only)
+        if (lv < mylev) {
+          ex = prolonged(n, cl);
+        } else {
+          ex = fpos(n, cl);
+        }
+      }
+      if (o[0] < 0 && phys[0][0] && leg.esrc >= 0.0 && n >= leg.dlo && n <= leg.dhi) {
+        ex = 2.0*leg.esrc - ex;
+      }
+      Real e = std::fabs(hu(m,n,k,j,i) - ex)/scale;
+      errC = std::fmax(errC, e);
+      nC += 1.0;
+      if (any_blk) {
+        errM = std::fmax(errM, e);
+        nM += 1.0;
+      }
+    }
+
+    // ---- (D) uniform mesh only: every ghost across a block or periodic face only (no
+    // physical offset) holds the same-level neighbour's value, f at the (wrapped) fine
+    // centre: the refill after the exchange must not touch them
+    if (!multilevel) {
+      for (int n = 0; n < nvar; ++n)
+      for (int k = 0; k < hu.extent_int(2); ++k)
+      for (int j = 0; j < hu.extent_int(3); ++j)
+      for (int i = 0; i < hu.extent_int(4); ++i) {
+        const int f[3] = {i, j, k};
+        bool ghost = false, any_phys = false;
+        for (int d = 0; d < 3; ++d) {
+          const int o = on[d] ? Off(f[d], fs[d], fe[d]) : 0;
+          if (o != 0) {
+            ghost = true;
+            if (phys[d][(o + 1)/2]) { any_phys = true; }
+          }
+        }
+        if (!ghost || any_phys) { continue; }
+        errD = std::fmax(errD, std::fabs(hu(m,n,k,j,i) - fpos(n, f))/scale);
+        nD += 1.0;
+      }
     }
   }
   errA = GlobalMax(errA);
   errB = GlobalMax(errB);
+  errC = GlobalMax(errC);
+  errM = GlobalMax(errM);
+  errV = GlobalMax(errV);
+  errD = GlobalMax(errD);
+  nV = GlobalSum(nV);
+  nD = GlobalSum(nD);
   nA = GlobalSum(nA);
   nB = GlobalSum(nB);
+  nC = GlobalSum(nC);
+  nM = GlobalSum(nM);
   if (global_variable::my_rank == 0) {
     std::cout << "### " << leg.name << ": " << nA << " coarse ghost cells, max err "
               << errA << "; " << nB << " prolonged fine ghosts, max err " << errB
-              << std::endl;
+              << "; " << nC << " fine ghosts at physical faces, max err " << errC
+              << " (" << nM << " where a physical face meets a block face, max err "
+              << errM << ")";
+    if (nV > 0.0) { std::cout << "; " << nV << " unfilled-variable ghosts untouched"; }
+    if (nD > 0.0) {
+      std::cout << "; " << nD << " block/periodic ghosts, max err " << errD;
+    }
+    std::cout << std::endl;
   }
+  if (nV > 0.0) {
+    test.CheckTrue(errV == 0.0, leg.name + ": physical ghosts of the variables the "
+                   "operator does not fill are left untouched (#411)");
+  }
+  if (!multilevel) {
+    test.CheckTrue(nD > 0.0 && errD < 1.0e-13, leg.name + ": block and periodic ghosts "
+                   "keep the exchanged neighbour value (#411)");
+  }
+  test.CheckTrue(nC > 0.0, leg.name + ": fine ghosts at physical faces checked");
+  test.CheckTrue(nM > 0.0, leg.name + ": fine corner/edge ghosts where a physical face "
+                 "meets a block face checked (#411)");
+  test.CheckTrue(errC < 1.0e-13, leg.name + ": fine ghosts at physical faces, corners "
+                 "and edges included, hold the physical fill of the exchanged or active "
+                 "cell next to them (#411)");
+  if (!multilevel) { return; }
   test.CheckTrue(nA > 0.0, leg.name + ": coarse ghost cells at physical faces checked");
-  test.CheckTrue(nB > 0.0, leg.name + ": prolonged fine ghost cells checked");
   test.CheckTrue(errA < 1.0e-13, leg.name + ": coarse ghosts at physical faces hold the "
                  "coarse-level BC value (#396)");
+  if (!leg.checkB) { return; }
+  test.CheckTrue(nB > 0.0, leg.name + ": prolonged fine ghost cells checked");
   test.CheckTrue(errB < 1.0e-13, leg.name + ": prolonged fine ghosts next to physical "
                  "faces match the min-mod prolongation with the coarse BC (#396)");
 }
@@ -299,10 +476,19 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   if (restart) return;
   unit_test::UnitTest test("parabolic_coarse_bc_test");
   MeshBlockPack *pmbp = pmy_mesh_->pmb_pack;
-  test.CheckTrue(pmy_mesh_->multilevel, "the mesh is multilevel (SMR)");
-  test.CheckTrue(pmy_mesh_->nmb_total > pmy_mesh_->nmb_rootx1*pmy_mesh_->nmb_rootx2*
-                 pmy_mesh_->nmb_rootx3, "the refined bands were built");
-  if (!pmy_mesh_->multilevel) { test.Finish(); return; }
+  // #411: problem/uniform = true runs the same legs on the uniform multi-block mesh
+  // (mesh_refinement/refinement = none); only check (C) applies there.
+  const bool uniform = pin->GetOrAddBoolean("problem", "uniform", false);
+  if (uniform) {
+    test.CheckTrue(!pmy_mesh_->multilevel && pmy_mesh_->nmb_total > 1,
+                   "the mesh is uniform with more than one MeshBlock");
+    if (pmy_mesh_->multilevel || pmy_mesh_->nmb_total < 2) { test.Finish(); return; }
+  } else {
+    test.CheckTrue(pmy_mesh_->multilevel, "the mesh is multilevel (SMR)");
+    test.CheckTrue(pmy_mesh_->nmb_total > pmy_mesh_->nmb_rootx1*pmy_mesh_->nmb_rootx2*
+                   pmy_mesh_->nmb_rootx3, "the refined bands were built");
+    if (!pmy_mesh_->multilevel) { test.Finish(); return; }
+  }
 
   auto &indcs = pmy_mesh_->mb_indcs;
   const int nmb = pmbp->nmb_thispack;
@@ -340,6 +526,17 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     FLDGreyOperator op(pmbp, pin, e, 1.0, 1.0, 2.0, esrc);
     RunLeg(test, pmbp, op, e, op.coarse(), Leg{"fld_grey_source", dl, esrc, 0, 0});
   }
+  // #411: the Dirichlet source with transverse slopes (so a corner where the Dirichlet
+  // x1 face meets a block face tells 2 e_src - u(is,js) from 2 e_src - u(is,js-1)), on a
+  // 3-variable field: Dirichlet on variable 0 (irad) only, zero-gradient on 1 and 2.
+  // (B) is not evaluated: its closed form needs f(x1min) = e_src.
+  {
+    DvceArray5D<Real> e("pcb_greyx_e", nmb, 3, n3, n2, n1);
+    FLDGreyOperator op(pmbp, pin, e, 1.0, 1.0, 2.0, esrc);
+    Leg lg{"fld_grey_source_3var", zg, esrc, 0, 0};
+    lg.checkB = false;
+    RunLeg(test, pmbp, op, e, op.coarse(), lg);
+  }
   // multigroup FLD (3 groups, Dirichlet source on every group)
   {
     const int ng = 3;
@@ -359,6 +556,17 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     DvceArray5D<Real> dc("pcb_alpha_d", nmb, 1, n3, n2, n1);
     hed::AlphaDiffusionOperator op(pmbp, pin, u, 0, dc, 0.0, false, 10);
     RunLeg(test, pmbp, op, u, op.coarse(), Leg{"alpha_diffusion", zg, -1.0, 0, -1});
+  }
+  // alpha diffusion on variable 2 of a 3-variable array (#411: only that variable's
+  // physical ghosts are filled; the others keep the sentinel)
+  {
+    DvceArray5D<Real> u("pcb_alpha3_u", nmb, 3, n3, n2, n1);
+    DvceArray5D<Real> dc("pcb_alpha3_d", nmb, 1, n3, n2, n1);
+    hed::AlphaDiffusionOperator op(pmbp, pin, u, 2, dc, 0.0, false, 10);
+    Leg lg{"alpha_diffusion_var2", zg, -1.0, 0, -1};
+    lg.vlo = 2;
+    lg.vhi = 2;
+    RunLeg(test, pmbp, op, u, op.coarse(), lg);
   }
   test.Finish();
 }
