@@ -270,7 +270,7 @@ TaskStatus Hydro::HydroSrcTerms(Driver *pdrive, int stage) {
   }
 
   // Add user source terms
-  if (pmy_pack->pmesh->pgen->user_srcs) {
+  if (call_user_srcs && pmy_pack->pmesh->pgen->user_srcs) {
     (pmy_pack->pmesh->pgen->user_srcs_func)(pmy_pack->pmesh, beta_dt);
   }
 

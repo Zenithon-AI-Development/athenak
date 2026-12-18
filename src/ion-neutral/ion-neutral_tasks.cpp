@@ -35,6 +35,11 @@ void IonNeutral::AssembleIonNeutralTasks(
   MHD *pmhd = pmy_pack->pmhd;
   Hydro *phyd = pmy_pack->phydro;
 
+  // the user source hook runs once per stage, in the neutral HydroSrcTerms (after both
+  // fluids' RK updates, before ImpRKUpdate and the boundary exchange), not also in
+  // MHDSrcTerms
+  pmhd->call_user_srcs = false;
+
   // assemble "before_stagen_tl" task list
   id.i_irecv = tl["before_stagen"]->AddTask(&MHD::InitRecv, pmhd, none);
   id.n_irecv = tl["before_stagen"]->AddTask(&Hydro::InitRecv, phyd, none);

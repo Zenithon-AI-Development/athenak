@@ -37,6 +37,8 @@ void Radiation::AssembleRadTasks(std::map<std::string, std::shared_ptr<TaskList>
 
   // construct task list depending on enabled physics modules and radiation parameters
   if (pmhd != nullptr && !(fixed_fluid)) {  // radiation magnetohydrodynamics
+    // the user source hook runs once per stage, in MHDSrcTerms (after both RK updates)
+    call_user_srcs = false;
     // assemble "before_stagen" task list
     id.rad_irecv = tl["before_stagen"]->AddTask(&Radiation::InitRecv, this, none);
     id.mhd_irecv = tl["before_stagen"]->AddTask(&mhd::MHD::InitRecv, pmhd, none);
@@ -82,6 +84,8 @@ void Radiation::AssembleRadTasks(std::map<std::string, std::shared_ptr<TaskList>
                                           &mhd::MHD::ClearRecv, pmhd, id.mhd_csend);
 
   } else if (phyd != nullptr && !(fixed_fluid)) {  // radiation hydrodynamics
+    // the user source hook runs once per stage, in HydroSrcTerms (after both RK updates)
+    call_user_srcs = false;
     // assemble "before_stagen" task list
     id.rad_irecv = tl["before_stagen"]->AddTask(&Radiation::InitRecv, this, none);
     id.hyd_irecv = tl["before_stagen"]->AddTask(&hydro::Hydro::InitRecv, phyd, none);
@@ -234,7 +238,7 @@ TaskStatus Radiation::RadSrcTerms(Driver *pdrive, int stage) {
   if (psrc != nullptr) psrc->ApplySrcTerms(i0, beta_dt);
 
   // Add user source terms
-  if (pmy_pack->pmesh->pgen->user_srcs) {
+  if (call_user_srcs && pmy_pack->pmesh->pgen->user_srcs) {
     (pmy_pack->pmesh->pgen->user_srcs_func)(pmy_pack->pmesh, beta_dt);
   }
 

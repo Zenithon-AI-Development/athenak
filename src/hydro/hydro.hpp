@@ -108,6 +108,13 @@ class Hydro {
   DvceFaceFld5D<Real> uflx;   // fluxes of conserved quantities on cell faces
   Real dtnew;
 
+  // Whether this module's SrcTerms task calls the user source hook (<problem> user_srcs).
+  // The hook is called once per explicit stage, after the RK updates of every module in
+  // the task list and before the conserved-variable boundary exchange.  A task list that
+  // runs several modules' SrcTerms in one stage (radiation + fluid, ion-neutral) clears
+  // this flag on all but the last of them, so the hook is not applied twice per stage.
+  bool call_user_srcs = true;
+
   // following used for FOFC
   DvceArray4D<bool> fofc;  // flag for each cell to indicate if FOFC is needed
   bool use_fofc = false;   // flag to enable FOFC
