@@ -17,8 +17,11 @@ and the composite multigrid halo all cross ranks on the uneven 3-rank split.
     differences are printed.
 
 Oracle: Layer 1 -- analytic.
-The decomposition identity bounded through ||(W^-1 A)^-1||_inf <= 1 (Varah 1975, Linear
-Algebra Appl. 11, 3), as test_unit_fld_implicit_mpicpu.
+The decomposition identity: A and M^-1 are bitwise equal on every decomposition (no
+global reductions).  Fields are compared within ||(W^-1 A)^-1||_inf tol S, with the
+factor <= 1 proven for two_point (Varah 1975, Linear Algebra Appl. 11, 3) and measured
+<= 1 + 1.3e-15 for quadratic (test_unit_fld_implicit_smr_cpu (b)), as
+test_unit_fld_implicit_mpicpu.
 
 Auto-collected by run_test_suite.py under --mpicpu (module name contains ``_mpicpu``).
 """

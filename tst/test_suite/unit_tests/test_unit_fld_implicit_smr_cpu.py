@@ -58,8 +58,9 @@ Checked here:
     the quadratic ghost), and there the limiter must have switched ghosts; also with
     the cold side below the solver noise (e_lo = 1e-12) and with three Picard passes.
 
-Oracle: Layer 1 -- analytic: exactness of the closures for linear fields (patch test,
-Irons & Razzaque 1972), the M-matrix properties (Varga 1962) as in
+Oracle: Layer 1 -- analytic.
+Exactness of the closures for linear fields (patch test, Irons & Razzaque 1972), the
+M-matrix properties (Varga 1962) as in
 test_unit_fld_implicit_cpu (h), conservation (flux form), and the continuum
 Fourier/Bessel mode for (d) with the second-order claim of Johansen & Colella 1998.
 """
