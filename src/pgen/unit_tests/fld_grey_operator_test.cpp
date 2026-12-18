@@ -217,10 +217,22 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   // GPU diagnostic).  The low-side floor/projection (batteries E/F) is structurally
   // blind to this HIGH-side runaway.  Fix (#194): a Lax-Friedrichs streaming-dissipation
   // term -0.5*a*(er-el) with signal speed a=c*lambda*R (->0 thick, ->c streaming, capped
-  // at c), gated by fld_upwind (default 1 => on), restores a real-negative spectrum.  RED
-  // on the unstabilized centered flux (erad_max -> NaN); GREEN once the LF term lands.
+  // at c), gated by fld_upwind (default 1 => on), damps the centered mode.  Without the
+  // #255 guard the LF-off front NaNs here (and even the LF-on front overshoots to 1.36).
   // Assert erad stays FINITE and BOUNDED above (not merely >= 0).  Knobs deck-tunable.
-  {
+  // #344: the front runs with the Lax-Friedrichs term ON (upw = 1, the default) and
+  // OFF (upw = 0).  Both flux forms are D_eff (E_j - E_i) with D_eff >= 0, so the
+  // semi-discrete solution keeps the bounds of its data and wall value (a maximum
+  // principle), and the #255 guard of parabolic::OperatorSplitStep rejects any super-step
+  // that leaves them.  The guard, not the LF term, keeps BOTH legs bounded here: without
+  // it the LF-off leg NaNs and the LF-on leg overshoots.  Bounded is not monotone: the
+  // LF-off front carries a ~10 % grid-scale sawtooth at dt_fac 500-2000 (total
+  // variation 1.9-3x the monotone value) that stays inside the bounds, so the guard can't
+  // see it.  The total variation is reported, not asserted (#344 kept the LF default for
+  // this reason).
+  for (const Real upw : {1.0, 0.0}) {
+    const int64_t n_unchecked0 = parabolic::MaxPrincipleUncheckedCount();
+    const std::string lbl = (upw > 0.5) ? " [LF on]" : " [LF off]";
     const Real chi_fr  = pin->GetOrAddReal("problem", "chi_front", 1.0);    // streaming
     const Real esrc_fr = pin->GetOrAddReal("problem", "esrc_front", 1.0);   // hot wall
     const Real e_hi    = pin->GetOrAddReal("problem", "e_hi", 1.0);         // bright side
@@ -244,7 +256,7 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
       }
     }
     Kokkos::deep_copy(ef, h_ef);
-    FLDGreyOperator opf(pmbp, pin, ef, c_light, chi_fr, nl, esrc_fr, efloor);
+    FLDGreyOperator opf(pmbp, pin, ef, c_light, chi_fr, nl, esrc_fr, efloor, upw);
     parabolic::ParabolicIntegrator integ2(parabolic::ParabolicMethod::sts);
     auto efv = ef;
     const Real e_lo_c = e_lo;
@@ -273,13 +285,31 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     }
     std::cout << "[fld_grey_operator_test] (E2) monotone front: max(erad)=" << max_e
               << " min(erad)=" << min_e2 << " finite=" << finite_f << " (nstep=" << nstp
-              << ", dt_fac=" << dtf << ", chi=" << chi_fr << ")" << std::endl;
+              << ", dt_fac=" << dtf << ", chi=" << chi_fr << ")" << lbl << std::endl;
     test.CheckTrue(finite_f,
-                   "monotone-front FLD super-step stays finite (no NaN) (#194)");
+                   "monotone-front FLD super-step stays finite (no NaN) (#194)" + lbl);
     test.CheckTrue(max_e <= 1.0e1*e_hi,
-                   "monotone-front FLD super-step keeps erad_max BOUNDED (#194)");
+                   "monotone-front FLD super-step keeps erad_max BOUNDED (#194)" + lbl);
     test.CheckTrue(min_e2 >= -1.0e-12,
-                   "monotone-front FLD super-step keeps erad >= 0 (#194)");
+                   "monotone-front FLD super-step keeps erad >= 0 (#194)" + lbl);
+    // reported, not asserted (#344): total variation of the final front (max over groups)
+    Real tv = 0.0;
+    for (int i = is; i < ie; ++i) {
+      tv += std::fabs(h_of(0, 0, 0, 0, i+1) - h_of(0, 0, 0, 0, i));
+    }
+    std::cout << "[fld_grey_operator_test] (E2) total variation " << tv
+              << " (monotone front: about e_hi - e_lo)" << lbl << std::endl;
+    // maximum principle (#344): inside the data and wall bounds, and the guard never gave
+    // up (it accepts a violating sub-step only at kMaxPrincipleDepth, counted).  Per
+    // accepted sub-step the guard allows s^2 eps (s <= ~141 stages here: <= 5e-12); the
+    // measured margin is ~1e-4 below the bound, so 1e-9 is not tight.
+    const Real e_bound = std::fmax(e_hi, esrc_fr);
+    test.CheckTrue(finite_f && max_e <= e_bound*(1.0 + 1.0e-9) &&
+                   min_e2 >= e_lo*(1.0 - 1.0e-9),
+                   "#194 front keeps the maximum principle (#344)" + lbl);
+    test.CheckTrue(parabolic::MaxPrincipleUncheckedCount() == n_unchecked0,
+                   "#194 front: the #255 guard never accepted a violating step (#344)" +
+                   lbl);
   }
 
   // ===== (F) PostSuperstepProject floors negatives to efloor + accounts injection ======
