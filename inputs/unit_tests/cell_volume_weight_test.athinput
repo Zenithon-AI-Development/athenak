@@ -1,0 +1,86 @@
+# AthenaK input file for unit_tests/cell_volume_weight_test (issue #405).
+#
+# Hydro on a cylindrical (r,phi,z) annular sector r in [0.5, 1.5], phi in [0, pi/2],
+# z in [0, 1], 4 MeshBlocks.  The pgen writes a radial two-state density (interface
+# r_s = 0.75 on a cell face) into u0 and an offset copy into u1, then calls OutputErrors;
+# the pdf outputs bin the t = 0 density.  nlim = 0: no step is taken.  The python wrapper
+# (test_unit_cell_volume_weight_cpu.py) also runs this deck with coord/system=cartesian.
+
+<comment>
+problem   = cell-volume weighting of OutputErrors and pdf (#405)
+
+<job>
+basename  = cell_volume_weight_test
+
+<mesh>
+nghost    = 2
+nx1       = 32           # radial zones (faces at 0.5 + n/32)
+x1min     = 0.5          # r_1
+x1max     = 1.5          # r_2
+ix1_bc    = reflect
+ox1_bc    = reflect
+
+nx2       = 8            # azimuthal zones
+x2min     = 0.0
+x2max     = 1.5707963267948966   # pi/2
+ix2_bc    = periodic
+ox2_bc    = periodic
+
+nx3       = 4            # axial zones
+x3min     = 0.0
+x3max     = 1.0          # L_z
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<coord>
+system    = cylindrical
+
+<meshblock>
+nx1       = 16           # 2 x 2 x 1 = 4 MeshBlocks (one per rank in the MPI test)
+nx2       = 4
+nx3       = 4
+
+<time>
+evolution  = dynamic
+integrator = rk2         # rk2 allocates the u1 register OutputErrors compares with
+cfl_number = 0.3
+nlim       = 0           # start-up only
+tlim       = 1.0
+
+<hydro>
+eos         = ideal
+reconstruct = plm
+rsolver     = hllc
+gamma       = 1.4
+
+<problem>
+r_s     = 0.75           # face between cells 7 and 8, inside the first MeshBlock
+rho_in  = 2.0
+rho_out = 0.5
+e0      = 1.0
+drho    = 0.25           # |rho0 - rho1| for r < r_s
+dm3     = 0.125          # |M3_0 - M3_1| everywhere
+
+<output1>
+file_type     = pdf
+variable      = hydro_w_d
+id            = vol
+nbin          = 3
+bin_min       = 0.0
+bin_max       = 3.0      # bins [0,1) [1,2) [2,3): rho_out in the first, rho_in in the third
+logscale      = false
+mass_weighted = false
+dt            = 10.0
+data_format   = %24.16e
+
+<output2>
+file_type     = pdf
+variable      = hydro_w_d
+id            = mass
+nbin          = 3
+bin_min       = 0.0
+bin_max       = 3.0
+logscale      = false
+mass_weighted = true
+dt            = 10.0
+data_format   = %24.16e

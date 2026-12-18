@@ -1,0 +1,87 @@
+# AthenaK input file for unit_tests/cell_volume_weight_test, MHD (r,z) leg (issue #405).
+#
+# MHD on the (r,z) mode (nx2 = 1, dphi = 2 pi) of a solid cylinder r in [0, 1],
+# z in [0, 2], 4 MeshBlocks.  Radial two-state density with interface r_s = 0.25 on a cell
+# face, uniform B_z; u1 offsets rho and B_z inside r_s and M3 everywhere (see the pgen).
+# nlim = 0: no step is taken.
+
+<comment>
+problem   = cell-volume weighting of OutputErrors and pdf, (r,z) MHD (#405)
+
+<job>
+basename  = cell_volume_weight_mhd_rz_test
+
+<mesh>
+nghost    = 2
+nx1       = 32           # radial zones (faces at n/32)
+x1min     = 0.0          # axis
+x1max     = 1.0          # r_2
+ix1_bc    = axis
+ox1_bc    = reflect
+
+nx2       = 1            # ignorable azimuth: (r,z) mode
+x2min     = 0.0
+x2max     = 6.283185307179586   # 2 pi
+ix2_bc    = periodic
+ox2_bc    = periodic
+
+nx3       = 8            # axial zones
+x3min     = 0.0
+x3max     = 2.0          # L_z
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<coord>
+system    = cylindrical
+
+<meshblock>
+nx1       = 16           # 2 x 1 x 2 = 4 MeshBlocks (one per rank in the MPI test)
+nx2       = 1
+nx3       = 4
+
+<time>
+evolution  = dynamic
+integrator = rk2
+cfl_number = 0.3
+nlim       = 0
+tlim       = 1.0
+
+<mhd>
+eos         = ideal
+reconstruct = plm
+rsolver     = hlld
+gamma       = 1.6666666666666667
+
+<problem>
+r_s     = 0.25           # face between cells 7 and 8, inside the first MeshBlock
+rho_in  = 2.0
+rho_out = 0.5
+e0      = 1.0
+bz0     = 1.0
+drho    = 0.25
+dm3     = 0.125
+dbz     = 0.0625         # |B_z0 - B_z1| for r < r_s
+
+<output1>
+file_type     = pdf
+variable      = mhd_w_d
+id            = vol
+nbin          = 3
+bin_min       = 0.0
+bin_max       = 3.0
+logscale      = false
+mass_weighted = false
+dt            = 10.0
+data_format   = %24.16e
+
+<output2>
+file_type     = pdf
+variable      = mhd_w_d
+id            = mass
+nbin          = 3
+bin_min       = 0.0
+bin_max       = 3.0
+logscale      = false
+mass_weighted = true
+dt            = 10.0
+data_format   = %24.16e

@@ -36,6 +36,7 @@
 // stays bit-for-bit identical.  Spherical (issue #16) adds further cases the same way.
 
 #include "athena.hpp"
+#include "coordinates/cell_locations.hpp"
 
 //----------------------------------------------------------------------------------------
 //! \enum CoordSystem
@@ -319,6 +320,28 @@ static Real FluxDivX3(CoordSystem csys, Real fl, Real fr, Real dx3) {
     default:
       return (fr - fl)/dx3;
   }
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn Real ActiveCellVolume()
+//! \brief volume of active cell ii = i - is of a MeshBlock with nx1 cells spanning
+//! [x1min, x1max] and widths dx1, dx2, dx3, for diagnostics that integrate over cells
+//! (history totals #401, OutputErrors L1 norms and the pdf output #405).  It is
+//! CellVolume with the LeftEdgeX face radii that mhd_update.cpp / hydro_update.cpp
+//! use, so sum_cells U dV is the integral the finite-volume update conserves.  Cartesian:
+//! dx1*dx2*dx3 (the radii are not computed, so the result and its operation order equal
+//! the legacy expression bit for bit).  Cylindrical: 1/2(r_+^2 - r_-^2)*dphi*dz (in the
+//! (r,z) mode nx2 = 1 and dx2 is the azimuthal extent of the one cell).
+
+KOKKOS_INLINE_FUNCTION
+static Real ActiveCellVolume(CoordSystem csys, Real dx1, Real dx2, Real dx3, int ii,
+                             int nx1, Real x1min, Real x1max) {
+  Real rm = 0.0, rp = 0.0;
+  if (csys != CoordSystem::cartesian) {
+    rm = LeftEdgeX(ii,   nx1, x1min, x1max);
+    rp = LeftEdgeX(ii+1, nx1, x1min, x1max);
+  }
+  return CellVolume(csys, dx1, dx2, dx3, rm, rp);
 }
 
 #endif // COORDINATES_COORD_GEOMETRY_HPP_

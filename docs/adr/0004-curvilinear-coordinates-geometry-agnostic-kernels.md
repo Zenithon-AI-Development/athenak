@@ -55,9 +55,12 @@ needs **Balsara** prolongation on curvilinear faces. Ship **2D (r,z) first** (FL
   (MHD Z-pinch/Noh equilibrium), `field_loop` cyl (CT divB), `disk_cyl` (centrifugal); from FLASH —
   `NohCylindrical`, a cylindrical Marshak/conduction test, and the paired **2D Biermann cyl-vs-cart**
   geometry-correctness check.
-- *Caveat:* the `OutputErrors` L1 metric (and the `pdf` output weight) use the Cartesian cell volume — either
-  make them volume-aware (`r·dr·dφ·dz`) or rely on the metric-insensitive **convergence ratio** as the
-  primary assertion. (The built-in `history` totals use `CellVolume` since #401.)
+- *Diagnostics:* every built-in cell sum uses the true cell volume (`ActiveCellVolume`,
+  `coord_geometry.hpp` = `CellVolume` with the `LeftEdgeX` face radii): the `history` totals (#401), the
+  `OutputErrors` L1 norms with the total annular-sector volume as normaliser, and the `pdf` output
+  weight (#405). The `OutputErrors` L∞ keeps its old meaning, max|Δu|·dx1·dx2·dx3/(L1·L2·L3)
+  (max|Δu|/N on a uniform mesh), so an error on the axis is not shrunk by the small axis-cell
+  volume. Cartesian output is byte-identical.
 
 **Rejected.** Runtime metric arrays for all kernels (adds memory traffic to the Cartesian hot path →
 regression risk); body-fitted/unstructured meshes (destroy the structured-grid GPU performance that is
