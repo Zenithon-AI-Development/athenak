@@ -52,8 +52,9 @@
 //! Cartesian (Toth & Roe 2002, JCP 180, 736), 2D cylindrical (r,phi) (flux-form Balsara
 //! 2001, JCP 174, 614; issue #38) and 2D axisymmetric (r,z) (ADR-0016, issue #247).  It
 //! reads only the fine faces that lie on the faces of the coarse cell and writes only the
-//! faces inside it.  sz is the geometry of the fine block (x1min/x1max, and dx1/dx2 in
-//! (r,phi), dx3 in (r,z)); it is not read in Cartesian.  Used by RefineFC and by
+//! faces inside it.  sz is the geometry of the fine block (dx1/dx2/dx3 for the cell
+//! aspect ratios in Cartesian (#374) and (r,phi), x1min/x1max for the radii, dx3 in
+//! (r,z)).  Used by RefineFC and by
 //! SyncSharedFacesOfNewBlocks (#363).
 
 KOKKOS_INLINE_FUNCTION
@@ -62,8 +63,9 @@ static void ProlongFCInternalCell(const int m, const int fk, const int fj, const
                                   const bool rz_d, const CoordSystem csys,
                                   const RegionSize &sz, const DvceFaceFld4D<Real> &b) {
   if (csys == CoordSystem::cartesian) {
-    // in multi-D call inlined prolongation operator for FC fields at internal faces
-    ProlongFCInternal(m,fk,fj,fi,three_d,b);
+    // in multi-D call inlined prolongation operator for FC fields at internal faces,
+    // with the fine cell widths for the aspect-ratio terms (#374)
+    ProlongFCInternal(m,fk,fj,fi,three_d,b, sz.dx1, sz.dx2, sz.dx3);
   } else if (rz_d) {
     // 2D axisymmetric (r,z): flux-form Balsara prolongation in the (x1,x3) plane
     // (ADR-0016, issue #247).  x2 is not refined: fj = js is the single phi cell.
@@ -77,7 +79,7 @@ static void ProlongFCInternalCell(const int m, const int fk, const int fj, const
     Real rm   = LeftEdgeX(fi  -is, nx1, sz.x1min, sz.x1max);
     Real rmid = LeftEdgeX(fi+1-is, nx1, sz.x1min, sz.x1max);
     Real rp   = LeftEdgeX(fi+2-is, nx1, sz.x1min, sz.x1max);
-    ProlongFCInternal(m,fk,fj,fi,three_d,b, csys, rm, rmid, rp, sz.dx1, sz.dx2);
+    ProlongFCInternal(m,fk,fj,fi,three_d,b, sz.dx1, sz.dx2, sz.dx3, csys, rm, rmid, rp);
   }
   return;
 }
@@ -1300,15 +1302,16 @@ void MeshRefinement::RefineFC(DualArray1D<int> &n2o, DvceFaceFld4D<Real> &b,
   });
 
   // Second prolongate face-centered fields at internal faces of fine cells using
-  // divergence-preserving operator of Toth & Roe (2002).  In cylindrical geometry the
-  // construction is carried out on the magnetic fluxes (Balsara JCP 174, 614 (2001); see
-  // ProlongFCInternal): this needs the inner/mid/outer fine radial face radii, which are
-  // derived here from the *new* MeshBlock LogicalLocations (the new mb_size is not yet
-  // installed -- it is set only after all RefineCC/RefineFC calls complete).
+  // divergence-preserving operator of Toth & Roe (2002).  It needs the fine cell widths
+  // (aspect-ratio terms, #374) and, in cylindrical geometry where the construction is
+  // carried out on the magnetic fluxes (Balsara JCP 174, 614 (2001); see
+  // ProlongFCInternal), the inner/mid/outer fine radial face radii.  Both are derived
+  // here from the *new* MeshBlock LogicalLocations (the new mb_size is not yet installed
+  // -- it is set only after all RefineCC/RefineFC calls complete).
   auto csys = pmy_mesh->pmb_pack->pcoord->coord_system;
   auto &nx1 = indcs.nx1;
   DualArray1D<RegionSize> new_size("ref_newsize", new_nmb);
-  if (csys != CoordSystem::cartesian) {
+  {
     auto &ms = pmy_mesh->mesh_size;
     for (int m=0; m<new_nmb; ++m) {
       LogicalLocation &ll = new_lloc_eachmb[m+ngids_];
@@ -1316,22 +1319,26 @@ void MeshRefinement::RefineFC(DualArray1D<int> &n2o, DvceFaceFld4D<Real> &b,
       Real x1mn = (ll.lx1==0) ? ms.x1min : LeftEdgeX(ll.lx1, nmbx1, ms.x1min, ms.x1max);
       Real x1mx = (ll.lx1==(nmbx1-1)) ? ms.x1max
                                       : LeftEdgeX(ll.lx1+1, nmbx1, ms.x1min, ms.x1max);
-      std::int32_t nmbx2 = pmy_mesh->nmb_rootx2 << (ll.level - pmy_mesh->root_level);
-      Real x2mn = (ll.lx2==0) ? ms.x2min : LeftEdgeX(ll.lx2, nmbx2, ms.x2min, ms.x2max);
-      Real x2mx = (ll.lx2==(nmbx2-1)) ? ms.x2max
-                                      : LeftEdgeX(ll.lx2+1, nmbx2, ms.x2min, ms.x2max);
+      // an unrefined direction spans the whole domain (as mb_size)
+      Real x2mn = ms.x2min, x2mx = ms.x2max;
+      if (pmy_mesh->multi_d) {
+        std::int32_t nmbx2 = pmy_mesh->nmb_rootx2 << (ll.level - pmy_mesh->root_level);
+        x2mn = (ll.lx2==0) ? ms.x2min : LeftEdgeX(ll.lx2, nmbx2, ms.x2min, ms.x2max);
+        x2mx = (ll.lx2==(nmbx2-1)) ? ms.x2max
+                                   : LeftEdgeX(ll.lx2+1, nmbx2, ms.x2min, ms.x2max);
+      }
+      Real x3mn = ms.x3min, x3mx = ms.x3max;
+      if (pmy_mesh->three_d) {
+        std::int32_t nmbx3 = pmy_mesh->nmb_rootx3 << (ll.level - pmy_mesh->root_level);
+        x3mn = (ll.lx3==0) ? ms.x3min : LeftEdgeX(ll.lx3, nmbx3, ms.x3min, ms.x3max);
+        x3mx = (ll.lx3==(nmbx3-1)) ? ms.x3max
+                                   : LeftEdgeX(ll.lx3+1, nmbx3, ms.x3min, ms.x3max);
+      }
       new_size.h_view(m).x1min = x1mn;
       new_size.h_view(m).x1max = x1mx;
       new_size.h_view(m).dx1 = (x1mx - x1mn)/static_cast<Real>(nx1);
       new_size.h_view(m).dx2 = (x2mx - x2mn)/static_cast<Real>(indcs.nx2);
-      if (pmy_mesh->rz_d) {
-        // (r,z) mode (ADR-0016): the internal-face kernel also needs the fine dz
-        std::int32_t nmbx3 = pmy_mesh->nmb_rootx3 << (ll.level - pmy_mesh->root_level);
-        Real x3mn = (ll.lx3==0) ? ms.x3min : LeftEdgeX(ll.lx3, nmbx3, ms.x3min, ms.x3max);
-        Real x3mx = (ll.lx3==(nmbx3-1)) ? ms.x3max
-                                        : LeftEdgeX(ll.lx3+1, nmbx3, ms.x3min, ms.x3max);
-        new_size.h_view(m).dx3 = (x3mx - x3mn)/static_cast<Real>(indcs.nx3);
-      }
+      new_size.h_view(m).dx3 = (x3mx - x3mn)/static_cast<Real>(indcs.nx3);
     }
     new_size.template modify<HostMemSpace>();
     new_size.template sync<DevExeSpace>();
@@ -1428,10 +1435,19 @@ void MeshRefinement::RefineFC(DualArray1D<int> &n2o, DvceFaceFld4D<Real> &b,
 //! interpolations; the block with the lower gid keeps its copy.  Siblings (same parent)
 //! already hold identical copies (both are prolonged from the same coarse data) and are
 //! skipped.  A de-refined block is not touched: restriction gives the area-weighted sum
-//! of the old fine faces, which equals the same-level neighbour's coarse face to
-//! round-off on two-level meshes (checked by the #363 tests).  With three or more levels
-//! a de-refining regrid can produce a block that is not div-free (#375); the shift above
-//! keeps a NEW block div-free in that case too, but cannot repair the old copies.
+//! of the old fine faces, which equals the neighbour's face to round-off.
+//!
+//! #375 (three or more levels): one regrid can create a level-L block X (parent P at
+//! level L-1) next to a level-(L+1) block F (parent Q at level L, the old neighbour of P;
+//! F must be new, as the 2:1 rule forbids level L+1 next to P).  X's faces on that face
+//! are interpolated from P; F's fine faces sum exactly to Q's evolved level-L faces.  The
+//! two disagree, the fine/coarse ghost cells are not div-free, and a later
+//! de-refinement of F's family joins the copies inside one block (active div(B) ~2e-3).
+//! Fix: X takes the restriction (area-weighted, as RestrictFC) of F's faces, i.e. Q's
+//! faces, with the same per-coarse-face flux-matching shift (round-off: Q's faces sum to
+//! P's face by the EMF flux correction) and the same rebuild of the internal faces.  A
+//! new block next to a coarser block needs nothing: its faces are a conservative
+//! prolongation of P's faces, which match the coarser neighbour.
 
 void MeshRefinement::SyncSharedFacesOfNewBlocks(DvceFaceFld4D<Real> &b) {
   Mesh *pm = pmy_mesh;
@@ -1472,26 +1488,94 @@ void MeshRefinement::SyncSharedFacesOfNewBlocks(DvceFaceFld4D<Real> &b) {
 
   struct FaceXfer { int lid, face, rank, plid; };  // plid = partner's local id
   std::vector<FaceXfer> sends, recvs;
+  // #375: a new block X with a FINER face neighbour F (necessarily new as well: the 2:1
+  // rule forbids a level-(L+1) block next to X's level-(L-1) parent) takes the
+  // restriction of F's faces.  F's fine faces sum exactly to the faces of F's parent Q,
+  // the evolved level-L solution; X's own copy is an interpolation of the level-(L-1)
+  // parent P.  sub = o1 + 2*o2 is the quarter (half in 2D) of X's face that F covers.
+  struct FineXfer { int lid, face, rank, plid, sub; };
+  std::vector<FineXfer> fsends, frecvs;
   auto &nghbr = pm->pmb_pack->pmb->nghbr;
+  // transverse directions of a face normal to dir, and whether each is refined
+  const int tdir[3][2] = {{1, 2}, {0, 2}, {0, 1}
+  };
+  const bool dact[3] = {true, multi_d, three_d};
+  // quarter (half in 2D) of the coarser neighbour's face that block gid covers
+  auto subface = [&](int gid, int dir) -> int {
+    const LogicalLocation &l = pm->lloc_eachmb[gid];
+    const std::int32_t lx[3] = {l.lx1, l.lx2, l.lx3};
+    const int t1 = tdir[dir][0], t2 = tdir[dir][1];
+    const int o1 = dact[t1] ? static_cast<int>(lx[t1] & 1) : 0;
+    const int o2 = dact[t2] ? static_cast<int>(lx[t2] & 1) : 0;
+    return o1 + 2*o2;
+  };
   for (int m=0; m<nmb; ++m) {
     const int gid = gids + m;
     const int lev = pm->lloc_eachmb[gid].level;
     for (int f=0; f<6; ++f) {
       if (!factive[f]) {continue;}
       const NeighborBlock &nb = nghbr.h_view(m, fnidx[f]);
-      if (nb.gid < 0 || nb.lev != lev) {continue;}
-      const int plid = nb.gid - pm->gids_eachrank[nb.rank];
-      if (takes(gid, nb.gid)) {recvs.push_back({m, f, nb.rank, plid});}
-      if (takes(nb.gid, gid)) {sends.push_back({m, f, nb.rank, plid});}
+      if (nb.gid >= 0 && nb.lev == lev) {
+        const int plid = nb.gid - pm->gids_eachrank[nb.rank];
+        if (takes(gid, nb.gid)) {recvs.push_back({m, f, nb.rank, plid});}
+        if (takes(nb.gid, gid)) {sends.push_back({m, f, nb.rank, plid});}
+      }
+      // finer (receiver side) or coarser (sender side) neighbours sit in the 4 sub-slots
+      for (int s=0; s<4; ++s) {
+        const NeighborBlock &nf = nghbr.h_view(m, fnidx[f] + s);
+        if (nf.gid < 0) {continue;}
+        const int plid = nf.gid - pm->gids_eachrank[nf.rank];
+        if (nf.lev == lev + 1 && created(gid)) {
+          frecvs.push_back({m, f, nf.rank, plid, subface(nf.gid, f/2)});
+        } else if (nf.lev == lev - 1 && created(nf.gid)) {
+          fsends.push_back({m, f, nf.rank, plid, subface(gid, f/2)});
+        }
+      }
     }
   }
   const int nsend = static_cast<int>(sends.size());
   const int nrecv = static_cast<int>(recvs.size());
-  if (nsend == 0 && nrecv == 0) {return;}
+  const int nfsend = static_cast<int>(fsends.size());
+  const int nfrecv = static_cast<int>(frecvs.size());
+  if (nsend == 0 && nrecv == 0 && nfsend == 0 && nfrecv == 0) {return;}
 
-  // device copies of the lists: {lid, face}
+  // rows of the unpack: the same-level faces, then one row per (block, face) taken from
+  // finer neighbours (2 or 4 of them fill one row)
+  std::vector<std::pair<int,int>> frows;   // (lid, face)
+  std::vector<int> frow_of(nfrecv);
+  for (int n=0; n<nfrecv; ++n) {
+    int r = -1;
+    for (int q=0; q<static_cast<int>(frows.size()); ++q) {
+      if (frows[q].first == frecvs[n].lid && frows[q].second == frecvs[n].face) {r = q;}
+    }
+    if (r < 0) {
+      r = static_cast<int>(frows.size());
+      frows.push_back({frecvs[n].lid, frecvs[n].face});
+    }
+    frow_of[n] = r;
+  }
+  const int nfrow = static_cast<int>(frows.size());
+  const int nrow = nrecv + nfrow;
+  {
+    // a face of X with a finer neighbour is covered by 2 (2D, (r,z)) or 4 (3D) of them
+    const int nsub = (multi_d && three_d) ? 4 : 2;
+    std::vector<int> cnt(nfrow, 0);
+    for (int n=0; n<nfrecv; ++n) {cnt[frow_of[n]]++;}
+    for (int q=0; q<nfrow; ++q) {
+      if (cnt[q] != nsub) {
+        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                  << std::endl << "a block face has " << cnt[q] << " finer neighbours, "
+                  << "expected " << nsub << " (#375)" << std::endl;
+        std::exit(EXIT_FAILURE);
+      }
+    }
+  }
+
+  // device copies of the lists: {lid, face}; rows of the unpack and of the fine scatter
   DualArray2D<int> slist("sync_slist", std::max(nsend,1), 2);
-  DualArray2D<int> rlist("sync_rlist", std::max(nrecv,1), 2);
+  DualArray2D<int> rlist("sync_rlist", std::max(nrow,1), 2);
+  DualArray2D<int> fslist("sync_fslist", std::max(nfsend,1), 2);
+  DualArray2D<int> frlist("sync_frlist", std::max(nfrecv,1), 2);   // {row, sub}
   for (int n=0; n<nsend; ++n) {
     slist.h_view(n,0) = sends[n].lid;
     slist.h_view(n,1) = sends[n].face;
@@ -1500,15 +1584,29 @@ void MeshRefinement::SyncSharedFacesOfNewBlocks(DvceFaceFld4D<Real> &b) {
     rlist.h_view(n,0) = recvs[n].lid;
     rlist.h_view(n,1) = recvs[n].face;
   }
+  for (int q=0; q<nfrow; ++q) {
+    rlist.h_view(nrecv+q,0) = frows[q].first;
+    rlist.h_view(nrecv+q,1) = frows[q].second;
+  }
+  for (int n=0; n<nfsend; ++n) {
+    fslist.h_view(n,0) = fsends[n].lid;
+    fslist.h_view(n,1) = fsends[n].face;
+  }
+  for (int n=0; n<nfrecv; ++n) {
+    frlist.h_view(n,0) = nrecv + frow_of[n];
+    frlist.h_view(n,1) = frecvs[n].sub;
+  }
   slist.template modify<HostMemSpace>(); slist.template sync<DevExeSpace>();
   rlist.template modify<HostMemSpace>(); rlist.template sync<DevExeSpace>();
+  fslist.template modify<HostMemSpace>(); fslist.template sync<DevExeSpace>();
+  frlist.template modify<HostMemSpace>(); frlist.template sync<DevExeSpace>();
 
   // Index (k,j,i) of value n on face f.  Faces normal to x1 store x1f at i = is (inner)
   // or ie+1 (outer), ordered (k,j); likewise for x2 and x3.  Both blocks are at the same
   // level and aligned, so value n of the sender's face f is value n of the receiver's
   // opposite face.
   DvceArray1D<Real> sbuf("sync_sbuf", std::max(nsend,1)*nmax);
-  DvceArray1D<Real> rbuf("sync_rbuf", std::max(nrecv,1)*nmax);
+  DvceArray1D<Real> rbuf("sync_rbuf", std::max(nrow,1)*nmax);
   auto &bx1f = b.x1f, &bx2f = b.x2f, &bx3f = b.x3f;
   if (nsend > 0) {
     auto sl = slist.d_view;
@@ -1533,8 +1631,62 @@ void MeshRefinement::SyncSharedFacesOfNewBlocks(DvceFaceFld4D<Real> &b) {
     Kokkos::fence();
   }
 
+  // #375 fine side: restrict the face toward the coarser new neighbour, flux-weighted
+  // as RestrictFC (face areas; they differ between the fine faces of one coarse face only
+  // for B_z in (r,z)).  Compact layout: coarse transverse index c2*cn_t1 + c1.
+  auto &mbsz = pm->pmb_pack->pmb->mb_size;
+  // number of coarse faces along the transverse directions of a face normal to dir
+  const int cnt1d[3] = {multi_d ? nx2/2 : 1, nx1/2, nx1/2};
+  const int cnt2d[3] = {three_d ? nx3/2 : 1, three_d ? nx3/2 : 1, multi_d ? nx2/2 : 1};
+  const int ntf1[3] = {multi_d ? 2 : 1, 2, 2};
+  const int ntf2[3] = {three_d ? 2 : 1, three_d ? 2 : 1, multi_d ? 2 : 1};
+  const int cmaxf = std::max(cnt1d[0]*cnt2d[0],
+                             std::max(cnt1d[1]*cnt2d[1], cnt1d[2]*cnt2d[2]));
+  DvceArray1D<Real> fsbuf("sync_fsbuf", std::max(nfsend,1)*cmaxf);
+  DvceArray1D<Real> frbuf("sync_frbuf", std::max(nfrecv,1)*cmaxf);
+  if (nfsend > 0) {
+    auto fsl = fslist.d_view;
+    par_for("sync_fpack", DevExeSpace(), 0, nfsend-1, 0, cmaxf-1,
+    KOKKOS_LAMBDA(const int n, const int c) {
+      const int m = fsl(n,0), f = fsl(n,1), dir = f/2;
+      const bool outer = (f % 2) == 1;
+      const int c1n = (dir == 0) ? cnt1d[0] : ((dir == 1) ? cnt1d[1] : cnt1d[2]);
+      const int c2n = (dir == 0) ? cnt2d[0] : ((dir == 1) ? cnt2d[1] : cnt2d[2]);
+      const int n1 = (dir == 0) ? ntf1[0] : ((dir == 1) ? ntf1[1] : ntf1[2]);
+      const int n2 = (dir == 0) ? ntf2[0] : ((dir == 1) ? ntf2[1] : ntf2[2]);
+      if (c >= c1n*c2n) {return;}
+      const int c2 = c/c1n, c1 = c - c2*c1n;
+      Real wsum = 0.0, flux = 0.0;
+      for (int t2=0; t2<n2; ++t2) {
+        for (int t1=0; t1<n1; ++t1) {
+          const int a1 = n1*c1 + t1, a2 = n2*c2 + t2;
+          Real w = 1.0, bv;
+          if (dir == 0) {
+            bv = bx1f(m, ks+a2, js+a1, outer ? ie+1 : is);
+          } else if (dir == 1) {
+            bv = bx2f(m, ks+a2, outer ? je+1 : js, is+a1);
+          } else {
+            bv = bx3f(m, outer ? ke+1 : ks, js+a2, is+a1);
+            if (rz_d) {
+              const Real r0 = mbsz.d_view(m).x1min, r1 = mbsz.d_view(m).x1max;
+              const Real rm = LeftEdgeX(a1, nx1, r0, r1);
+              const Real rp = LeftEdgeX(a1+1, nx1, r0, r1);
+              w = 0.5*(rp*rp - rm*rm);
+            }
+          }
+          wsum += w;
+          flux += w*bv;
+        }
+      }
+      fsbuf(n*cmaxf + c) = flux/wsum;
+    });
+    Kokkos::fence();
+  }
+
   // same-rank pairs: copy buffer to buffer; other ranks: MPI (device pointers, as the
-  // load-balancing transfer in load_balance.cpp).  Tag = receiver's face and local id.
+  // load-balancing transfer in load_balance.cpp).  Tag = receiver's face and local id;
+  // for the faces from finer neighbours 6 + 4*face + sub (at most 29 < 2^6, the buffer-id
+  // bits of athena.hpp).
   for (int r=0; r<nrecv; ++r) {
     if (recvs[r].rank != my_rank) {continue;}
     int s = -1;
@@ -1554,6 +1706,26 @@ void MeshRefinement::SyncSharedFacesOfNewBlocks(DvceFaceFld4D<Real> &b) {
     Kokkos::deep_copy(Kokkos::subview(rbuf, std::make_pair(r*nmax, (r+1)*nmax)),
                       Kokkos::subview(sbuf, std::make_pair(s*nmax, (s+1)*nmax)));
   }
+  for (int r=0; r<nfrecv; ++r) {
+    if (frecvs[r].rank != my_rank) {continue;}
+    int s = -1;
+    for (int n=0; n<nfsend; ++n) {
+      if (fsends[n].lid == frecvs[r].plid && fsends[n].plid == frecvs[r].lid &&
+          fsends[n].face == (frecvs[r].face ^ 1) && fsends[n].sub == frecvs[r].sub &&
+          fsends[n].rank == my_rank) {
+        s = n;
+        break;
+      }
+    }
+    if (s < 0) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                << std::endl << "no same-rank finer sender for a block face (#375)"
+                << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
+    Kokkos::deep_copy(Kokkos::subview(frbuf, std::make_pair(r*cmaxf, (r+1)*cmaxf)),
+                      Kokkos::subview(fsbuf, std::make_pair(s*cmaxf, (s+1)*cmaxf)));
+  }
 #if MPI_PARALLEL_ENABLED
   std::vector<MPI_Request> req;
   bool no_errors = true;
@@ -1565,6 +1737,16 @@ void MeshRefinement::SyncSharedFacesOfNewBlocks(DvceFaceFld4D<Real> &b) {
     if (MPI_Irecv(rbuf.data() + r*nmax, cnt, MPI_ATHENA_REAL, recvs[r].rank, tag,
                   amr_comm, &req.back()) != MPI_SUCCESS) {no_errors = false;}
   }
+  for (int r=0; r<nfrecv; ++r) {
+    if (frecvs[r].rank == my_rank) {continue;}
+    const int dir = frecvs[r].face/2;
+    const int cnt = cnt1d[dir]*cnt2d[dir];
+    const int tag = ((6 + 4*frecvs[r].face + frecvs[r].sub) << NUM_BITS_LID)
+                    | frecvs[r].lid;
+    req.push_back(MPI_REQUEST_NULL);
+    if (MPI_Irecv(frbuf.data() + r*cmaxf, cnt, MPI_ATHENA_REAL, frecvs[r].rank, tag,
+                  amr_comm, &req.back()) != MPI_SUCCESS) {no_errors = false;}
+  }
   for (int n=0; n<nsend; ++n) {
     if (sends[n].rank == my_rank) {continue;}
     const int cnt = nface[sends[n].face/2];
@@ -1573,18 +1755,48 @@ void MeshRefinement::SyncSharedFacesOfNewBlocks(DvceFaceFld4D<Real> &b) {
     if (MPI_Isend(sbuf.data() + n*nmax, cnt, MPI_ATHENA_REAL, sends[n].rank, tag,
                   amr_comm, &req.back()) != MPI_SUCCESS) {no_errors = false;}
   }
+  for (int n=0; n<nfsend; ++n) {
+    if (fsends[n].rank == my_rank) {continue;}
+    const int dir = fsends[n].face/2;
+    const int cnt = cnt1d[dir]*cnt2d[dir];
+    const int tag = ((6 + 4*(fsends[n].face ^ 1) + fsends[n].sub) << NUM_BITS_LID)
+                    | fsends[n].plid;
+    req.push_back(MPI_REQUEST_NULL);
+    if (MPI_Isend(fsbuf.data() + n*cmaxf, cnt, MPI_ATHENA_REAL, fsends[n].rank, tag,
+                  amr_comm, &req.back()) != MPI_SUCCESS) {no_errors = false;}
+  }
   if (!req.empty() && MPI_Waitall(static_cast<int>(req.size()), req.data(),
                                   MPI_STATUSES_IGNORE) != MPI_SUCCESS) {
     no_errors = false;
   }
   if (!no_errors) {
     std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
-              << "MPI error in the shared-face exchange of new MeshBlocks (#363)"
+              << "MPI error in the shared-face exchange of new MeshBlocks (#363/#375)"
               << std::endl;
     std::exit(EXIT_FAILURE);
   }
 #endif
-  if (nrecv == 0) {return;}
+  if (nrow == 0) {return;}
+
+  // scatter the restricted faces of the finer neighbours into their rows, at the
+  // receiver's face index of the quarter (half) each covers
+  auto rl = rlist.d_view;
+  if (nfrecv > 0) {
+    auto frl = frlist.d_view;
+    par_for("sync_fscatter", DevExeSpace(), 0, nfrecv-1, 0, cmaxf-1,
+    KOKKOS_LAMBDA(const int n, const int c) {
+      const int r = frl(n,0), sub = frl(n,1);
+      const int dir = rl(r,1)/2;
+      const int c1n = (dir == 0) ? cnt1d[0] : ((dir == 1) ? cnt1d[1] : cnt1d[2]);
+      const int c2n = (dir == 0) ? cnt2d[0] : ((dir == 1) ? cnt2d[1] : cnt2d[2]);
+      if (c >= c1n*c2n) {return;}
+      const int c2 = c/c1n, c1 = c - c2*c1n;
+      const int a1 = (sub & 1)*c1n + c1, a2 = (sub >> 1)*c2n + c2;
+      const int nt1 = (dir == 0) ? nx2 : nx1;
+      rbuf(r*nmax + a2*nt1 + a1) = frbuf(n*cmaxf + c);
+    });
+    Kokkos::fence();
+  }
 
   // Unpack into the receiving faces, one coarse face (2 fine faces in 2D, 4 in 3D) at a
   // time.  The neighbour's values are shifted by one constant so the fine faces keep the
@@ -1594,15 +1806,13 @@ void MeshRefinement::SyncSharedFacesOfNewBlocks(DvceFaceFld4D<Real> &b) {
   // fine/coarse flux match).  With the match the shift is round-off and the two copies
   // are identical to round-off.  Weights are the face areas; they differ between the
   // fine faces of one coarse face only for B_z in (r,z) (annuli).
-  auto rl = rlist.d_view;
-  auto &mbsz = pm->pmb_pack->pmb->mb_size;
   const int cn1 = (nx1 > 1) ? nx1/2 : 1, cn2 = multi_d ? nx2/2 : 1;
   const int cn3 = three_d ? nx3/2 : 1;
   const int cmax = std::max(cn2*cn3, std::max(cn1*cn3, cn1*cn2));
-  Real dflux = 0.0;   // largest |shift| (field units), a check of the flux match
+  Real dflux = 0.0, dfluxf = 0.0;   // largest |shift| (field units): same level, finer
   Kokkos::parallel_reduce("sync_unpack", Kokkos::RangePolicy<>(DevExeSpace(), 0,
-                          nrecv*cmax),
-  KOKKOS_LAMBDA(const int idx, Real &lmax) {
+                          nrow*cmax),
+  KOKKOS_LAMBDA(const int idx, Real &lmax, Real &lmaxf) {
     const int n = idx/cmax, c = idx - n*cmax;
     const int m = rl(n,0), f = rl(n,1), dir = f/2;
     const bool outer = (f % 2) == 1;
@@ -1639,7 +1849,11 @@ void MeshRefinement::SyncSharedFacesOfNewBlocks(DvceFaceFld4D<Real> &b) {
       }
     }
     const Real shift = (fold - fnew)/wsum;
-    lmax = fmax(lmax, fabs(shift));
+    if (n < nrecv) {
+      lmax = fmax(lmax, fabs(shift));
+    } else {
+      lmaxf = fmax(lmaxf, fabs(shift));
+    }
     for (int t2=0; t2<nt2; ++t2) {
       for (int t1=0; t1<nt1; ++t1) {
         const int a1 = 2*c1 + t1, a2 = 2*c2 + t2;
@@ -1652,15 +1866,22 @@ void MeshRefinement::SyncSharedFacesOfNewBlocks(DvceFaceFld4D<Real> &b) {
         }
       }
     }
-  }, Kokkos::Max<Real>(dflux));
+  }, Kokkos::Max<Real>(dflux), Kokkos::Max<Real>(dfluxf));
   nface_synced += nrecv;
   for (int r=0; r<nrecv; ++r) {
     if (recvs[r].rank != my_rank) {++nface_synced_mpi;}
   }
   face_sync_maxshift = std::max(face_sync_maxshift, dflux);
+  nface_fine_synced += nfrow;
+  for (int r=0; r<nfrecv; ++r) {
+    if (frecvs[r].rank != my_rank) {++nface_fine_synced_mpi;}
+  }
+  face_fine_maxshift = std::max(face_fine_maxshift, dfluxf);
   DualArray1D<int> fmask("sync_fmask", nmb);
   for (int m=0; m<nmb; ++m) {fmask.h_view(m) = 0;}
-  for (int r=0; r<nrecv; ++r) {fmask.h_view(recvs[r].lid) |= (1 << recvs[r].face);}
+  for (int r=0; r<nrow; ++r) {
+    fmask.h_view(rlist.h_view(r,0)) |= (1 << rlist.h_view(r,1));
+  }
   fmask.template modify<HostMemSpace>(); fmask.template sync<DevExeSpace>();
 
   // rebuild the internal faces of every coarse cell that touches a taken face (a corner
