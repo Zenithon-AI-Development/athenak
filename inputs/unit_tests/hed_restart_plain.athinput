@@ -1,0 +1,75 @@
+# The hed_restart_test state (src/pgen/unit_tests/hed_restart_test.cpp) WITHOUT HED
+# blocks: writes restart files that have no HED tally record (#356).  The wrapper
+# restarts one of them with -i inputs/unit_tests/hed_restart_test.athinput, which adds
+# the preheat, burn and alpha blocks; the restart must accept the file with the
+# tallies at 0.
+
+<comment>
+problem   = HED tallies across a restart (#356) / late fuel seeding (#355)
+
+<job>
+basename  = hed_restart_plain
+
+<mesh>
+nghost    = 2
+nx1       = 32
+x1min     = 0.0
+x1max     = 1.0
+ix1_bc    = axis
+ox1_bc    = outflow    # the alpha energy leaves here (eout_a > 0)
+
+nx2       = 1
+x2min     = 0.0
+x2max     = 0.5        # phi extent [rad]
+ix2_bc    = periodic
+ox2_bc    = periodic
+
+nx3       = 1
+x3min     = 0.0
+x3max     = 1.0
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<meshblock>
+nx1       = 8          # 4 MeshBlocks (one per rank on the 4-rank leg)
+nx2       = 1
+nx3       = 1
+
+<coord>
+system    = cylindrical
+
+<units>
+length_cgs   = 0.01
+density_cgs  = 1.0
+velocity_cgs = 1.0e7
+
+<time>
+evolution  = dynamic
+integrator = rk2
+cfl_number = 0.05
+nlim       = 20
+tlim       = 1.0e3
+ndiag      = 1000
+
+<mhd>
+eos         = ideal
+reconstruct = plm
+rsolver     = hlld
+gamma       = 1.6666666666666667
+nscalars    = 5        # 0 fuel tracer, 1 alpha energy, 2-4 D/T/3He species
+
+<problem>
+mode      = plain      # no HED blocks (restart files without the HED record)
+tag       = run        # names the checksum file hed_restart_<tag>.txt
+rho0      = 1.0
+p0        = 30.0
+rho_slope = 1.0        # isobaric profile rho0 (1 + rho_slope r^2)
+r_fuel    = 0.6        # fuel tracer 1 inside, 0 outside
+t_inject  = 0.0        # inject mode only
+r_inject  = 0.8        # inject mode only
+user_srcs = false      # inject mode: true (the fuel-injection source)
+fuel_scalar = 0        # plain mode: the fuel tracer (as <burn> fuel_scalar)
+
+<output1>
+file_type   = rst
+dcycle      = 10

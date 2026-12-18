@@ -1,0 +1,109 @@
+# Restart round trip of the HED cumulative tallies (#356) and seeding of late-arriving
+# fuel (#355).  src/pgen/unit_tests/hed_restart_test.cpp; the wrappers
+# tst/test_suite/unit_tests/test_unit_hed_restart_{cpu,mpicpu}.py run
+#   problem/mode = restart (this deck: hot DT; preheat; burn with depletion and the
+#     dt_frac limit; diffusing alpha with an outflow wall; a restart file every 10
+#     cycles),
+#   problem/mode = inject (overrides: a user source turns fuel-free cells into fuel),
+#   problem/mode = plain with inputs/unit_tests/hed_restart_plain.athinput (no HED
+#     blocks: a restart file without the HED record).
+
+<comment>
+problem   = HED tallies across a restart (#356) / late fuel seeding (#355)
+
+<job>
+basename  = hed_restart_test
+
+<mesh>
+nghost    = 2
+nx1       = 32
+x1min     = 0.0
+x1max     = 1.0
+ix1_bc    = axis
+ox1_bc    = outflow    # the alpha energy leaves here (eout_a > 0)
+
+nx2       = 1
+x2min     = 0.0
+x2max     = 0.5        # phi extent [rad]
+ix2_bc    = periodic
+ox2_bc    = periodic
+
+nx3       = 1
+x3min     = 0.0
+x3max     = 1.0
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<meshblock>
+nx1       = 8          # 4 MeshBlocks (one per rank on the 4-rank leg)
+nx2       = 1
+nx3       = 1
+
+<coord>
+system    = cylindrical
+
+<units>
+length_cgs   = 0.01
+density_cgs  = 1.0
+velocity_cgs = 1.0e7
+
+<time>
+evolution  = dynamic
+integrator = rk2
+cfl_number = 0.05
+nlim       = 20
+tlim       = 1.0e3
+ndiag      = 1000
+
+<mhd>
+eos         = ideal
+reconstruct = plm
+rsolver     = hlld
+gamma       = 1.6666666666666667
+nscalars    = 5        # 0 fuel tracer, 1 alpha energy, 2-4 D/T/3He species
+
+<preheat>
+units     = code
+energy    = 0.8        # total energy over a full 2 pi turn
+radius    = 0.37
+z_min     = 0.0
+z_max     = 1.0
+t_start   = 0.0
+duration  = 1.0e3      # on for the whole run
+f_ele     = 0.0
+
+<burn>
+fuel           = dt
+d_fraction     = 0.5
+ideal_t_kev    = 0.26  # T_i[keV] = ideal_t_kev*(gamma-1)*e_int/rho: ~8 keV at r = 0
+f_ele          = 0.0
+fuel_scalar    = 0
+depletion      = true
+secondary      = false
+species_scalar = 2
+dt_frac        = 1.0e-4   # the burn dt limit binds (NewTimeStep runs on the species)
+
+<alpha>
+alpha_scalar = 1
+f_ele        = 0.0
+tau_model    = constant
+tau          = 1.0e-3  # [code time] slowing-down time
+diff_model   = constant
+diff_coef    = 300.0   # fast enough to reach the outer wall within the run
+boundary     = outflow # alpha energy leaves through ox1 (eout_a)
+
+<problem>
+mode      = restart    # restart | inject
+tag       = run        # names the checksum file hed_restart_<tag>.txt
+rho0      = 1.0
+p0        = 30.0
+rho_slope = 1.0        # isobaric profile rho0 (1 + rho_slope r^2)
+r_fuel    = 0.6        # fuel tracer 1 inside, 0 outside
+t_inject  = 0.0        # inject mode only
+r_inject  = 0.8        # inject mode only
+inject_hot = false     # inject mode: hot gas, the late fuel must burn
+user_srcs = false      # inject mode: true (the fuel-injection source)
+
+<output1>
+file_type   = rst
+dcycle      = 10

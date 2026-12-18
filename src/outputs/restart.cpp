@@ -28,6 +28,7 @@
 #include "z4c/compact_object_tracker.hpp"
 #include "z4c/z4c.hpp"
 #include "radiation/radiation.hpp"
+#include "srcterms/hed_sources.hpp"
 #include "srcterms/turb_driver.hpp"
 //#include "outputs.hpp"
 
@@ -261,6 +262,18 @@ void RestartOutput::WriteOutputFile(Mesh *pm, ParameterInput *pin) {
   }
 
   //--- STEP 3.  Root process writes internal state of objects that require it
+  // #356: the HED cumulative tallies (preheat, burn, alpha) are rank-local running sums;
+  // a shared file stores their sums over all ranks (a collective call, so it is made
+  // here on every rank), a file per rank stores the rank's own values
+  // Record: magic number, count, values (so a reader can tell a file without it)
+  hed::HEDSources *phed = (pmhd != nullptr) ? pmhd->phed : nullptr;
+  const int nhed = 2 + hed::HEDSources::kNumRestartTallies;
+  Real hed_rec[2 + hed::HEDSources::kNumRestartTallies];
+  if (phed != nullptr) {
+    hed_rec[0] = hed::HEDSources::kRestartMagic;
+    hed_rec[1] = static_cast<Real>(hed::HEDSources::kNumRestartTallies);
+    phed->GetRestartTallies(&hed_rec[2], !single_file_per_rank);
+  }
   if (global_variable::my_rank == 0 || single_file_per_rank) {
     // store z4c information
     if (pz4c != nullptr) {
@@ -278,6 +291,10 @@ void RestartOutput::WriteOutputFile(Mesh *pm, ParameterInput *pin) {
     if (pturb != nullptr) {
       resfile.Write_any_type(&(pturb->rstate), sizeof(RNG_State), "byte",
                              single_file_per_rank);
+    }
+    // HED cumulative tallies (#356)
+    if (phed != nullptr) {
+      resfile.Write_any_type(hed_rec, nhed*sizeof(Real), "byte", single_file_per_rank);
     }
   }
 
@@ -322,6 +339,7 @@ void RestartOutput::WriteOutputFile(Mesh *pm, ParameterInput *pin) {
   IOWrapperSizeT step3size = 3*nco*sizeof(Real);
   if (pz4c != nullptr) step3size += sizeof(Real);
   if (pturb != nullptr) step3size += sizeof(RNG_State);
+  if (phed != nullptr) step3size += nhed*sizeof(Real);
 
   // write cell-centered variables in parallel
   IOWrapperSizeT offset_myrank = (step1size + step2size + step3size
