@@ -304,7 +304,8 @@ void Finalize(ParameterInput *pin, Mesh *pm) {
   auto htc = Kokkos::create_mirror_view(tc);
   Kokkos::deep_copy(htc, tc);
   Real etot = 0.0, max_eg = 0.0;
-  std::cout << std::setprecision(10) << "### mgfld_coupling_test[" << g_check
+  // 16 digits: the #397 order study reads the error to the oracle from this line
+  std::cout << std::setprecision(16) << "### mgfld_coupling_test[" << g_check
             << "] e0=" << e_m0 << " T0=" << ho(1 + ng) << " T=" << htc(0)
             << " oracle T=" << ho(0);
   for (int g = 0; g < ng; ++g) etot += std::fabs(ho(1 + g));

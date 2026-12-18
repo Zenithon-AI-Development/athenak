@@ -37,6 +37,7 @@
 #include "radiation_fld/fld_grey_operator.hpp"
 #include "radiation_fld/fld_multigroup_operator.hpp"
 #include "radiation_fld/multigroup_coupling.hpp"
+#include "utils/trbdf2.hpp"
 #include "diffusion/aniso_conduction_operator.hpp"
 #include "diffusion/resistive_bphi_operator.hpp"
 #include "mhd/mhd.hpp"
@@ -122,8 +123,17 @@ void MHD::AssembleMHDTasks(std::map<std::string, std::shared_ptr<TaskList>> tl) 
                                                       id.cplb);
     id.strangb = tl["before_timeintegrator"]->AddTask(&MHD::StrangParabolicHalf, this,
                                                       id.cplmgb);
-    id.stranga = tl["after_timeintegrator"]->AddTask(&MHD::StrangParabolicHalf, this,
+    // #397: with strang_order = 2 the HED sources are split symmetrically: their
+    // second half [t+dt/2, t+dt] opens the after-side chain, mirroring the before half
+    // that closes the before-side chain (hed -> sts -> cplmg -> cpl -> eiq).
+    TaskID dep_a = none;
+    if ((phed != nullptr) && (strang_order == 2)) {
+      id.hedsa = tl["after_timeintegrator"]->AddTask(&MHD::HEDSourceHalfAfter, this,
                                                      none);
+      dep_a = id.hedsa;
+    }
+    id.stranga = tl["after_timeintegrator"]->AddTask(&MHD::StrangParabolicHalf, this,
+                                                     dep_a);
     id.cplmga  = tl["after_timeintegrator"]->AddTask(&MHD::MatterRadCouplingMGHalf, this,
                                                      id.stranga);
     id.cpla    = tl["after_timeintegrator"]->AddTask(&MHD::MatterRadCouplingHalf, this,
@@ -135,7 +145,9 @@ void MHD::AssembleMHDTasks(std::map<std::string, std::shared_ptr<TaskList>> tl) 
   // operator-split HED energy sources (laser preheat, #235), once per step BEFORE the
   // hyperbolic update (after the Strang before-half, when on), so the end-of-step
   // ConsToPrim, NewTimeStep and outputs see the heated state.  phed is non-null only
-  // when a source block exists, so default runs add no task (byte-identical).
+  // when a source block exists, so default runs add no task (byte-identical).  With
+  // strang_order = 2 (#397) this task applies only [t, t+dt/2]; HEDSourceHalfAfter
+  // applies the rest at the start of the after-side chain.
   if (phed != nullptr) {
     TaskID dep = strang_split ? id.strangb : id.savest;
     id.hedsrc = tl["before_timeintegrator"]->AddTask(&MHD::HEDSourceStep, this, dep);
@@ -620,13 +632,82 @@ TaskStatus MHD::MatterRadCouplingHalf(Driver *pdrive, int stage) {
   auto tbl = pmy_pack->pmhd->eos_tbl;
   // #233: exchange with the ELECTRONS (T_e, C_e) and apply it to e_ele as well as E.
   const bool to_ele = mrad_ele_energy;
+  // #397: strang_order = 2 -> TR-BDF2 over the half step (utils/trbdf2.hpp), falling
+  // back per cell to the backward-Euler step below when a stage state is not positive
+  const bool order2 = (strang_order == 2);
   par_for("mrad_cpl", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
   KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+    // per-cell Planck chi_a at the electron energy density ee (opac_local => table)
+    auto chi_at = [&](const Real rho_c, const Real ee) {
+      Real te = tbl.Te(rho_c, ee/rho_c);
+      Real rho_cgs = rho_c*dens_cgs;
+      Real kap = radiationfld::GreyPlanckMean(opac, rho_cgs, te, 1.0);
+      Real ch = op_si_calib::OpacityCodeFromCgs(kap, rho_cgs, len_cgs);
+      return (ch > 0.0) ? ch : 0.0;
+    };
+    // stage states y = (E_r, matter energy): E_r >= 0 and the matter energy above
+    // e_min (0, or the table floor rho e_e(rho, T_min) on the tabulated electron path,
+    // which the BE table solve never goes below)
+    Real e_min = 0.0;
+    auto admissible = [&](const Real *y) {
+      return Kokkos::isfinite(y[0]) && Kokkos::isfinite(y[1]) && (y[0] >= 0.0) &&
+             (y[1] > e_min);
+    };
     if (to_ele) {
       Real rho = u(m,IDN,k,j,i);
       Real e_ele = u(m,eele_idx,k,j,i);
       // no gas or no electron energy (vacuum floor): no exchange
       if (!(rho > 0.0) || !(e_ele > 0.0)) { return; }
+      if (order2) {
+        if (eos_aware) { e_min = rho*tbl.EnergyEle(rho, tbl.TempMin()); }
+        // BE stage on y = (E_r, e_ele) from `st`: X = Phi(X), Phi(X) = the BE exchange
+        // with chi_a at the solution, chi_a(e_ele - X) (opac_local).  Phi is monotone in
+        // chi_a and lies between 0 (chi_a = 0) and X_eq (chi_a -> inf, full relaxation),
+        // so X - Phi(X) changes sign on [0, X_eq]: solved there by the Illinois method
+        // (bracketed, utils/trbdf2.hpp).  Without opac_local chi_a is fixed: one solve.
+        auto exch = [&](const Real *st, const Real ch, const Real tau, Real &x) {
+          if (eos_aware) {
+            x = radiationfld::ElectronRadiationExchangeTable(tbl, rho, st[1], st[0], ch,
+                                                             cl, arad, tau);
+            return true;
+          }
+          Real ern, emn;
+          bool ok = radiationfld::PointImplicitElectronRadiationCoupling(st[0], st[1],
+                        cv, ch, cl, arad, tau, ern, emn);
+          x = ern - st[0];
+          return ok;
+        };
+        auto be = [&](const Real *st, const Real *, const Real tau, Real *out) {
+          Real x;
+          if (!opac_local) {
+            if (!exch(st, chia, tau, x)) { return false; }
+          } else {
+            Real xeq;
+            if (!exch(st, trbdf2::kHugeDepth/(tau*cl), tau, xeq)) { return false; }
+            auto gfun = [&](const Real xx, Real &gx) {
+              Real ee = st[1] - xx;
+              if (!(ee > 0.0)) { return false; }
+              Real ph;
+              if (!exch(st, chi_at(rho, ee), tau, ph)) { return false; }
+              gx = xx - ph;
+              return true;
+            };
+            if (!trbdf2::SolveBracketed(gfun, 0.0, xeq, x)) { return false; }
+          }
+          out[0] = st[0] + x;
+          out[1] = st[1] - x;
+          return true;
+        };
+        Real y0[2] = {er(m,0,k,j,i), e_ele}, y1[2];
+        if (trbdf2::Step<2>(2, y0, half_dt, be, admissible, y1)) {
+          Real exch = y1[0] - y0[0];   // applied once, equal and opposite
+          er(m,0,k,j,i)       += exch;
+          u(m,eele_idx,k,j,i) -= exch;
+          u(m,IEN,k,j,i)      -= exch;
+          return;
+        }
+        // not admissible: the first-order backward-Euler step below for this cell
+      }
       Real chia_cell = chia;
       if (opac_local) {   // per-cell Planck mean at the table T_e (opac_local => table)
         Real te = tbl.Te(rho, e_ele/rho);
@@ -683,6 +764,44 @@ TaskStatus MHD::MatterRadCouplingHalf(Driver *pdrive, int stage) {
         chia_cell = (ch > 0.0) ? ch : 0.0;       // no exchange for degenerate lookups
       }
     }
+    if (order2 && (e_gas > 0.0)) {
+      // #397: TR-BDF2 on y = (E_r, e_gas).  e_ele is untouched on this path, so T_e and
+      // chi_a stay fixed; the EOS-aware c_v depends on e_ion = e_gas - e_ele and is taken
+      // from `cf`, then iterated to c_v(result).
+      const Real e_ele_c = u(m,eele_idx,k,j,i);
+      auto cv_at = [&](const Real eg) {
+        Real te = tbl.Te(rho, e_ele_c/rho);
+        Real ti = tbl.Ti(rho, (eg - e_ele_c)/rho);
+        return rho*(tbl.CvEle(rho, te) + tbl.CvIon(rho, ti));
+      };
+      // EOS-aware: the ion energy e_gas - e_ele must stay positive in every stage
+      if (eos_aware) { e_min = e_ele_c; }
+      // Picard on c_v (no monotone bracket here: the 1T EOS-aware closure e = c_v T is
+      // the #183 placeholder); a stage that does not converge falls back to BE
+      auto be = [&](const Real *st, const Real *cf, const Real tau, Real *out) {
+        const int npass = eos_aware ? trbdf2::kMaxPass : 1;
+        Real ecf = cf[1], cv_last = -1.0;
+        for (int p = 0; p < npass; ++p) {
+          Real cvp = eos_aware ? cv_at(ecf) : cv;
+          if (p > 0 && Kokkos::fabs(cvp - cv_last) <= trbdf2::kCoefTol*cvp) {
+            return true;
+          }
+          cv_last = cvp;
+          if (!radiationfld::PointImplicitGreyCoupling(st[0], st[1], cvp, chia_cell, cl,
+                  arad, tau, out[0], out[1])) { return false; }
+          if (!(out[1] > 0.0)) { return false; }
+          ecf = out[1];
+        }
+        return !eos_aware;
+      };
+      Real y0[2] = {er(m,0,k,j,i), e_gas}, y1[2];
+      if (trbdf2::Step<2>(2, y0, half_dt, be, admissible, y1)) {
+        Real exch = y1[0] - y0[0];
+        er(m,0,k,j,i) += exch;
+        u(m,IEN,k,j,i) = (e_gas - exch) + ke_d + me_d;
+        return;
+      }
+    }
     Real e_rad_new, e_gas_new;
     radiationfld::PointImplicitGreyCoupling(er(m,0,k,j,i), e_gas, cv_cell, chia_cell,
                                             cl, arad, half_dt, e_rad_new, e_gas_new);
@@ -724,6 +843,10 @@ TaskStatus MHD::MatterRadCouplingMGHalf(Driver *, int) {
   const bool to_ele = mgfld_ele_energy, tab = mgfld_eos_aware;
   const Real cv = mgfld_cv, arad = mgfld_arad, kb = mgfld_kboltz;
   const Real cl = pmg_op->c_light();
+  if (strang_order == 2) {   // #397: TR-BDF2 half step (its own kernel)
+    MatterRadCouplingMGTRBDF2(half_dt);
+    return TaskStatus::complete;
+  }
   par_for("mrad_mg_cpl", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
   KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
     Real rho = u(m,IDN,k,j,i);
@@ -761,6 +884,86 @@ TaskStatus MHD::MatterRadCouplingMGHalf(Driver *, int) {
     u(m,IEN,k,j,i) -= x;
   });
   return TaskStatus::complete;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn void MHD::MatterRadCouplingMGTRBDF2
+//! \brief #397 (strang_order = 2): the multigroup coupling half step of
+//! MatterRadCouplingMGHalf as one TR-BDF2 step (utils/trbdf2.hpp) on
+//! y = (E_0..E_{ng-1}, e_mat), with the same BE stage solvers (arrowhead / table).  The
+//! per-group chi is frozen (mg_cpl_chi), so each stage is one exact solve.  A cell whose
+//! stage state leaves the admissible set (E_g < 0, e_mat <= 0 or, tabulated, below the
+//! table floor) takes the BE half step, the strang_order = 1 result.  A separate kernel
+//! so the default kernel keeps its small per-thread footprint.
+
+void MHD::MatterRadCouplingMGTRBDF2(const Real half_dt) {
+  auto &indcs = pmy_pack->pmesh->mb_indcs;
+  int is = indcs.is, ie = indcs.ie;
+  int js = indcs.js, je = indcs.je;
+  int ks = indcs.ks, ke = indcs.ke;
+  int nmb1 = pmy_pack->nmb_thispack - 1;
+  auto u = u0;
+  auto b = b0;
+  auto er = erad_mg;
+  auto gbnd = mg_cpl_bounds;
+  auto chi = mg_cpl_chi;
+  auto tbl = eos_tbl;
+  const int ng = pmg_op->ngroups();
+  const int eele_idx = nmhd;
+  const bool to_ele = mgfld_ele_energy, tab = mgfld_eos_aware;
+  const Real cv = mgfld_cv, arad = mgfld_arad, kb = mgfld_kboltz;
+  const Real cl = pmg_op->c_light();
+  par_for("mrad_mg_cpl2", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
+  KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+    constexpr int NY = radiationfld::kMaxCoupledGroups + 1;
+    Real rho = u(m,IDN,k,j,i);
+    Real e_mat;
+    if (to_ele) {
+      e_mat = u(m,eele_idx,k,j,i);
+    } else {
+      Real mx = u(m,IM1,k,j,i), my = u(m,IM2,k,j,i), mz = u(m,IM3,k,j,i);
+      Real ke_d = (rho > 0.0) ? 0.5*(mx*mx + my*my + mz*mz)/rho : 0.0;
+      Real bx = 0.5*(b.x1f(m,k,j,i) + b.x1f(m,k,j,i+1));
+      Real by = 0.5*(b.x2f(m,k,j,i) + b.x2f(m,k,j+1,i));
+      Real bz = 0.5*(b.x3f(m,k,j,i) + b.x3f(m,k+1,j,i));
+      e_mat = u(m,IEN,k,j,i) - ke_d - 0.5*(bx*bx + by*by + bz*bz);
+    }
+    if (!(rho > 0.0) || !(e_mat > 0.0)) { return; }   // vacuum / floor: no exchange
+    // BE stage from st over tau (the strang_order = 1 solvers)
+    auto be = [&](const Real *st, const Real *, const Real tau, Real *out) {
+      if (tab) {
+        Real xs = radiationfld::MultigroupElectronExchangeTable(tbl, rho, st[ng], ng,
+                      st, gbnd.data(), chi.data(), cl, arad, kb, tau, out);
+        out[ng] = st[ng] - xs;
+        return true;
+      }
+      Real e_ion_dummy;
+      return radiationfld::MultigroupArrowheadCoupling(ng, st, gbnd.data(), chi.data(),
+                 st[ng], 0.0, cv, 0.0, cl, arad, kb, 0.0, tau, out, out[ng],
+                 e_ion_dummy);
+    };
+    const Real e_min = tab ? rho*tbl.EnergyEle(rho, tbl.TempMin()) : 0.0;
+    auto admissible = [&](const Real *y) {
+      for (int g = 0; g < ng; ++g) {
+        if (!Kokkos::isfinite(y[g]) || !(y[g] >= 0.0)) { return false; }
+      }
+      return Kokkos::isfinite(y[ng]) && (y[ng] > e_min);
+    };
+    Real y0[NY], y1[NY];
+    for (int g = 0; g < ng; ++g) { y0[g] = er(m,g,k,j,i); }
+    y0[ng] = e_mat;
+    if (!trbdf2::Step<NY>(ng + 1, y0, half_dt, be, admissible, y1)) {
+      // the first-order BE half step (as MatterRadCouplingMGHalf, strang_order = 1)
+      if (!be(y0, y0, half_dt, y1)) { return; }
+    }
+    // the matter loses what the groups gain (sum_g E_g + E conserved)
+    Real x = 0.0;
+    for (int g = 0; g < ng; ++g) { x += y1[g] - y0[g]; }
+    if (x == 0.0) { return; }
+    for (int g = 0; g < ng; ++g) { er(m,g,k,j,i) = y1[g]; }
+    if (to_ele) { u(m,eele_idx,k,j,i) -= x; }
+    u(m,IEN,k,j,i) -= x;
+  });
 }
 
 //----------------------------------------------------------------------------------------
@@ -920,7 +1123,29 @@ TaskStatus MHD::RecvFlux(Driver *pdrive, int stage) {
 
 TaskStatus MHD::HEDSourceStep(Driver *pdrive, int /*stage*/) {
   if (phed == nullptr) { return TaskStatus::complete; }
+  if (strang_split && (strang_order == 2)) {
+    // #397: first half of the symmetric split, [t, t+dt/2]
+    phed->Apply(pmy_pack->pmesh->time, 0.5*pmy_pack->pmesh->dt, pdrive->pparabolic);
+    return TaskStatus::complete;
+  }
   phed->Apply(pmy_pack->pmesh->time, pmy_pack->pmesh->dt, pdrive->pparabolic);
+  return TaskStatus::complete;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn TaskStatus MHD::HEDSourceHalfAfter
+//! \brief #397 (strang_order = 2): second half of the symmetric HED source split,
+//! [t+dt/2, t+dt], at the start of "after_timeintegrator" (pmesh->time is still the
+//! start of the step there: the driver advances it after this list).  With the first
+//! half in HEDSourceStep the source is placed  S(dt/2) . [Strang core] . S(dt/2), so a
+//! source that is a function of time and position only (the preheat) is split to second
+//! order (Strang 1968).  The burn and alpha sources keep their frozen-T sub-solvers
+//! inside each half (first order in their own temperature feedback; see ADR-0009).
+
+TaskStatus MHD::HEDSourceHalfAfter(Driver *pdrive, int /*stage*/) {
+  if (phed == nullptr) { return TaskStatus::complete; }
+  const Real half = 0.5*pmy_pack->pmesh->dt;
+  phed->Apply(pmy_pack->pmesh->time + half, half, pdrive->pparabolic);
   return TaskStatus::complete;
 }
 
@@ -1007,6 +1232,9 @@ void MHD::ApplyEIEquilibration(const Real dt) {
   const eiq::EIQParams par = eiq_par;
   const Real gm1 = peos->eos_data.gamma - 1.0;
   const Real fe = eiq_f_ele, fi = eiq_f_ion;
+  // #397: TR-BDF2 (only on the Strang path with strang_order = 2; the Lie full step and
+  // the default keep the backward-Euler step below)
+  const bool order2 = strang_split && (strang_order == 2);
   par_for("ei_equil", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
   KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
     Real rho = u(m,IDN,k,j,i);
@@ -1020,6 +1248,116 @@ void MHD::ApplyEIEquilibration(const Real dt) {
     Real me_d = 0.5*(bx*bx + by*by + bz*bz);
     Real e_ion = u(m,IEN,k,j,i) - ke_d - me_d - e_ele;
     if (!(e_ele > 0.0) || !(e_ion > 0.0)) return;   // floors / subtraction noise
+    if (order2) {
+      // temperatures, heat capacities and exchange coefficient at (ee, ei); false if
+      // the state has no exchange (zero Zbar)
+      auto coeffs = [&](const Real ee, const Real ei, Real &dtk, Real &rc, Real &kk) {
+        Real t_e, t_i, c_e, c_i, z;
+        if (tab) {
+          t_e = tbl.Te(rho, ee/rho);
+          t_i = tbl.Ti(rho, ei/rho);
+          c_e = rho*tbl.CvEle(rho, t_e);
+          c_i = rho*tbl.CvIon(rho, t_i);
+          z = Kokkos::fmax(tbl.Zbar(rho, t_e), par.zbar_floor);
+        } else {
+          t_e = fe*gm1*ee/rho;
+          t_i = fi*gm1*ei/rho;
+          c_e = rho/(gm1*fe);
+          c_i = rho/(gm1*fi);
+          z = par.zbar;
+        }
+        if (!(z > 0.0) || !(c_e > 0.0) || !(c_i > 0.0)) { return false; }
+        dtk = t_e - t_i;
+        rc = 1.0/c_e + 1.0/c_i;
+        kk = eiq::ExchangeCoeffCode(par, rho, z, t_e, t_i);
+        return Kokkos::isfinite(kk) && (kk >= 0.0);
+      };
+      // BE stage on y = (e_ele, e_ion): the root of F(x) = x - tau K(y') (T_e - T_i)(y'),
+      // y' = (e_ele - x, e_ion + x), with K, T and C at y' (utils/trbdf2.hpp,
+      // coefficients).  F(0) has the sign of -(T_e - T_i) and F(x_eq) that of x_eq,
+      // x_eq the exchange that equalises T_e and T_i, so the root is in [0, x_eq] and BE
+      // never crosses T_e = T_i.  Newton from x = 0 with the Jacobian
+      // 1 + tau K (1/C_e + 1/C_i) (dK/dT dropped; its first iteration is the first-order
+      // path's step) is accepted when it converges without crossing; otherwise the
+      // bracketed Illinois solve on [0, x_eq].
+      const Real ee_min = tab ? rho*tbl.EnergyEle(rho, tbl.TempMin()) : 0.0;
+      const Real ei_min = tab ? rho*tbl.EnergyIon(rho, tbl.TempMin()) : 0.0;
+      auto ffun = [&](const Real *st, const Real tau, const Real x, Real &fx, Real &jac) {
+        Real ee = st[0] - x, ei = st[1] + x;
+        if (!(ee > 0.0) || !(ei > 0.0)) { return false; }
+        Real dtk, rc, kk;
+        if (!coeffs(ee, ei, dtk, rc, kk)) { return false; }
+        fx = x - tau*kk*dtk;
+        jac = 1.0 + tau*kk*rc;
+        return Kokkos::isfinite(fx);
+      };
+      auto be = [&](const Real *st, const Real *, const Real tau, Real *out) {
+        Real f0, j0;
+        if (!ffun(st, tau, 0.0, f0, j0)) { return false; }
+        if (f0 == 0.0) { out[0] = st[0]; out[1] = st[1]; return true; }
+        // Newton (a few iterations; the usual, non-stiff case)
+        Real x = 0.0, fx = f0, jx = j0;
+        const Real xtol = trbdf2::kCoefTol*(st[0] + st[1]);
+        for (int p = 0; p < 8; ++p) {
+          Real dx = -fx/jx;
+          x += dx;
+          if (!ffun(st, tau, x, fx, jx)) { break; }
+          // converged, on the same side of T_e = T_i as the start (-f0 has the sign of
+          // T_e - T_i; x - fx = tau K (T_e - T_i) at x)
+          if (Kokkos::fabs(dx) <= xtol) {
+            if ((x - fx)*(-f0) >= 0.0) {
+              out[0] = st[0] - x;
+              out[1] = st[1] + x;
+              return true;
+            }
+            break;
+          }
+        }
+        // bracketed solve on [0, x_eq]
+        Real xeq;
+        if (tab) {
+          Real lo = tbl.Te(rho, st[0]/rho), hi = tbl.Ti(rho, st[1]/rho);
+          if (lo > hi) { Real t = lo; lo = hi; hi = t; }
+          const Real etot = st[0] + st[1];
+          for (int it = 0; it < 60; ++it) {
+            Real mid = Kokkos::sqrt(lo*hi);
+            Real h = rho*(tbl.EnergyEle(rho, mid) + tbl.EnergyIon(rho, mid)) - etot;
+            if (h < 0.0) { lo = mid; } else { hi = mid; }
+          }
+          xeq = st[0] - rho*tbl.EnergyEle(rho, Kokkos::sqrt(lo*hi));
+        } else {
+          xeq = (fe*st[0] - fi*st[1])/(fe + fi);   // f_e e_e' = f_i e_i'
+        }
+        auto g = [&](const Real xx, Real &gx) {
+          Real jj;
+          return ffun(st, tau, xx, gx, jj);
+        };
+        if (!trbdf2::SolveBracketed(g, 0.0, xeq, x)) { return false; }
+        out[0] = st[0] - x;
+        out[1] = st[1] + x;
+        return true;
+      };
+      auto admissible = [&](const Real *y) {
+        return Kokkos::isfinite(y[0]) && Kokkos::isfinite(y[1]) && (y[0] > ee_min) &&
+               (y[1] > ei_min);
+      };
+      Real y0[2] = {e_ele, e_ion}, y1[2];
+      if (trbdf2::Step<2>(2, y0, dt, be, admissible, y1)) {
+        // a relaxation must not cross T_e = T_i.  TR-BDF2 can (R(z) < 0) whenever
+        // z = tau K (1/C_e + 1/C_i) > 1 + sqrt 2 (linear case), by up to 21% of the
+        // gap; there the cell takes BE (which never crosses, and is capped on the
+        // table): a first-order step in that stiff range.  The grey
+        // and multigroup couplings have no such guard: there the overshoot of a stiff
+        // step is the L-stable R(z) >= -0.21 between two energy reservoirs.
+        Real d0, d1, rc, kk;
+        if (coeffs(y0[0], y0[1], d0, rc, kk) && coeffs(y1[0], y1[1], d1, rc, kk) &&
+            (d0*d1 >= 0.0)) {
+          u(m,eele_idx,k,j,i) -= (y0[0] - y1[0]);   // E unchanged: e_ion by subtraction
+          return;
+        }
+      }
+      // not admissible: the first-order step below for this cell
+    }
     Real te, ti, ce, ci, zb;
     if (tab) {
       te = tbl.Te(rho, e_ele/rho);

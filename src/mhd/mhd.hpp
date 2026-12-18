@@ -76,7 +76,8 @@ struct MHDTaskIDs {
   TaskID opseiq;     // e-i equilibration, full step (Lie path, #234)
   TaskID cplmgb;     // multigroup matter-radiation coupling, before (Strang, #230)
   TaskID cplmga;     // multigroup matter-radiation coupling, after  (Strang, #230)
-  TaskID hedsrc;     // operator-split HED energy sources (preheat #235), once per step
+  TaskID hedsrc;     // HED energy sources (#235): once per step, or the first half (#397)
+  TaskID hedsa;      // #397: after-side HED source half (strang_order = 2)
   TaskID prefb;      // #287: ghost exchange + ConsToPrim after the before-side split
   TaskID prefa;      // #287: the same after the after-side split tasks
   TaskID irecv;
@@ -324,7 +325,8 @@ class MHD {
   // hed_sources.hpp): the constant-rate laser preheat deposition (#235, Ellison sec.
   // 2.1.3).  Built only when a source block (<preheat>) exists in the input, so default
   // runs allocate nothing, add no task and stay byte-identical.  Applied once per step
-  // in "before_timeintegrator" (HEDSourceStep).
+  // in "before_timeintegrator" (HEDSourceStep), or with strang_order = 2 half before
+  // and half after the hyperbolic update (HEDSourceHalfAfter, #397).
   hed::HEDSources *phed = nullptr;
 
   // Strang-split orchestration of the coupled timestep (#115/[B2], ADR-0009).  The active
@@ -341,6 +343,14 @@ class MHD {
   // MHD; `strang_field_ids` selects which evolved field each composite acts on.
   enum StrangField {SF_ERAD = 0, SF_ERADMG = 1, SF_U0 = 2, SF_BPHI = 3};
   bool strang_split = false;
+  // #397: temporal order of the Strang chain's own sub-steps.  1 (default, byte-
+  // identical): the coupling half steps (grey/multigroup matter-radiation, e-i exchange)
+  // are one backward-Euler solve each and the HED sources run once per step before the
+  // hyperbolic update (Lie), so the coupled stack is first order.  2: the coupling half
+  // steps are TR-BDF2 (utils/trbdf2.hpp, L-stable, BE fallback where a stage state is not
+  // positive) and the HED sources are split symmetrically, [t, t+dt/2] before and
+  // [t+dt/2, t+dt] after the hyperbolic update.  Needs strang_split.
+  int strang_order = 1;
   std::vector<parabolic::CompositeParabolicOperator*> strang_comps;
   std::vector<int> strang_field_ids;
 
@@ -442,6 +452,7 @@ class MHD {
   TaskStatus StrangParabolicHalf(Driver *d, int stage);
   TaskStatus MatterRadCouplingHalf(Driver *d, int stage);
   TaskStatus MatterRadCouplingMGHalf(Driver *d, int stage);  // #230, Strang half step
+  void MatterRadCouplingMGTRBDF2(const Real half_dt);   // #397, strang_order = 2
   void InitMGCouplingChi(const opacity::MultigroupOpacity &table, Real rho_bg,
                          Real te_bg);
   TaskStatus EIEquilibrationHalf(Driver *d, int stage);   // #234, Strang half step
@@ -449,6 +460,7 @@ class MHD {
   void ApplyEIEquilibration(const Real dt);
   // ...in "before_timeintegrator" list (HED energy sources: preheat #235)
   TaskStatus HEDSourceStep(Driver *d, int stage);
+  TaskStatus HEDSourceHalfAfter(Driver *d, int stage);  // #397, strang_order = 2
   TaskStatus RefreshPrimAfterSplit(Driver *d, int stage);   // #287
   // ...in "before_stagen_tl" task list
   TaskStatus InitRecv(Driver *d, int stage);

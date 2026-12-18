@@ -52,6 +52,7 @@ reconstruct  = plm
 rsolver      = llf
 nscalars     = 1                # passive scalar 0 carries e_ele (ADR-0002)
 strang_split = true             # lie leg: false
+strang_order = 1                # #397: the order study sets 2 (TR-BDF2)
 eiq_coupling = true             # #234 gate under test (off leg overrides)
 eiq_zbar     = 1.0              # hydrogen
 eiq_mi_si    = 1.67262192369e-27

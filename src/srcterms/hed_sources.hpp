@@ -105,6 +105,12 @@
 //!  is not stiff (the deposited energy per step is a small fraction of the gas energy
 //!  for any physical preheat window), so first-order splitting is adequate.  The tally
 //!  is written to restart files (#355/#356), so it continues across a restart.
+//!  With `<mhd> strang_order = 2` (#397) the source is instead split symmetrically:
+//!  Apply(t, dt/2) before the hyperbolic update and Apply(t + dt/2, dt/2) after it
+//!  (HEDSourceHalfAfter, "after_timeintegrator"), which makes the preheat split second
+//!  order.  The tallies add over the two calls; ndot is then the rate at the post-
+//!  hydro state of the second call.  Burn and alpha stay first order there (T_i is
+//!  frozen over each call).
 //!
 //!  UNITS.  `<preheat> units = code` (default): energy, lengths and times in code units.
 //!  `units = si`: energy in kJ, lengths in cm, times in ns, converted once at

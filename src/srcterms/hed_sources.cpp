@@ -399,7 +399,8 @@ HEDSources::~HEDSources() {
 
 void HEDSources::Apply(Real t, Real dt, const parabolic::ParabolicIntegrator &integ) {
   // burn first among the HED sources.  On the tabulated path T_i and p come from the
-  // temperatures cached by the last ConsToPrim (start of step); on the ideal path from
+  // temperatures cached by the last ConsToPrim (start of step; for the second half
+  // call of strang_order = 2, #397, the post-hydro state); on the ideal path from
   // the live u0, which operator-split tasks earlier in before_timeintegrator (Strang
   // half, FLD, conduction) may already have updated.  Either way T_i is frozen over the
   // step: a first-order (Lie) error, the same order as the splitting itself.  The alpha

@@ -57,6 +57,7 @@ fld_chi            = 1.0          # extinction => D = c/(3 chi) (meaningful diff
 fld_n_larsen       = 2.0
 fld_e_source       = -1.0         # INSULATED radiation box => E_r integral conserved
 strang_split       = true
+strang_order       = 1            # #397: the wrapper sets 2 for the TR-BDF2 leg
 mrad_coupling      = true
 mrad_chi_a         = 20.0         # coupling strong enough to move energy between species
 mrad_cv            = 1.0

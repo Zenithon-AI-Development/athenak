@@ -853,6 +853,23 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
   // Default off => the individual full-step operator tasks above run unchanged
   // (byte-identical).  The per-field composites are heap-owned (deleted in the dtor).
   strang_split = pin->GetOrAddBoolean("mhd","strang_split",false);
+  // #397: order of the Strang chain's coupling half steps and HED source split (see
+  // mhd.hpp).  Default 1: the first-order path, unchanged.
+  {
+    strang_order = pin->GetOrAddInteger("mhd","strang_order",1);
+    if ((strang_order != 1) && (strang_order != 2)) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                << std::endl << "<mhd> strang_order must be 1 or 2 (got " << strang_order
+                << ")" << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
+    if ((strang_order == 2) && !strang_split) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                << std::endl << "<mhd> strang_order = 2 needs strang_split = true "
+                << "(it sets the order of the Strang chain's sub-steps)" << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
+  }
   if (strang_split) {
     // erad (grey FLD) -- one composite per distinct evolved field.
     if (pfld_op != nullptr) {
