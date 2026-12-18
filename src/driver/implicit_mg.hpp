@@ -140,7 +140,10 @@ class ImplicitMG {
   Real sign_[6];
   // bottom: dense Cholesky factor (row-major, N x N), N = total blocks x cells per block
   int nbot_;
-  std::vector<Real> chol_;
+  std::vector<Real> chol_;            // dense assembly of the bottom matrix (setup only)
+  std::vector<Real> env_;             // envelope Cholesky factor, row by row
+  std::vector<size_t> eptr_;          // row q starts at env_[eptr_[q]]
+  std::vector<int> efirst_, perm_;    // first column of row q; new -> old ordering
   std::vector<int> recvcounts_, displs_;
 #if MPI_PARALLEL_ENABLED
   MPI_Comm comm_;

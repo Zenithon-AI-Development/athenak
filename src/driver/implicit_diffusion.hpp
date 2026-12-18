@@ -63,6 +63,7 @@
 // matrix, which is symmetric positive definite.  The arrays and the multigrid hierarchy
 // are rebuilt when MeshRefinement::mesh_generation changes (AMR regrid).
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 
@@ -100,7 +101,7 @@ class ImplicitDiffusionSolver {
   //! \brief Advance the evolved component of `u` (the operator's ivar) over `dt` by one
   //! backward-Euler step.  Ghosts of `u` are refreshed with op.ApplyBoundary first.
   //! Calls op.PostSuperstepProject(u) at the end (positivity floor, as on the RKL2 path).
-  void Step(ParabolicOperator &op, DvceArray5D<Real> u, Real dt);
+  bool Step(ParabolicOperator &op, DvceArray5D<Real> u, Real dt);
 
   // diagnostics of the last Step (summed over its Picard passes)
   int last_iterations() const { return last_iters_; }
@@ -116,6 +117,25 @@ class ImplicitDiffusionSolver {
   Real last_picard_change() const { return last_dpicard_; }
   int64_t total_iterations() const { return total_iters_; }
   Real tol() const { return tol_; }
+  // tolerance policy (#330 stage 4): the tolerance in force is max(tol, 64 eps
+  // (kappa_row + 1)), kappa_row the row Gershgorin bound of W^-1 A (Diagonal)
+  Real tol_eff() const { return tol_eff_; }
+  Real kappa_row() const { return kappa_row_; }
+  int64_t tol_raised() const { return tol_raised_; }      // solves with tol_eff > tol
+  Real max_tol_eff() const { return max_tol_eff_; }
+  // Picard stop: max(picard_tol, 20 tol_eff), a decade above the 2 tol_eff S noise of
+  // the change between two passes (constructor)
+  Real PicardTolerance() const { return std::max(picard_tol_, 20.0*tol_eff_); }
+  // soft failure: Step returns false (u unchanged) instead of stopping the run when a
+  // solve or the Picard iteration does not converge; ImplicitSplitStep then halves dt
+  void set_soft_fail(bool on) { soft_fail_ = on; }
+  int64_t failed_steps() const { return failed_steps_; }
+  // Picard not converged after npicard passes: keep the last pass (a lagged-K BE step)
+  // and count it (accept = true), or stop / halve (accept = false, the default)
+  void set_picard_accept(bool on) { picard_accept_ = on; }
+  int64_t picard_unconverged() const { return picard_unconverged_; }
+  Real max_unconverged_dpicard() const { return max_unconverged_dpicard_; }
+  int64_t halvings = 0;       // ImplicitSplitStep: step halvings (counted there)
   //! Gershgorin upper bound on the condition number of the last system solved.
   Real last_kappa_bound() const { return kappa_bound_; }
 
@@ -188,6 +208,15 @@ class ImplicitDiffusionSolver {
   Real last_dpicard_ = 0.0;
   int64_t total_iters_;
   Real kappa_bound_ = 1.0;
+  Real kappa_row_ = 1.0;
+  Real tol_eff_ = 0.0;        // set to tol_ in the constructor, then by Diagonal
+  int64_t tol_raised_ = 0;
+  Real max_tol_eff_ = 0.0;
+  bool soft_fail_ = false;
+  bool picard_accept_ = false;
+  int64_t picard_unconverged_ = 0;
+  Real max_unconverged_dpicard_ = 0.0;
+  int64_t failed_steps_ = 0;
   int ivar_;
   ImplicitBC bc_;
   // PCG vectors (nmb, 1, n3, n2, n1) with ghosts; kface = lagged conductances;
@@ -213,6 +242,16 @@ class ImplicitDiffusionSolver {
   DvceArray5D<Real> rh_, s_, t_, sh_;   // BiCGStab vectors (quad_cf_ only)
   void Allocate();
 };
+
+//----------------------------------------------------------------------------------------
+//! \fn ImplicitSplitStep
+//! \brief One operator-split backward-Euler step of `op` on `u` over `dt` (#330 stage 4,
+//! the `fld_implicit` path).  If a solve or the Picard iteration does not converge, the
+//! step is redone as two steps of dt/2 (recursively, at most kMaxHalvings deep; a
+//! smaller dt lowers kappa and contracts the Picard map faster), as OperatorSplitStep
+//! does for its maximum-principle guard.  Beyond that depth the run stops.
+void ImplicitSplitStep(ImplicitDiffusionSolver &solver, ParabolicOperator &op,
+                       DvceArray5D<Real> u, Real dt, int depth = 0);
 
 }  // namespace parabolic
 

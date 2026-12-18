@@ -69,6 +69,7 @@ reconstruct         = plm     # spatial reconstruction method
 rsolver             = hlle    # Riemann-solver to be used
 gamma               = 1.66666666666666667   # gamma = C_p/C_v
 fld_operator_split  = true    # wire grey FLD operator-split into the MHD step (#110)
+fld_implicit        = false   # true: backward-Euler grey FLD (#330 stage 4)
 fld_c_light         = 1.0     # code-unit speed of light
 fld_chi             = 1.0     # grey extinction (sets the diffusion coefficient)
 fld_n_larsen        = 2.0     # Larsen flux-limiter exponent

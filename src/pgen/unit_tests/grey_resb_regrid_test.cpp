@@ -64,6 +64,7 @@
 #include "mesh/meshblock_pack.hpp"
 #include "mesh/mesh_refinement.hpp"
 #include "mhd/mhd.hpp"
+#include "driver/implicit_diffusion.hpp"
 #include "radiation_fld/fld_grey_operator.hpp"
 #include "diffusion/resistive_bphi_operator.hpp"
 #include "pgen/pgen.hpp"
@@ -179,6 +180,13 @@ void GreyResbRegridFinalize(ParameterInput *pin, Mesh *pm) {
                  "grey erad total conserved at EVERY AMR check (mid-run, refined mesh)");
   test.CheckTrue(g_maxdev_bphi < 5.0e-9,
                  "resb bphi total conserved at EVERY AMR check (mid-run, refined mesh)");
+  // #330 stage 4: with mhd/fld_implicit the driver advanced erad by the backward-Euler
+  // solver, which must have rebuilt itself after each regrid (mesh_generation) and solved
+  auto *pimp = pmhd->pfld_imp;
+  if (pimp != nullptr) {
+    test.CheckTrue(pimp->total_iterations() > 0,
+                   "implicit grey FLD advanced erad through the regrids");
+  }
   if (global_variable::my_rank == 0) {
     std::cout << "### grey_resb_regrid_test: root_nmb=" << g_root_nmb
               << " peak_nmb=" << peak
@@ -187,6 +195,11 @@ void GreyResbRegridFinalize(ParameterInput *pin, Mesh *pm) {
               << " maxdev_erad=" << g_maxdev_erad
               << " maxdev_bphi=" << g_maxdev_bphi
               << std::endl;
+    if (pimp != nullptr) {
+      std::cout << "### implicit: total_iters=" << pimp->total_iterations()
+                << " halvings=" << pimp->halvings << " tol_raised="
+                << pimp->tol_raised() << std::endl;
+    }
   }
   test.Finish();
 }

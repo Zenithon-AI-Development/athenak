@@ -58,6 +58,7 @@
 #include "mesh/meshblock_pack.hpp"
 #include "mhd/mhd.hpp"
 #include "radiation_fld/fld_grey_operator.hpp"
+#include "driver/implicit_diffusion.hpp"
 #include "driver/parabolic_integrator.hpp"
 #include "pgen/pgen.hpp"
 #include "pgen/unit_tests/unit_test.hpp"
@@ -169,8 +170,15 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   const Real dt_super = tlim/static_cast<Real>(nsuper);
   test.CheckTrue(integ.NumStages(dt_super, dt_exp) > 2,
                  "STS superstep uses >2 RKL2 substages (dt_super >> dt_exp)");
+  // #330 stage 4: with <mhd> fld_implicit the step is MHD::AdvanceFLD's implicit branch
+  // (parabolic::ImplicitSplitStep on the solver MHD built), else its RKL2 branch
+  auto *pimp = pmhd->pfld_imp;
   for (int n = 0; n < nsuper; ++n) {
-    parabolic::OperatorSplitStep(integ, op, erad, dt_super);
+    if (pimp != nullptr) {
+      parabolic::ImplicitSplitStep(*pimp, op, erad, dt_super);
+    } else {
+      parabolic::OperatorSplitStep(integ, op, erad, dt_super);
+    }
   }
 
   // ---- (2) global L-inf/L1 error vs the analytic erfc Marshak wave, in an interior
@@ -253,7 +261,11 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   const Real cons_init = GlobalReduce(interior_sum(), false);
   const Real dt_cons = op_ins.ExplicitStableDt();
   for (int n = 0; n < 4; ++n) {
-    parabolic::OperatorSplitStep(integ, op_ins, econs, 5.0*dt_cons);
+    if (pimp != nullptr) {
+      parabolic::ImplicitSplitStep(*pimp, op_ins, econs, 5.0*dt_cons);
+    } else {
+      parabolic::OperatorSplitStep(integ, op_ins, econs, 5.0*dt_cons);
+    }
   }
   const Real cons_final = GlobalReduce(interior_sum(), false);
   test.CheckNear(cons_final, cons_init, 1.0e-10, 1.0e-12,
@@ -266,6 +278,14 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
               << " linf/contrast=" << (linf/contrast)
               << " l1/contrast=" << (l1/contrast)
               << " down_peak/contrast=" << (down_peak/contrast) << std::endl;
+    if (pimp != nullptr) {
+      std::cout << "### implicit: total_iters=" << pimp->total_iterations()
+                << " picard_passes_last=" << pimp->last_picard_passes()
+                << " halvings=" << pimp->halvings << " picard_unconverged="
+                << pimp->picard_unconverged() << " tol_raised="
+                << pimp->tol_raised() << " kappa_row=" << pimp->kappa_row()
+                << " dt_over_dtexp=" << (dt_super/dt_exp) << std::endl;
+    }
   }
 
   test.Finish();
