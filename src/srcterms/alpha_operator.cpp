@@ -110,8 +110,12 @@ void AlphaDiffusionOperator::OperatorAction(const DvceArray5D<Real> &u_in,
   const int nmb1 = pmy_pack->nmb_thispack - 1;
   auto size = pmy_pack->pmb->mb_size;
   auto csys = pmy_pack->pcoord->coord_system;
-  const bool one_d = pmy_pack->pmesh->one_d;
-  const bool two_d = pmy_pack->pmesh->two_d;
+  // #427: gate each direction on whether it is ACTIVE (x2 on multi_d, x3 on three_d),
+  // not on one_d/two_d: in the (r,z) mode of ADR-0016 one_d = two_d = false while x2 is
+  // inactive (nx2 = 1, js = je, no x2 ghosts), so an x2 pass would index j = js-1 and
+  // je+1 outside the array.  Identical to the old gates in 1D, 2D and 3D.
+  const bool x2on = pmy_pack->pmesh->multi_d;
+  const bool x3on = pmy_pack->pmesh->three_d;
   const int ia = ia_;
   const Real va = v_alpha_;
   auto dc = dcoef_;
@@ -126,8 +130,8 @@ void AlphaDiffusionOperator::OperatorAction(const DvceArray5D<Real> &u_in,
     f1(m,0,k,j,i) = AlphaFlux(u_in(m,ia,k,j,i-1), u_in(m,ia,k,j,i), dc(m,0,k,j,i-1),
                               dc(m,0,k,j,i), size.d_view(m).dx1, va);
   });
-  const bool do2 = !one_d && !axisym_;
-  if (!one_d) { Kokkos::deep_copy(f2, 0.0); }
+  const bool do2 = x2on && !axisym_;
+  if (x2on) { Kokkos::deep_copy(f2, 0.0); }
   if (do2) {
     par_for("alpha_flx2", DevExeSpace(), 0, nmb1, ks, ke, js, je+1, is, ie,
     KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
@@ -140,7 +144,7 @@ void AlphaDiffusionOperator::OperatorAction(const DvceArray5D<Real> &u_in,
                                 dc(m,0,k,j,i), dl, va);
     });
   }
-  if (!one_d && !two_d) {
+  if (x3on) {
     par_for("alpha_flx3", DevExeSpace(), 0, nmb1, ks, ke+1, js, je, is, ie,
     KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
       f3(m,0,k,j,i) = AlphaFlux(u_in(m,ia,k-1,j,i), u_in(m,ia,k,j,i), dc(m,0,k-1,j,i),
@@ -177,7 +181,7 @@ void AlphaDiffusionOperator::OperatorAction(const DvceArray5D<Real> &u_in,
         }
       });
     }
-    if (!one_d && !two_d) {
+    if (x3on) {
       par_for("alpha_out3", DevExeSpace(), 0, nmb1, js, je, is, ie,
       KOKKOS_LAMBDA(const int m, const int j, const int i) {
         if (OutflowFace(bcs.d_view(m, BoundaryFace::inner_x3))) {
@@ -205,10 +209,10 @@ void AlphaDiffusionOperator::OperatorAction(const DvceArray5D<Real> &u_in,
     }
     Real divf = FluxDivX1(csys, f1(m,0,k,j,i), f1(m,0,k,j,i+1), size.d_view(m).dx1,
                           rm, rp);
-    if (!one_d) {
+    if (x2on) {
       divf += FluxDivX2(csys, f2(m,0,k,j,i), f2(m,0,k,j+1,i), size.d_view(m).dx2, x1v);
     }
-    if (!one_d && !two_d) {
+    if (x3on) {
       divf += FluxDivX3(csys, f3(m,0,k,j,i), f3(m,0,k+1,j,i), size.d_view(m).dx3);
     }
     rhs_out(m,ia,k,j,i) = -divf;
@@ -316,22 +320,24 @@ void AlphaDiffusionOperator::ApplyBoundary(DvceArray5D<Real> &u) {
   const int ng = indcs.ng;
   const int nmb1 = pmy_pack->nmb_thispack - 1;
   const int n3 = u.extent_int(2), n2 = u.extent_int(3), n1 = u.extent_int(4);
-  const bool one_d = pmy_pack->pmesh->one_d;
-  const bool two_d = pmy_pack->pmesh->two_d;
+  // #427: x2 fill only where x2 is active (multi_d), x3 where x3 is (three_d); in the
+  // (r,z) mode one_d = two_d = false but nx2 = 1 has no x2 ghosts (see OperatorAction)
+  const bool x2on = pmy_pack->pmesh->multi_d;
+  const bool x3on = pmy_pack->pmesh->three_d;
   const int ia = ia_;
   par_for("alpha_bcx1", DevExeSpace(), 0, nmb1, 0, n3-1, 0, n2-1, 0, ng-1,
   KOKKOS_LAMBDA(const int m, const int k, const int j, const int g) {
     u(m,ia,k,j,is-1-g) = u(m,ia,k,j,is);
     u(m,ia,k,j,ie+1+g) = u(m,ia,k,j,ie);
   });
-  if (!one_d) {
+  if (x2on) {
     par_for("alpha_bcx2", DevExeSpace(), 0, nmb1, 0, n3-1, 0, ng-1, 0, n1-1,
     KOKKOS_LAMBDA(const int m, const int k, const int g, const int i) {
       u(m,ia,k,js-1-g,i) = u(m,ia,k,js,i);
       u(m,ia,k,je+1+g,i) = u(m,ia,k,je,i);
     });
   }
-  if (!one_d && !two_d) {
+  if (x3on) {
     par_for("alpha_bcx3", DevExeSpace(), 0, nmb1, 0, ng-1, 0, n2-1, 0, n1-1,
     KOKKOS_LAMBDA(const int m, const int g, const int j, const int i) {
       u(m,ia,ks-1-g,j,i) = u(m,ia,ks,j,i);

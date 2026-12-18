@@ -1,5 +1,6 @@
-# AthenaK input file for the (r,z) verification unit test of the grey FLD and the
-# anisotropic conduction operators (unit_tests/rz_parabolic_ops_test; #309 item 10, #346).
+# AthenaK input file for the (r,z) verification unit test of the grey FLD, the
+# anisotropic conduction and the alpha-diffusion operators
+# (unit_tests/rz_parabolic_ops_test; #309 item 10, #346, #427).
 #
 # Minimal harness driver: all checks run in ProblemGenerator::UserProblem and the program
 # exits before any time integration (nlim = tlim = 0).  A single physics block is required
@@ -15,7 +16,7 @@
 # faces.  The Python wrapper reruns this deck at nx1 = nx3 = 64 and 128.
 
 <comment>
-problem   = (r,z) Bessel-cosine verification of grey FLD + anisotropic conduction
+problem   = (r,z) Bessel-cosine verification of grey FLD + anisotropic conduction + alpha
 
 <job>
 basename  = rz_parabolic_ops_test   # problem ID: basename of output filenames
@@ -32,6 +33,8 @@ eps_fld   = 1.0e-3     # FLD mode amplitude relative to E0 = 1
 eps_cond  = 1.0e-5     # conduction mode amplitude relative to T0 = 1
 b0        = 3.0e-6     # uniform |B| (code): kappa_par/kappa_perp ~ 34
 vfs       = 1.0        # conduction Larsen free-streaming speed (cap on, inactive)
+eps_alpha = 1.0e-3     # alpha mode amplitude relative to E0 = 1 (#427)
+d_alpha   = 2.5e-2     # alpha diffusion coefficient D (constant, limiter off)
 
 <mesh>
 nghost    = 2          # Number of ghost cells

@@ -6,7 +6,9 @@
 //! \file rz_parabolic_ops_test.cpp
 //  \brief Unit test: the grey FLD operator and the anisotropic conduction operator on the
 //  2-D axisymmetric (r,z) mesh (ADR-0016; issue #309 item 10, #346), against closed-form
-//  Bessel-cosine eigenfunctions of the cylindrical Laplacian.
+//  Bessel-cosine eigenfunctions of the cylindrical Laplacian.  #427 adds the
+//  alpha-particle diffusion operator (battery L, see its comment) with a memory-safety
+//  sentinel.
 //
 //  MESH.  Cylindrical, nx2 = 1 (x2 = phi inactive), nx3 > 1 (x3 = z active): multi_d =
 //  false, three_d = true, rz_d = true.  r in [0, R] (axis at r = 0), z in [z0, z0 + L].
@@ -39,6 +41,8 @@
 //   (P) anisotropic conduction, b = phi-hat (uniform B_phi): grad T has no phi component
 //       in (r,z), so all conduction is perpendicular: Mo = -kappa_perp (k^2 + kz^2) eps
 //       phi.  Pins the radial (cylindrical) flux geometry at full weight.
+//   (L) alpha-particle energy diffusion (hed::AlphaDiffusionOperator), constant D, no
+//       flux limiter: linear, Mo = D lap(eps phi) (#427; see the battery's comment).
 //  For the conduction operator dE/dt = -div q, q = -kappa grad T, T = (gamma-1)
 //  (E - B^2/2)/rho (EosAwareTemp ideal path), so M(E) = div(kappa grad T) in energy
 //  units: no T <-> E factor enters.  kappa_par and kappa_perp are the operator's own
@@ -95,6 +99,7 @@
 #include "eos/eos.hpp"
 #include "diffusion/aniso_conduction_operator.hpp"
 #include "radiation_fld/fld_grey_operator.hpp"
+#include "srcterms/alpha_operator.hpp"
 #include "pgen/pgen.hpp"
 #include "pgen/unit_tests/unit_test.hpp"
 
@@ -426,6 +431,120 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     report("acond_bphi", e_p);
     test.CheckTrue(e_p.finite, "ACOND b=phi Bessel-cosine mode: finite");
     test.CheckTrue(lin < 1.0e-3*e_p.l1, "ACOND b=phi: cubic term << truncation");
+  }
+
+  // ===================== (L) alpha-particle energy diffusion (#427) ====================
+  // hed::AlphaDiffusionOperator with a constant D and the free-streaming limiter off
+  // (v_alpha = 0) is the linear operator M(E) = div(D grad E) on the same three-point
+  // finite-volume stencil, so the closed forms are those of (F): D x DCT-II eigenvalue
+  // for the pure axial mode (exact up to round-off; no linearisation term) and
+  // -D (k^2 + kz^2) eps phi for the Bessel-cosine mode (O(h^2), gated in the wrapper).
+  //
+  // #427: before the fix ApplyBoundary ran its x2 pass whenever !one_d, i.e. also in the
+  // (r,z) mode, where nx2 = 1 has no x2 ghosts: it wrote u(m,ia,k,js-1-g,i) and
+  // u(m,ia,k,je+1+g,i), which with LayoutRight are the neighbouring k rows of component
+  // ia (and, at k = 0 / n3-1, the last / first rows of components ia-1 / ia+1).  The
+  // field here is a 3-component array with E in component ia = 1 and the other two
+  // filled with a sentinel; the sentinel must survive bit for bit (memory safety), and
+  // the axial-mode check fails if the k rows are overwritten.  With axisymmetric = false
+  // the old OperatorAction also took the x2 flux pass (reading u(j = js-1)); in (r,z) the
+  // flag has nothing to act on, so both settings must give bit-identical actions.
+  {
+    const Real e0 = 1.0;
+    const Real eps = pin->GetOrAddReal("problem", "eps_alpha", 1.0e-3)*e0;
+    const Real dco = pin->GetOrAddReal("problem", "d_alpha", 2.5e-2);
+    const Real sentinel = -7.25;   // exactly representable, never produced by the op
+    const int nva = 3, ia = 1;
+    DvceArray5D<Real> ea("ealpha", nmb, nva, n3, n2, n1);
+    DvceArray5D<Real> ra("rhs_alpha", nmb, nva, n3, n2, n1);
+    DvceArray5D<Real> da("dalpha", nmb, 1, n3, n2, n1);
+    Kokkos::deep_copy(da, dco);    // ghosts included: no coefficient sync needed
+    auto h_e = Kokkos::create_mirror(ea);
+    auto h_p = Kokkos::create_mirror(ra);   // copies, not aliases
+    auto h_m = Kokkos::create_mirror(ra);
+    // odd part of the action for axisymmetric = axi; also checks the sentinels
+    auto odd_action = [&](bool axi, bool radial, bool &sentinel_ok) {
+      hed::AlphaDiffusionOperator op(pmbp, pin, ea, ia, da, 0.0, axi, 20000, 0.0);
+      sentinel_ok = true;
+      for (int sgn = 1; sgn >= -1; sgn -= 2) {
+        for (int n = 0; n < nva; ++n) {
+          for (int k = 0; k < n3; ++k) {
+            for (int j = 0; j < n2; ++j) {
+              for (int i = 0; i < n1; ++i) {
+                h_e(0, n, k, j, i) = (n == ia) ? e0 + sgn*eps*shape(k, i, radial)
+                                               : sentinel;
+              }
+            }
+          }
+        }
+        Kokkos::deep_copy(ea, h_e);
+        op.ApplyBoundary(ea);
+        op.OperatorAction(ea, ra);
+        Kokkos::deep_copy(h_e, ea);
+        for (int n = 0; n < nva; ++n) {
+          if (n == ia) continue;
+          for (int k = 0; k < n3; ++k) {
+            for (int j = 0; j < n2; ++j) {
+              for (int i = 0; i < n1; ++i) {
+                if (h_e(0, n, k, j, i) != sentinel) { sentinel_ok = false; }
+              }
+            }
+          }
+        }
+        Kokkos::deep_copy((sgn > 0) ? h_p : h_m, ra);
+      }
+      // the operator acts on component ia only: every other component of M is 0
+      for (int n = 0; n < nva; ++n) {
+        for (int k = ks; k <= ke; ++k) {
+          for (int i = is; i <= ie; ++i) {
+            if (n != ia && h_p(0, n, k, js, i) != 0.0) { sentinel_ok = false; }
+          }
+        }
+      }
+      auto out = Kokkos::create_mirror(ra);
+      for (int k = ks; k <= ke; ++k) {
+        for (int i = is; i <= ie; ++i) {
+          out(0, ia, k, js, i) = 0.5*(h_p(0, ia, k, js, i) - h_m(0, ia, k, js, i));
+        }
+      }
+      return out;
+    };
+
+    // (L0) pure axial mode: exact; round-off bound as (F0) with no linearisation term
+    bool sent_a0 = false, sent_n0 = false;
+    auto mo_a0 = odd_action(true, false, sent_a0);
+    auto mo_n0 = odd_action(false, false, sent_n0);
+    Norms e_l0 = norms(mo_a0, ia, dco*lam_dz, eps, false, dco);
+    const Real tol_l0 = 10.0*(4.0*DBL_EPSILON*e0/(eps*4.0*s2));
+    report("alpha_axial_exact", e_l0);
+    std::cout << "[rz_parabolic_ops_test] alpha_axial_exact bound=" << tol_l0
+              << std::endl;
+    test.CheckTrue(sent_a0 && sent_n0, "ALPHA (r,z): ApplyBoundary/OperatorAction leave "
+                   "the other components untouched (no j out of range, #427)");
+    test.CheckTrue(e_l0.finite, "ALPHA (r,z) axial mode: finite");
+    test.CheckTrue(std::fmax(e_l0.maxint, e_l0.ring) < tol_l0,
+                   "ALPHA (r,z): pure axial mode = D x DCT-II eigenvalue "
+                   "(x3 flux + dx3)");
+
+    // (L) Bessel-cosine mode: closed form -D (k^2 + kz^2) eps phi
+    bool sent_a = false, sent_n = false;
+    auto mo_a = odd_action(true, true, sent_a);
+    auto mo_n = odd_action(false, true, sent_n);
+    Norms e_l = norms(mo_a, ia, dco*lam_c, eps, true, dco);
+    report("alpha", e_l);
+    test.CheckTrue(sent_a && sent_n, "ALPHA (r,z) Bessel-cosine: other components "
+                   "untouched (#427)");
+    test.CheckTrue(e_l.finite, "ALPHA (r,z) Bessel-cosine mode: finite");
+    // axisymmetric = false has no azimuthal direction to act on in (r,z)
+    bool same = true;
+    for (int k = ks; k <= ke; ++k) {
+      for (int i = is; i <= ie; ++i) {
+        if (mo_a(0, ia, k, js, i) != mo_n(0, ia, k, js, i) ||
+            mo_a0(0, ia, k, js, i) != mo_n0(0, ia, k, js, i)) { same = false; }
+      }
+    }
+    test.CheckTrue(same, "ALPHA (r,z): axisymmetric = true/false give bit-identical "
+                   "actions (x2 inactive, no x2 flux pass, #427)");
   }
 
   test.Finish();
