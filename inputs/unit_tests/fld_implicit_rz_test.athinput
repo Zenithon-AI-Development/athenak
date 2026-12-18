@@ -58,6 +58,8 @@ tol       = 1.0e-10    # PCG scaled residual (see fld_implicit_test.athinput)
 maxit     = 100000
 npicard   = 1
 picard_tol = 0.0
+precond   = jacobi     # jacobi | mg (geometric multigrid V-cycle, #330 stage 2)
+mg_nu     = 2          # multigrid pre- and post-smoothing sweeps
 esrc_front = -1.0      # operator battery: >= 0 Dirichlet inner-x1 wall (off axis)
 dt_fac    = 1.0e4      # operator battery: dt = dt_fac dt_exp
 e0        = 1.0

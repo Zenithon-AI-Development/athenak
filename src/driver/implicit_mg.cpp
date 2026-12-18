@@ -1,0 +1,627 @@
+//========================================================================================
+// AthenaXXX astrophysical plasma code
+// Copyright(C) 2020 James M. Stone <jmstone@ias.edu> and the Athena code team
+// Licensed under the 3-clause BSD License (the "LICENSE")
+//========================================================================================
+//! \file implicit_mg.cpp
+//! \brief Geometric multigrid V-cycle preconditioner (#330 stage 2); see implicit_mg.hpp.
+
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <vector>
+
+#include "athena.hpp"
+#include "globals.hpp"
+#include "mesh/mesh.hpp"
+#include "mesh/meshblock_pack.hpp"
+#include "mesh/nghbr_index.hpp"
+#include "driver/implicit_mg.hpp"
+
+#if MPI_PARALLEL_ENABLED
+#include <mpi.h>
+#endif
+
+namespace parabolic {
+
+namespace {
+// largest bottom system solved by the dense Cholesky factorisation
+constexpr int kMaxBottom = 4096;
+
+void AllocLevel(MGLevel &L, int nmb) {
+  const int t1 = L.n1 + 2*L.g1, t2 = L.n2 + 2*L.g2, t3 = L.n3 + 2*L.g3;
+  L.x = DvceArray4D<Real>("mg_x", nmb, t3, t2, t1);
+  L.r = DvceArray4D<Real>("mg_r", nmb, t3, t2, t1);
+  L.y = DvceArray4D<Real>("mg_y", nmb, t3, t2, t1);
+  L.mv = DvceArray4D<Real>("mg_mv", nmb, L.n3, L.n2, L.n1);
+  L.mb = DvceArray4D<Real>("mg_mb", nmb, L.n3, L.n2, L.n1);
+  L.d = DvceArray4D<Real>("mg_d", nmb, L.n3, L.n2, L.n1);
+  L.a1 = DvceArray4D<Real>("mg_a1", nmb, L.n3, L.n2, L.n1 + 1);
+  L.a2 = DvceArray4D<Real>("mg_a2", nmb, L.n3, L.n2 + 1, L.n1);
+  L.a3 = DvceArray4D<Real>("mg_a3", nmb, L.n3 + 1, L.n2, L.n1);
+}
+}  // namespace
+
+//----------------------------------------------------------------------------------------
+//! \brief Build the level hierarchy and the neighbour tables (uniform mesh).
+
+ImplicitMG::ImplicitMG(MeshBlockPack *pp, int nu) : pmy_pack(pp), nu_(nu), nbot_(0) {
+  auto *pm = pp->pmesh;
+  x2on_ = pm->multi_d;
+  x3on_ = pm->three_d;
+  const int nd = 1 + (x2on_ ? 1 : 0) + (x3on_ ? 1 : 0);
+  // weighted-Jacobi weight with the best smoothing factor for the d-dimensional
+  // Laplacian, 2d/(2d+1): 2/3 (1D), 4/5 (2D), 6/7 (3D) (Trottenberg, Oosterlee &
+  // Schueller 2001, Multigrid, sec. 2.1 and 2.5 local Fourier analysis); < 1, so the
+  // sweep converges for any diagonally dominant system
+  omega_ = 2.0*nd/(2.0*nd + 1.0);
+  const int nmb = pp->nmb_thispack;
+  auto &indcs = pm->mb_indcs;
+  MGLevel L0;
+  L0.n1 = indcs.nx1; L0.n2 = indcs.nx2; L0.n3 = indcs.nx3;
+  L0.g1 = 1; L0.g2 = x2on_ ? 1 : 0; L0.g3 = x3on_ ? 1 : 0;
+  AllocLevel(L0, nmb);
+  lev_.push_back(L0);
+  while (true) {
+    const MGLevel &f = lev_.back();
+    bool even = (f.n1 % 2 == 0) && (!x2on_ || f.n2 % 2 == 0) && (!x3on_ || f.n3 % 2 == 0);
+    if (!even) break;
+    MGLevel c = f;
+    c.n1 = f.n1/2;
+    if (x2on_) c.n2 = f.n2/2;
+    if (x3on_) c.n3 = f.n3/2;
+    AllocLevel(c, nmb);
+    lev_.push_back(c);
+  }
+  // neighbour tables: one neighbour per face (uniform mesh)
+  nb_gid_ = HostArray2D<int>("mg_nbgid", nmb, 6);
+  nb_rank_ = HostArray2D<int>("mg_nbrank", nmb, 6);
+  nb_local_ = DvceArray2D<int>("mg_nblocal", nmb, 6);
+  nb_phys_ = DvceArray2D<int>("mg_nbphys", nmb, 6);
+  auto h_local = Kokkos::create_mirror_view(nb_local_);
+  auto h_phys = Kokkos::create_mirror_view(nb_phys_);
+  auto &nghbr = pp->pmb->nghbr;
+  const int me = global_variable::my_rank;
+  for (int m = 0; m < nmb; ++m) {
+    for (int s = 0; s < 6; ++s) {
+      nb_gid_(m, s) = -1; nb_rank_(m, s) = -1; h_local(m, s) = -1; h_phys(m, s) = 0;
+      const int dir = s/2, sgn = (s % 2 == 0) ? -1 : 1;
+      if ((dir == 1 && !x2on_) || (dir == 2 && !x3on_)) continue;
+      h_phys(m, s) = 1;   // until a neighbour is found
+      const int n = NeighborIndex(dir == 0 ? sgn : 0, dir == 1 ? sgn : 0,
+                                  dir == 2 ? sgn : 0, 0, 0);
+      const NeighborBlock nb = nghbr.h_view(m, n);
+      if (nb.gid < 0) continue;
+      h_phys(m, s) = 0;
+      nb_gid_(m, s) = nb.gid;
+      nb_rank_(m, s) = nb.rank;
+      if (nb.rank == me) { h_local(m, s) = nb.gid - pm->gids_eachrank[me]; }
+    }
+  }
+  Kokkos::deep_copy(nb_local_, h_local);
+  Kokkos::deep_copy(nb_phys_, h_phys);
+  for (int s = 0; s < 6; ++s) { sign_[s] = 1.0; }
+  // bottom size known here: fail at construction, not at the first solve
+  {
+    const MGLevel &B = lev_.back();
+    nbot_ = pm->nmb_total*B.n1*B.n2*B.n3;
+    if (nbot_ > kMaxBottom) {
+      if (global_variable::my_rank == 0) {
+        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                  << std::endl << "multigrid bottom system has " << nbot_
+                  << " unknowns (> " << kMaxBottom
+                  << "): use fewer, larger power-of-two MeshBlocks" << std::endl;
+      }
+      std::exit(EXIT_FAILURE);
+    }
+  }
+#if MPI_PARALLEL_ENABLED
+  MPI_Comm_dup(MPI_COMM_WORLD, &comm_);
+  // tags are (local block index) x 6 + side: they must stay below MPI_TAG_UB (the
+  // standard guarantees only >= 32767)
+  {
+    void *pub = nullptr;
+    int flag = 0;
+    MPI_Comm_get_attr(comm_, MPI_TAG_UB, &pub, &flag);
+    const int tag_ub = (flag && pub != nullptr) ? *static_cast<int *>(pub) : 32767;
+    if (6*nmb > tag_ub) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                << std::endl << "multigrid halo tags exceed MPI_TAG_UB (" << tag_ub
+                << "): too many MeshBlocks on rank " << me << std::endl;
+      MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);   // this rank only: stop all ranks
+    }
+  }
+#endif
+}
+
+ImplicitMG::~ImplicitMG() {
+#if MPI_PARALLEL_ENABLED
+  MPI_Comm_free(&comm_);
+#endif
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn Exchange
+//! \brief One-layer halo of a level vector, INCLUDING edges and corners, and the physical
+//! ghosts: the directions are done in turn, each over the full (ghost-inclusive) extent
+//! of the others, so a corner takes the diagonal neighbour's value through the face
+//! neighbour's already-filled ghost.  Physical sides get ghost = sign x adjacent cell
+//! (+1 zero-flux/axis, -1 homogeneous Dirichlet), the reflection the bilinear transfer
+//! operators use at a wall.  Same-rank neighbours: device copy; remote: host-staged MPI
+//! (tag = receiver's local block x 6 + receiver's side).
+
+void ImplicitMG::Exchange(int l, DvceArray4D<Real> &v) {
+  MGLevel &L = lev_[l];
+  const int nmb = pmy_pack->nmb_thispack;
+  const int n1 = L.n1, n2 = L.n2, n3 = L.n3, g1 = L.g1, g2 = L.g2, g3 = L.g3;
+  const int t1 = n1 + 2*g1, t2 = n2 + 2*g2, t3 = n3 + 2*g3;
+  auto nbl = nb_local_;
+  auto phys = nb_phys_;
+  const Real sg0 = sign_[0], sg1 = sign_[1], sg2 = sign_[2], sg3 = sign_[3];
+  const Real sg4 = sign_[4], sg5 = sign_[5];
+#if MPI_PARALLEL_ENABLED
+  const int me = global_variable::my_rank;
+  auto *pm = pmy_pack->pmesh;
+#endif
+  for (int dir = 0; dir < 3; ++dir) {
+    if ((dir == 1 && !x2on_) || (dir == 2 && !x3on_)) continue;
+    if (dir == 0) {
+      par_for("mg_ex1", DevExeSpace(), 0, nmb-1, 0, t3-1, 0, t2-1,
+      KOKKOS_LAMBDA(const int m, const int k, const int j) {
+        const int lo = nbl(m, 0), hi = nbl(m, 1);
+        if (lo >= 0) v(m, k, j, 0) = v(lo, k, j, n1-1+g1);
+        if (hi >= 0) v(m, k, j, n1+g1) = v(hi, k, j, g1);
+        if (phys(m, 0)) v(m, k, j, 0) = sg0*v(m, k, j, g1);
+        if (phys(m, 1)) v(m, k, j, n1+g1) = sg1*v(m, k, j, n1-1+g1);
+      });
+    } else if (dir == 1) {
+      par_for("mg_ex2", DevExeSpace(), 0, nmb-1, 0, t3-1, 0, t1-1,
+      KOKKOS_LAMBDA(const int m, const int k, const int i) {
+        const int lo = nbl(m, 2), hi = nbl(m, 3);
+        if (lo >= 0) v(m, k, 0, i) = v(lo, k, n2-1+g2, i);
+        if (hi >= 0) v(m, k, n2+g2, i) = v(hi, k, g2, i);
+        if (phys(m, 2)) v(m, k, 0, i) = sg2*v(m, k, g2, i);
+        if (phys(m, 3)) v(m, k, n2+g2, i) = sg3*v(m, k, n2-1+g2, i);
+      });
+    } else {
+      par_for("mg_ex3", DevExeSpace(), 0, nmb-1, 0, t2-1, 0, t1-1,
+      KOKKOS_LAMBDA(const int m, const int j, const int i) {
+        const int lo = nbl(m, 4), hi = nbl(m, 5);
+        if (lo >= 0) v(m, 0, j, i) = v(lo, n3-1+g3, j, i);
+        if (hi >= 0) v(m, n3+g3, j, i) = v(hi, g3, j, i);
+        if (phys(m, 4)) v(m, 0, j, i) = sg4*v(m, g3, j, i);
+        if (phys(m, 5)) v(m, n3+g3, j, i) = sg5*v(m, n3-1+g3, j, i);
+      });
+    }
+#if MPI_PARALLEL_ENABLED
+    // remote neighbours in this direction: one layer over the full extent of the others
+    const int nlay = (dir == 0) ? t3*t2 : ((dir == 1) ? t3*t1 : t2*t1);
+    std::vector<int> lm, ls;
+    for (int m = 0; m < nmb; ++m) {
+      for (int sd = 2*dir; sd < 2*dir + 2; ++sd) {
+        if (nb_gid_(m, sd) < 0 || nb_rank_(m, sd) == me) continue;
+        lm.push_back(m); ls.push_back(sd);
+      }
+    }
+    const int nmsg = static_cast<int>(lm.size());
+    if (nmsg == 0) continue;
+    const int tot = nmsg*nlay;
+    if (static_cast<int>(dsend_.extent(0)) < tot) {   // grow once, then reuse
+      Kokkos::realloc(dsend_, tot);
+      Kokkos::realloc(drecv_, tot);
+      hsend_ = Kokkos::create_mirror_view(dsend_);
+      hrecv_ = Kokkos::create_mirror_view(drecv_);
+    }
+    auto dsend = dsend_, drecv = drecv_;
+    for (int q = 0; q < nmsg; ++q) {
+      const int m = lm[q], o = q*nlay;
+      const bool up = (ls[q] % 2 == 1);
+      if (dir == 0) {
+        const int ii = up ? (n1-1+g1) : g1;
+        par_for("mg_pk1", DevExeSpace(), 0, t3-1, 0, t2-1,
+        KOKKOS_LAMBDA(const int k, const int j) {
+          dsend(o + k*t2 + j) = v(m, k, j, ii);
+        });
+      } else if (dir == 1) {
+        const int jj = up ? (n2-1+g2) : g2;
+        par_for("mg_pk2", DevExeSpace(), 0, t3-1, 0, t1-1,
+        KOKKOS_LAMBDA(const int k, const int i) {
+          dsend(o + k*t1 + i) = v(m, k, jj, i);
+        });
+      } else {
+        const int kk = up ? (n3-1+g3) : g3;
+        par_for("mg_pk3", DevExeSpace(), 0, t2-1, 0, t1-1,
+        KOKKOS_LAMBDA(const int j, const int i) {
+          dsend(o + j*t1 + i) = v(m, kk, j, i);
+        });
+      }
+    }
+    auto hsend = hsend_, hrecv = hrecv_;
+    Kokkos::deep_copy(hsend, dsend);
+    std::vector<MPI_Request> req(2*nmsg);
+    for (int q = 0; q < nmsg; ++q) {
+      const int m = lm[q], sd = ls[q], o = q*nlay;
+      const int rk = nb_rank_(m, sd);
+      MPI_Irecv(hrecv.data() + o, nlay, MPI_ATHENA_REAL, rk, m*6 + sd, comm_, &req[2*q]);
+      const int rl = nb_gid_(m, sd) - pm->gids_eachrank[rk];
+      MPI_Isend(hsend.data() + o, nlay, MPI_ATHENA_REAL, rk, rl*6 + (sd ^ 1), comm_,
+                &req[2*q+1]);
+    }
+    MPI_Waitall(2*nmsg, req.data(), MPI_STATUSES_IGNORE);
+    Kokkos::deep_copy(drecv, hrecv);
+    for (int q = 0; q < nmsg; ++q) {
+      const int m = lm[q], o = q*nlay;
+      const bool up = (ls[q] % 2 == 1);
+      if (dir == 0) {
+        const int ii = up ? (n1+g1) : 0;
+        par_for("mg_up1", DevExeSpace(), 0, t3-1, 0, t2-1,
+        KOKKOS_LAMBDA(const int k, const int j) {
+          v(m, k, j, ii) = drecv(o + k*t2 + j);
+        });
+      } else if (dir == 1) {
+        const int jj = up ? (n2+g2) : 0;
+        par_for("mg_up2", DevExeSpace(), 0, t3-1, 0, t1-1,
+        KOKKOS_LAMBDA(const int k, const int i) {
+          v(m, k, jj, i) = drecv(o + k*t1 + i);
+        });
+      } else {
+        const int kk = up ? (n3+g3) : 0;
+        par_for("mg_up3", DevExeSpace(), 0, t2-1, 0, t1-1,
+        KOKKOS_LAMBDA(const int j, const int i) {
+          v(m, kk, j, i) = drecv(o + j*t1 + i);
+        });
+      }
+    }
+#endif
+  }
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn Residual
+//! \brief y = r - A x on the active cells (x ghosts exchanged by the caller).
+
+void ImplicitMG::Residual(int l) {
+  MGLevel &L = lev_[l];
+  const int nmb = pmy_pack->nmb_thispack;
+  const int g1 = L.g1, g2 = L.g2, g3 = L.g3;
+  const bool x2 = x2on_, x3 = x3on_;
+  auto x = L.x, r = L.r, y = L.y, mv = L.mv, mb = L.mb, a1 = L.a1, a2 = L.a2, a3 = L.a3;
+  par_for("mg_res", DevExeSpace(), 0, nmb-1, 0, L.n3-1, 0, L.n2-1, 0, L.n1-1,
+  KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+    const int K = k+g3, J = j+g2, I = i+g1;
+    const Real xc = x(m, K, J, I);
+    Real ax = (mv(m, k, j, i) + mb(m, k, j, i))*xc
+            + a1(m, k, j, i)*(xc - x(m, K, J, I-1))
+            + a1(m, k, j, i+1)*(xc - x(m, K, J, I+1));
+    if (x2) {
+      ax += a2(m, k, j, i)*(xc - x(m, K, J-1, I))
+            + a2(m, k, j+1, i)*(xc - x(m, K, J+1, I));
+    }
+    if (x3) {
+      ax += a3(m, k, j, i)*(xc - x(m, K-1, J, I))
+            + a3(m, k+1, j, i)*(xc - x(m, K+1, J, I));
+    }
+    y(m, K, J, I) = r(m, K, J, I) - ax;
+  });
+}
+
+void ImplicitMG::Jacobi(int l) {
+  Residual(l);
+  MGLevel &L = lev_[l];
+  const int nmb = pmy_pack->nmb_thispack;
+  const int g1 = L.g1, g2 = L.g2, g3 = L.g3;
+  const Real w = omega_;
+  auto x = L.x, y = L.y, d = L.d;
+  par_for("mg_jac", DevExeSpace(), 0, nmb-1, 0, L.n3-1, 0, L.n2-1, 0, L.n1-1,
+  KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+    x(m, k+g3, j+g2, i+g1) += w*y(m, k+g3, j+g2, i+g1)/d(m, k, j, i);
+  });
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn Restrict / Prolong
+//! \brief Cell-centred bilinear (trilinear) prolongation P: a fine cell takes 3/4 of its
+//! parent and 1/4 of the parent's neighbour on its side, per active direction (tensor
+//! product), with the reflected physical ghosts of Exchange at walls; restriction is its
+//! transpose R = P^T, i.e. per direction the weights 1/4, 3/4, 3/4, 1/4 on the fine cells
+//! 2I-1 .. 2I+2 (ghost-filled the same way, so the wall weights are exactly those of
+//! P^T).  P and R are both of order 2, so m_P + m_R = 4 > 2, the condition for a
+//! resolution-independent cell-centred multigrid with a rediscretised coarse operator
+//! (Hemker 1990, Appl. Numer. Math. 6, 125; Wesseling 1992, An Introduction to Multigrid
+//! Methods, sec. 5.3); piecewise-constant P and R (1 + 1 = 2) are not enough.
+
+void ImplicitMG::Restrict(int l) {
+  Residual(l);
+  MGLevel &F = lev_[l], &C = lev_[l+1];
+  Exchange(l, F.y);
+  const int nmb = pmy_pack->nmb_thispack;
+  const int f1 = F.g1, f2 = F.g2, f3 = F.g3, c1 = C.g1, c2 = C.g2, c3 = C.g3;
+  const bool x2 = x2on_, x3 = x3on_;
+  auto y = F.y, rc = C.r;
+  par_for("mg_rst", DevExeSpace(), 0, nmb-1, 0, C.n3-1, 0, C.n2-1, 0, C.n1-1,
+  KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+    const Real w[4] = {0.25, 0.75, 0.75, 0.25};
+    const int nb = x3 ? 4 : 1, nj = x2 ? 4 : 1;
+    Real s = 0.0;
+    for (int c = 0; c < nb; ++c) {
+      const int kk = x3 ? (2*k - 1 + c + f3) : k;
+      const Real wk = x3 ? w[c] : 1.0;
+      for (int b = 0; b < nj; ++b) {
+        const int jj = x2 ? (2*j - 1 + b + f2) : j;
+        const Real wj = x2 ? w[b] : 1.0;
+        for (int a = 0; a < 4; ++a) {
+          s += wk*wj*w[a]*y(m, kk, jj, 2*i - 1 + a + f1);
+        }
+      }
+    }
+    rc(m, k+c3, j+c2, i+c1) = s;
+  });
+}
+
+void ImplicitMG::Prolong(int l) {
+  MGLevel &F = lev_[l], &C = lev_[l+1];
+  Exchange(l+1, C.x);
+  const int nmb = pmy_pack->nmb_thispack;
+  const int f1 = F.g1, f2 = F.g2, f3 = F.g3, c1 = C.g1, c2 = C.g2, c3 = C.g3;
+  const bool x2 = x2on_, x3 = x3on_;
+  auto x = F.x, xc = C.x;
+  par_for("mg_prl", DevExeSpace(), 0, nmb-1, 0, F.n3-1, 0, F.n2-1, 0, F.n1-1,
+  KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+    // parent index (ghost-offset) and the neighbouring parent on the fine cell's side
+    const int I = i/2 + c1, In = I + ((i % 2) ? 1 : -1);
+    const int J = x2 ? (j/2 + c2) : j, Jn = x2 ? (J + ((j % 2) ? 1 : -1)) : j;
+    const int K = x3 ? (k/2 + c3) : k, Kn = x3 ? (K + ((k % 2) ? 1 : -1)) : k;
+    const Real a = 0.75, b = 0.25;
+    Real v = 0.0;
+    if (x3) {
+      if (x2) {
+        v = a*(a*(a*xc(m,K,J,I) + b*xc(m,K,J,In)) + b*(a*xc(m,K,Jn,I) + b*xc(m,K,Jn,In)))
+          + b*(a*(a*xc(m,Kn,J,I) + b*xc(m,Kn,J,In))
+               + b*(a*xc(m,Kn,Jn,I) + b*xc(m,Kn,Jn,In)));
+      } else {
+        v = a*(a*xc(m,K,J,I) + b*xc(m,K,J,In)) + b*(a*xc(m,Kn,J,I) + b*xc(m,Kn,J,In));
+      }
+    } else if (x2) {
+      v = a*(a*xc(m,K,J,I) + b*xc(m,K,J,In)) + b*(a*xc(m,K,Jn,I) + b*xc(m,K,Jn,In));
+    } else {
+      v = a*xc(m,K,J,I) + b*xc(m,K,J,In);
+    }
+    x(m, k+f3, j+f2, i+f1) += v;
+  });
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn Coarsen
+//! \brief Level l+1 operator: mv summed; mb and the face coefficients summed over the
+//! sub-faces and halved (see the file comment of implicit_mg.hpp).
+
+void ImplicitMG::Coarsen(int l) {
+  MGLevel &F = lev_[l], &C = lev_[l+1];
+  const int nmb = pmy_pack->nmb_thispack;
+  const int s2 = x2on_ ? 2 : 1, s3 = x3on_ ? 2 : 1;
+  auto fmv = F.mv, fmb = F.mb, fa1 = F.a1, fa2 = F.a2, fa3 = F.a3;
+  auto cmv = C.mv, cmb = C.mb, ca1 = C.a1, ca2 = C.a2, ca3 = C.a3;
+  par_for("mg_cm", DevExeSpace(), 0, nmb-1, 0, C.n3-1, 0, C.n2-1, 0, C.n1-1,
+  KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+    Real sv = 0.0, sb = 0.0;
+    for (int dk = 0; dk < s3; ++dk)
+      for (int dj = 0; dj < s2; ++dj)
+        for (int di = 0; di < 2; ++di) {
+          sv += fmv(m, s3*k+dk, s2*j+dj, 2*i+di);
+          sb += fmb(m, s3*k+dk, s2*j+dj, 2*i+di);
+        }
+    cmv(m, k, j, i) = sv;
+    cmb(m, k, j, i) = 0.5*sb;
+  });
+  par_for("mg_ca1", DevExeSpace(), 0, nmb-1, 0, C.n3-1, 0, C.n2-1, 0, C.n1,
+  KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+    Real s = 0.0;
+    for (int dk = 0; dk < s3; ++dk)
+      for (int dj = 0; dj < s2; ++dj) s += fa1(m, s3*k+dk, s2*j+dj, 2*i);
+    ca1(m, k, j, i) = 0.5*s;
+  });
+  if (x2on_) {
+    par_for("mg_ca2", DevExeSpace(), 0, nmb-1, 0, C.n3-1, 0, C.n2, 0, C.n1-1,
+    KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+      Real s = 0.0;
+      for (int dk = 0; dk < s3; ++dk)
+        for (int di = 0; di < 2; ++di) s += fa2(m, s3*k+dk, 2*j, 2*i+di);
+      ca2(m, k, j, i) = 0.5*s;
+    });
+  }
+  if (x3on_) {
+    par_for("mg_ca3", DevExeSpace(), 0, nmb-1, 0, C.n3, 0, C.n2-1, 0, C.n1-1,
+    KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+      Real s = 0.0;
+      for (int dj = 0; dj < s2; ++dj)
+        for (int di = 0; di < 2; ++di) s += fa3(m, 2*k, s2*j+dj, 2*i+di);
+      ca3(m, k, j, i) = 0.5*s;
+    });
+  }
+}
+
+void ImplicitMG::Diag(int l) {
+  MGLevel &L = lev_[l];
+  const int nmb = pmy_pack->nmb_thispack;
+  const bool x2 = x2on_, x3 = x3on_;
+  auto mv = L.mv, mb = L.mb, d = L.d, a1 = L.a1, a2 = L.a2, a3 = L.a3;
+  par_for("mg_diag", DevExeSpace(), 0, nmb-1, 0, L.n3-1, 0, L.n2-1, 0, L.n1-1,
+  KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+    Real s = mv(m, k, j, i) + mb(m, k, j, i) + a1(m, k, j, i) + a1(m, k, j, i+1);
+    if (x2) s += a2(m, k, j, i) + a2(m, k, j+1, i);
+    if (x3) s += a3(m, k, j, i) + a3(m, k+1, j, i);
+    d(m, k, j, i) = s;
+  });
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn BottomFactor
+//! \brief Gather the coarsest level of every MeshBlock to every rank (gid order) and
+//! factor the dense SPD matrix by Cholesky.  Each face is entered once, from the upper
+//! face of the cell below it, so the assembled matrix is exactly symmetric.
+
+void ImplicitMG::BottomFactor() {
+  MGLevel &L = lev_.back();
+  auto *pm = pmy_pack->pmesh;
+  const int nmb = pmy_pack->nmb_thispack;
+  const int c = L.n1*L.n2*L.n3;
+  const int ntot = pm->nmb_total;
+  nbot_ = ntot*c;   // <= kMaxBottom (checked in the constructor)
+  // per block record: c x (m, a1 up, a2 up, a3 up) + 3 upper neighbour gids
+  const int rec = 4*c + 3;
+  auto hmv = Kokkos::create_mirror_view_and_copy(HostMemSpace(), L.mv);
+  auto hmb = Kokkos::create_mirror_view_and_copy(HostMemSpace(), L.mb);
+  auto ha1 = Kokkos::create_mirror_view_and_copy(HostMemSpace(), L.a1);
+  auto ha2 = Kokkos::create_mirror_view_and_copy(HostMemSpace(), L.a2);
+  auto ha3 = Kokkos::create_mirror_view_and_copy(HostMemSpace(), L.a3);
+  std::vector<Real> loc(static_cast<size_t>(nmb)*rec);
+  std::vector<Real> glob(static_cast<size_t>(ntot)*rec);
+  for (int m = 0; m < nmb; ++m) {
+    Real *p = &loc[static_cast<size_t>(m)*rec];
+    for (int k = 0; k < L.n3; ++k)
+      for (int j = 0; j < L.n2; ++j)
+        for (int i = 0; i < L.n1; ++i) {
+          const int q = (k*L.n2 + j)*L.n1 + i;
+          p[4*q] = hmv(m, k, j, i) + hmb(m, k, j, i);
+          p[4*q+1] = ha1(m, k, j, i+1);
+          p[4*q+2] = x2on_ ? ha2(m, k, j+1, i) : 0.0;
+          p[4*q+3] = x3on_ ? ha3(m, k+1, j, i) : 0.0;
+        }
+    p[4*c] = nb_gid_(m, 1);
+    p[4*c+1] = nb_gid_(m, 3);
+    p[4*c+2] = nb_gid_(m, 5);
+  }
+  const int nranks = global_variable::nranks;
+  recvcounts_.assign(nranks, 0);
+  displs_.assign(nranks, 0);
+  for (int r = 0; r < nranks; ++r) {
+    recvcounts_[r] = pm->nmb_eachrank[r]*c;
+    displs_[r] = pm->gids_eachrank[r]*c;
+  }
+#if MPI_PARALLEL_ENABLED
+  std::vector<int> rc(nranks), ds(nranks);
+  for (int r = 0; r < nranks; ++r) {
+    rc[r] = pm->nmb_eachrank[r]*rec;
+    ds[r] = pm->gids_eachrank[r]*rec;
+  }
+  MPI_Allgatherv(loc.data(), nmb*rec, MPI_ATHENA_REAL, glob.data(), rc.data(), ds.data(),
+                 MPI_ATHENA_REAL, comm_);
+#else
+  glob = loc;
+#endif
+  const int N = nbot_;
+  chol_.assign(static_cast<size_t>(N)*N, 0.0);
+  auto A = [&](int a, int b) -> Real & { return chol_[static_cast<size_t>(a)*N + b]; };
+  auto link = [&](int a, int b, Real w) {
+    if (b < 0 || w == 0.0) return;
+    A(a, a) += w; A(b, b) += w; A(a, b) -= w; A(b, a) -= w;
+  };
+  for (int g = 0; g < ntot; ++g) {
+    const Real *p = &glob[static_cast<size_t>(g)*rec];
+    const int nb1 = static_cast<int>(p[4*c]), nb2 = static_cast<int>(p[4*c+1]);
+    const int nb3 = static_cast<int>(p[4*c+2]);
+    for (int k = 0; k < L.n3; ++k)
+      for (int j = 0; j < L.n2; ++j)
+        for (int i = 0; i < L.n1; ++i) {
+          const int q = (k*L.n2 + j)*L.n1 + i, row = g*c + q;
+          A(row, row) += p[4*q];
+          int col = (i + 1 < L.n1) ? row + 1
+                    : (nb1 >= 0 ? nb1*c + (k*L.n2 + j)*L.n1 : -1);
+          link(row, col, p[4*q+1]);
+          if (x2on_) {
+            col = (j + 1 < L.n2) ? row + L.n1 : (nb2 >= 0 ? nb2*c + k*L.n2*L.n1 + i : -1);
+            link(row, col, p[4*q+2]);
+          }
+          if (x3on_) {
+            col = (k + 1 < L.n3) ? row + L.n2*L.n1 : (nb3 >= 0 ? nb3*c + j*L.n1 + i : -1);
+            link(row, col, p[4*q+3]);
+          }
+        }
+  }
+  // in-place Cholesky, lower triangle (Golub & Van Loan 2013, alg. 4.2.1)
+  for (int j = 0; j < N; ++j) {
+    Real s = A(j, j);
+    for (int k = 0; k < j; ++k) s -= A(j, k)*A(j, k);
+    if (!(s > 0.0)) {   // same matrix on every rank: every rank stops here
+      if (global_variable::my_rank == 0) {
+        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                  << std::endl << "multigrid bottom matrix is not positive definite"
+                  << std::endl;
+      }
+      std::exit(EXIT_FAILURE);
+    }
+    const Real ljj = std::sqrt(s);
+    A(j, j) = ljj;
+    for (int i = j + 1; i < N; ++i) {
+      Real t = A(i, j);
+      for (int k = 0; k < j; ++k) t -= A(i, k)*A(j, k);
+      A(i, j) = t/ljj;
+    }
+  }
+}
+
+void ImplicitMG::BottomSolve() {
+  MGLevel &L = lev_.back();
+  const int nmb = pmy_pack->nmb_thispack;
+  const int c = L.n1*L.n2*L.n3, N = nbot_;
+  const int g1 = L.g1, g2 = L.g2, g3 = L.g3;
+  auto hr = Kokkos::create_mirror_view_and_copy(HostMemSpace(), L.r);
+  std::vector<Real> loc(static_cast<size_t>(nmb)*c), b(N);
+  for (int m = 0; m < nmb; ++m)
+    for (int k = 0; k < L.n3; ++k)
+      for (int j = 0; j < L.n2; ++j)
+        for (int i = 0; i < L.n1; ++i)
+          loc[m*c + (k*L.n2 + j)*L.n1 + i] = hr(m, k+g3, j+g2, i+g1);
+#if MPI_PARALLEL_ENABLED
+  MPI_Allgatherv(loc.data(), nmb*c, MPI_ATHENA_REAL, b.data(), recvcounts_.data(),
+                 displs_.data(), MPI_ATHENA_REAL, comm_);
+#else
+  b = loc;
+#endif
+  const Real *A = chol_.data();
+  for (int i = 0; i < N; ++i) {           // L y = b
+    Real s = b[i];
+    for (int k = 0; k < i; ++k) s -= A[static_cast<size_t>(i)*N + k]*b[k];
+    b[i] = s/A[static_cast<size_t>(i)*N + i];
+  }
+  for (int i = N - 1; i >= 0; --i) {      // L^T x = y
+    Real s = b[i];
+    for (int k = i + 1; k < N; ++k) s -= A[static_cast<size_t>(k)*N + i]*b[k];
+    b[i] = s/A[static_cast<size_t>(i)*N + i];
+  }
+  auto hx = Kokkos::create_mirror_view(L.x);
+  Kokkos::deep_copy(hx, 0.0);
+  const int g0 = pmy_pack->pmesh->gids_eachrank[global_variable::my_rank];
+  for (int m = 0; m < nmb; ++m)
+    for (int k = 0; k < L.n3; ++k)
+      for (int j = 0; j < L.n2; ++j)
+        for (int i = 0; i < L.n1; ++i)
+          hx(m, k+g3, j+g2, i+g1) = b[(g0 + m)*c + (k*L.n2 + j)*L.n1 + i];
+  Kokkos::deep_copy(L.x, hx);
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn Setup / VCycle / Apply
+
+void ImplicitMG::Setup() {
+  const int nl = nlevels();
+  for (int l = 0; l + 1 < nl; ++l) { Coarsen(l); }
+  for (int l = 0; l < nl; ++l) { Diag(l); }
+  BottomFactor();
+}
+
+void ImplicitMG::VCycle(int l) {
+  MGLevel &L = lev_[l];
+  if (l == nlevels() - 1) { BottomSolve(); return; }
+  Kokkos::deep_copy(L.x, 0.0);
+  for (int s = 0; s < nu_; ++s) { Exchange(l, L.x); Jacobi(l); }
+  Exchange(l, L.x);
+  Restrict(l);
+  VCycle(l + 1);
+  Prolong(l);
+  for (int s = 0; s < nu_; ++s) { Exchange(l, L.x); Jacobi(l); }
+}
+
+void ImplicitMG::Apply() { VCycle(0); }
+
+}  // namespace parabolic

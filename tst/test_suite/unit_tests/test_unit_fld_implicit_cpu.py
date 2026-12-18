@@ -148,6 +148,25 @@ def mesh_args(n1, b1, n2=1, b2=1, n3=1, b3=1):
             f"meshblock/nx2={b2}", f"mesh/nx3={n3}", f"meshblock/nx3={b3}"]
 
 
+# (deck, overrides, label) of the assembled-operator battery: several geometries and walls
+OPERATOR_CASES = [
+    (DECK, mesh_args(32, 16), "cart1d"),
+    (DECK, mesh_args(32, 16) + ["problem/esrc_front=1"], "cart1d dirichlet"),
+    (DECK, mesh_args(16, 8, 16, 8) + ["problem/esrc_front=0.3"], "cart2d dirichlet"),
+    (DECK, mesh_args(8, 4, 8, 4, 8, 4) + ["problem/esrc_front=1"],
+     "cart3d dirichlet"),
+    (DECK_RZ, mesh_args(16, 8, 1, 1, 16, 8), "rz axis"),
+    (DECK_RZ, mesh_args(16, 8, 1, 1, 16, 8) + [
+        "mesh/x1min=0.5", "mesh/x1max=1.5", "mesh/ix1_bc=outflow",
+        "problem/esrc_front=1"], "rz offaxis dirichlet"),
+    (DECK_RZ, mesh_args(16, 8, 8, 4, 1, 1) + [
+        "mesh/x1min=0.5", "mesh/x1max=1.5", "mesh/ix1_bc=outflow",
+        "mesh/x2min=0.0", "mesh/x2max=1.5707963267948966"], "rphi wedge"),
+    (DECK_RZ, mesh_args(8, 4, 8, 4, 8, 4) + [
+        "mesh/x2min=0.0", "mesh/x2max=1.5707963267948966"], "rphiz axis"),
+]
+
+
 def test_fld_implicit():
     run_dir = build(testutils.unit_build_dir(NAME))
 
@@ -249,23 +268,7 @@ def test_fld_implicit():
 
     # (h) assembled operator checks (pgen), several geometries and walls
     op = ["problem/battery=operator", "problem/nsteps=5"]
-    cases = [
-        (DECK, mesh_args(32, 16), "cart1d"),
-        (DECK, mesh_args(32, 16) + ["problem/esrc_front=1"], "cart1d dirichlet"),
-        (DECK, mesh_args(16, 8, 16, 8) + ["problem/esrc_front=0.3"], "cart2d dirichlet"),
-        (DECK, mesh_args(8, 4, 8, 4, 8, 4) + ["problem/esrc_front=1"],
-         "cart3d dirichlet"),
-        (DECK_RZ, mesh_args(16, 8, 1, 1, 16, 8), "rz axis"),
-        (DECK_RZ, mesh_args(16, 8, 1, 1, 16, 8) + [
-            "mesh/x1min=0.5", "mesh/x1max=1.5", "mesh/ix1_bc=outflow",
-            "problem/esrc_front=1"], "rz offaxis dirichlet"),
-        (DECK_RZ, mesh_args(16, 8, 8, 4, 1, 1) + [
-            "mesh/x1min=0.5", "mesh/x1max=1.5", "mesh/ix1_bc=outflow",
-            "mesh/x2min=0.0", "mesh/x2max=1.5707963267948966"], "rphi wedge"),
-        (DECK_RZ, mesh_args(8, 4, 8, 4, 8, 4) + [
-            "mesh/x2min=0.0", "mesh/x2max=1.5707963267948966"], "rphiz axis"),
-    ]
-    for deck, args, label in cases:
+    for deck, args, label in OPERATOR_CASES:
         v = run(run_dir, deck, args + op, "operator")
         print("operator", label, {k: v[k] for k in (
             "ncell", "diag_err", "sym_err", "offdiag_max", "rowsum_err", "dirichlet_rows",

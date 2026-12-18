@@ -271,15 +271,57 @@ right-hand side, conductances or residuals are fatal. Dot products are rank-loca
 plus one `MPI_Allreduce`, so every rank takes the same iterations. Preconditioners:
 1. Jacobi (stage 1). Iterations grow like `sqrt(kappa)`, about the RKL2 stage count: correct, but no
    speed-up by itself.
-2. Geometric multigrid V-cycle (stage 2), symmetric so that it is a valid CG preconditioner:
-   cell-centred 2:1 coarsening inside each MeshBlock (power-of-two block sizes), coarse face
-   conductances by series (normal) and parallel (tangential) combination of the fine ones, coarse
-   `V/dt` by summation, restriction = sum, prolongation = its transpose (piecewise constant),
-   damped-Jacobi or Chebyshev smoothing (GPU friendly), one face-only halo exchange per level and
-   smoothing sweep, and the root grid (one cell per root MeshBlock) gathered to every rank and solved
-   exactly there (the block-structured design of Tomida & Stone 2023, ApJS 266, 7; multigrid
-   theory: Trottenberg, Oosterlee & Schueller 2001). Gate: iteration counts independent of
-   resolution.
+2. Geometric multigrid V-cycle (stage 2, as built in `src/driver/implicit_mg.{hpp,cpp}`; opt-in
+   `precond = mg`, default `jacobi`). One V-cycle is the PCG preconditioner. It must be a fixed
+   symmetric positive definite operator, so it uses `R = P^T`, the same number `nu` of damped-Jacobi
+   sweeps before and after, and an exact bottom solve. It is symmetric to round-off, because a face
+   shared by two blocks is stored by both from each block's own coordinates.
+   - Levels: cell-centred 2:1 coarsening of every active direction inside each MeshBlock, while
+     all block sizes are even.
+   - Coarse operator: not Galerkin. `V/dt` is summed over the children. The face conductances and
+     the Dirichlet terms are summed over the sub-faces and halved, because the face distance
+     doubles. For constant coefficients this equals the rediscretised operator on Cartesian faces
+     and on cylindrical r- and z-faces. On cylindrical phi-faces it is `(1/r1 + 1/r2) r_c/2` times
+     the rediscretised value: 4/3 next to the axis, `1 + O(dr^2/r^2)` away from it. Without the
+     factor 1/2 the coarse levels are too stiff and the iteration counts grow with resolution
+     (Braess 1995, Computing 55, 379).
+   - Transfers: prolongation is cell-centred bilinear (trilinear) and restriction is its transpose
+     (weights 1/4, 3/4, 3/4, 1/4 per direction). At a physical wall the ghost is the reflected
+     cell value, with sign -1 for Dirichlet and +1 for zero flux or the axis. The orders satisfy
+     `m_P + m_R = 4 > 2`, the condition for a resolution-independent cell-centred V-cycle (Hemker
+     1990, Appl. Numer. Math. 6, 125; Wesseling 1992, sec. 5.3). A first version with
+     piecewise-constant `P` and `R` (`1 + 1 = 2`) still let the iterations grow, with fitted
+     exponents 0.13-0.18 in `N` (tol 1e-10, N up to 256-512).
+   - Smoother: damped Jacobi with `omega = 2d/(2d+1)`, the best smoothing factor for the
+     `d`-dimensional Laplacian (Trottenberg, Oosterlee & Schueller 2001, sec. 2.5); `nu = 2`.
+   - Halo exchange: faces, edges and corners (the tensor-product transfers read them), before
+     every smoothing sweep, residual, restriction and prolongation. Same-rank neighbours are
+     copied on the device; remote ones are host-staged MPI on a duplicated communicator, with
+     buffers reused between calls. The V-cycle has no global reductions, so `M^-1` is bitwise the
+     same on every decomposition (tested).
+   - Bottom: the coarsest cells of all MeshBlocks are gathered to every rank and solved by dense
+     Cholesky, refactored at every PCG solve (so at every Picard pass, since the conductances
+     change). The cost is `nbot^3/3` host flops per rank and solve, plus `nbot^2` per V-cycle and
+     a device-host copy. That is negligible for the few hundred blocks of the target runs, and
+     about 2e10 flops at the 4096-cell cap, which is checked at construction. Gathering to one
+     rank, agglomerating blocks, or a fixed-count iterative bottom are follow-ups if large meshes
+     need them.
+   - Limitation: iteration scaling is measured in Cartesian 2D/3D and (r,z). In (r,phi) the phi
+     coupling grows like `1/r^2` near the axis, a strong anisotropy where point smoothing with full
+     coarsening is weak. (r,phi) is tested for symmetry and positive definiteness only. Line
+     smoothing or semi-coarsening is the remedy if an (r,phi) run needs it.
+   Measured on the A100: 10 steps at fixed `dt`, so `dt/dt_exp` grows as `N^2`. Each run's tol is
+   above its round-off floor `64 eps (kappa + 1)`: 1e-8 Cartesian, 1e-6 (r,z), where the
+   Gershgorin `kappa` bound reaches 6.4e7 from the small cells at the axis. Total PCG iterations:
+   | case | N | multigrid | Jacobi |
+   |---|---|---|---|
+   | 2D | 32-1024 | 53, 58, 61, 62, 61, 63 | 427 to 13047, doubling |
+   | (r,z) | 32-256 | 43, 49, 55, 56 | 592 to 4466, doubling |
+   | 3D | 16-128 | 50, 58, 63, 64 | — |
+   At 1024^2 a run takes 2.3 s with multigrid and 7.3 s with Jacobi; on one CPU core at 512^2 it
+   takes 10.3 s and 42.6 s. Each number is one run of the `fld_implicit_test` pgen built with
+   CUDA: `problem/precond=mg|jacobi problem/nsteps=10 problem/t_end=1e7 problem/tol=<tol>`, with
+   32^2 blocks (2D) or 16^d blocks; the sum of `total_iters` is printed by the pgen.
 3. AMR/SMR (stage 3): the composite operator over the leaf blocks. At a fine/coarse face the coarse
    flux is the sum of the fine sub-face fluxes, so energy is conserved across levels. Whether the
    sub-face flux uses the explicit operator's prolonged ghost (which is not symmetric) or a
@@ -293,7 +335,17 @@ plus one `MPI_Allreduce`, so every rank takes the same iterations. Preconditione
    `dt ~ 1e4 dt_exp`; maximum principle at `dt >> dt_exp`; the assembled operator (diagonal,
    symmetry, M-matrix signs, row sums, positive definiteness, Dirichlet fixed point) in Cartesian
    1D/2D/3D, (r,z), (r,phi) and (r,phi,z); 1 vs 4 MPI ranks equal within the solver bound; GPU (A100).
-2. Multigrid preconditioner; resolution-independent iteration counts.
+2. Multigrid preconditioner; resolution-independent iteration counts. Tests:
+   - The fitted iteration exponent `p` must be below 1/2, the midpoint between the Jacobi-PCG
+     prediction (`p = 1`) and the multigrid one (`p = 0`). Jacobi is run alongside with `p > 1/2`.
+     This test only shows that the method behaves like multigrid and not like Jacobi. The levelling
+     off at large `N` is recorded A100 evidence (the table above).
+   - The multigrid field equals the Jacobi field within the solver bound, with power-of-two and
+     24^2 blocks.
+   - The assembled `M^-1` is symmetric within a stated round-off allowance and positive definite in
+     all eight operator geometries.
+   - `M^-1` is bitwise the same on 1, 2, 3 and 4 MPI ranks, including periodic wrap.
+   - GPU (A100).
 3. AMR/SMR composite levels; conservation across levels.
 4. Wiring (`fld_implicit`), the Marshak and multigroup-front oracles, and radiation-on B1 to
    stagnation on the A100, compared with the explicit path over 0-52 ns.
