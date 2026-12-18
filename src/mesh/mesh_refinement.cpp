@@ -499,6 +499,7 @@ void MeshRefinement::UpdateMeshBlockTree(int &nnew, int &ndel) {
 
 void MeshRefinement::RedistAndRefineMeshBlocks(ParameterInput *pin, int nnew, int ndel) {
   Mesh* pm = pmy_mesh;
+  ++mesh_generation;
   // Keep the multigroup-radiation coarse companion current before ANY pack/derefine reads
   // it (#111/[A4]).  Hydro/MHD coarse_u0 is kept current each step by the RestrictU task,
   // but erad_mg's coarse scratch is only refreshed mid-substage by the operator, so it is

@@ -8,6 +8,8 @@
 //! \file mesh_refinement.hpp
 //! \brief defines MeshRefinement class containing data and functions controlling SMR/AMR
 
+#include <cstdint>
+
 //----------------------------------------------------------------------------------------
 //! \fn int CreateAMR_MPI_Tag(int lid, int ox1, int ox2, int ox3)
 //! \brief calculate an MPI tag for AMR communications.  Note maximum size of
@@ -49,6 +51,9 @@ class MeshRefinement {
   // data
   int nmb_created;           // # of MeshBlocks created via AMR across all ranks
   int nmb_deleted;           // # of MeshBlocks deleted via AMR across all ranks
+  // incremented by every redistribution/regrid (including the initial refinement and
+  // load balancing): objects holding per-MeshBlock arrays rebuild when it changes (#330)
+  int64_t mesh_generation = 0;
   int nmb_sent_thisrank;     // # of MeshBlocks sent during load balancing on this rank
   // #363 statistics of SyncSharedFacesOfNewBlocks on this rank: block faces taken from
   // a same-level neighbour (all, and over MPI) and the largest flux-matching shift

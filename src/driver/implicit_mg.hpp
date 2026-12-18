@@ -37,8 +37,22 @@
 // pre/post smoothing that converges for omega < 1 on this diagonally dominant system,
 // an exact SPD bottom solve), a valid preconditioner for conjugate gradients.  It is
 // symmetric to round-off: a face shared by two blocks is stored by both, from each
-// block's own coordinates.  Uniform meshes only (stage 3 adds AMR).
+// block's own coordinates.
+// Composite (SMR/AMR) meshes (#330 stage 3): every block coarsens by the same factor, so
+// neighbouring blocks keep their 2:1 level relation on every MG level.  Smoothing and
+// residuals use a sparse composite halo (BuildHalo/HaloComposite in implicit_mg.cpp):
+// same-level faces copy, a fine ghost is its coarse neighbour's cell (injection) and a
+// coarse ghost is the a-weighted mean of the fine cells across the face, which gives a
+// symmetric, conservative level operator when the coarse face coefficient is the sum of
+// the fine ones (true at level 0 by the solver's flux correction of K, and kept by the
+// sum-and-halve coarsening on both sides).  The transfers are block-local (physical-
+// style reflected ghosts at every block face, LocalReflect), so P and R = P^T need no
+// communication at fine/coarse faces; this costs some h-independence (measured: about
+// 76 to 104 iterations for 10 stiff steps, N = 64 to 1024 in 2D, docs/verification.md).
+// The bottom gathers every block's coarsest cells and assembles the fine/coarse links
+// from the fine side (BottomAssembleComposite).  Block sizes must be powers of two.
 
+#include <cstdint>
 #include <vector>
 
 #include "athena.hpp"
@@ -58,6 +72,19 @@ struct MGLevel {
   DvceArray4D<Real> mv, mb, d;     // (nmb, n3, n2, n1): V/dt, Dirichlet terms, diagonal
   // faces: (nmb,n3,n2,n1+1), (nmb,n3,n2+1,n1), (nmb,n3+1,n2,n1)
   DvceArray4D<Real> a1, a2, a3;
+};
+
+//! sparse halo of one MG level on a composite mesh (see implicit_mg.cpp)
+struct HaloPlan {
+  struct Msg { int rank, tag, off, len; };
+  int nsend = 0, nrecv = 0, nloc = 0, nrows = 0;
+  DvceArray1D<int64_t> soff, goff;   // packed cells; ghost cells (element offsets)
+  DvceArray1D<Real> sw, rw;          // send weights; row weights
+  DvceArray1D<int> lsrc, ldst;       // same-rank copies sbuf -> rbuf
+  DvceArray1D<int> rp, rpos;         // ghost rows (CSR over rbuf positions)
+  DvceArray1D<Real> sbuf, rbuf;
+  DvceArray1D<Real>::HostMirror hs, hr;
+  std::vector<Msg> rsend, rrecv;     // remote messages
 };
 
 class ImplicitMG {
@@ -82,6 +109,13 @@ class ImplicitMG {
 
   // building blocks (public: CUDA extended lambdas may not sit in private members)
   void Exchange(int l, DvceArray4D<Real> &v);
+  void LocalReflect(int l, DvceArray4D<Real> &v);
+  void BuildHalo(int l);
+  void HaloComposite(int l, DvceArray4D<Real> &v);
+  void Halo(int l, DvceArray4D<Real> &v) {
+    if (multilevel_) { HaloComposite(l, v); } else { Exchange(l, v); }
+  }
+  void BottomAssembleComposite(std::vector<Real> &chol);
   void Residual(int l);                  // y = r - A x
   void Jacobi(int l);                    // x += omega (r - A x)/d
   void Restrict(int l);                  // r_{l+1} = R (r_l - A_l x_l)
@@ -101,6 +135,8 @@ class ImplicitMG {
   // neighbours per (block, side): local index on the same rank, or -1; remote rank/gid
   HostArray2D<int> nb_gid_, nb_rank_;
   DvceArray2D<int> nb_local_, nb_phys_;
+  bool local_transfer_, multilevel_;
+  std::vector<HaloPlan> plan_;
   Real sign_[6];
   // bottom: dense Cholesky factor (row-major, N x N), N = total blocks x cells per block
   int nbot_;
