@@ -406,10 +406,11 @@ void HEDSources::Apply(Real t, Real dt, const parabolic::ParabolicIntegrator &in
   // coefficients are evaluated from the same pre-burn state.
   if (alpha_on) { AlphaCoefficients(); }
   if (burn_on) {
-    if (burn.deplete && !species_seeded_) {
-      InitBurnSpecies();
-      species_seeded_ = true;
-    }
+    // #355: seed every step, not only on the first one: fuel that arrives in a cell
+    // holding no species (an injected source, inflow into a fuel-free cell) is seeded
+    // at the start of the next step.  Cells that carry species are left alone, so a run
+    // whose fuel only moves with the flow is unchanged.
+    if (burn.deplete) { InitBurnSpecies(); }
     ApplyBurn(dt);
   }
   if (alpha_on) { ApplyAlpha(dt, integ); }
@@ -695,8 +696,9 @@ void HEDSources::ApplyBurn(Real dt) {
 //!  alpha when <alpha> transports it (an upper bound on the local heating; the alpha
 //!  deposition itself is an exact exponential and needs no limit).  The rates are the
 //!  ones ApplyBurn uses at the start of the step: the evolved species with depletion
-//!  (the deck composition before they are seeded, which after a restart is
-//!  conservative for that one step), else the fuel fraction and d_fraction.  Cells
+//!  (in a cell whose species are all zero, the composition the next InitBurnSpecies will
+//!  seed there, so fuel that arrives during a step is limited before its first burn),
+//!  else the fuel fraction and d_fraction.  Cells
 //!  below t_min_kev or without fuel do not limit.
 
 void HEDSources::NewTimeStep() {
@@ -722,8 +724,7 @@ void HEDSources::NewTimeStep() {
   const Real q_ddp = 4.03*mev;
   const Real q_dhe = 18.3*mev;
   const Real amu = 1.66053907e-24;
-  const bool use_sp = burn.deplete && species_seeded_;
-  const int isp = use_sp ? (nmhd + burn.species_scalar) : -1;
+  const int isp = burn.deplete ? (nmhd + burn.species_scalar) : -1;
   const Real x_t = fmax(1.0 - p.x_d - (p.deplete ? p.x_he3 : 0.0), 0.0);
   const Real x_h = p.deplete ? p.x_he3 : 0.0;
   const Real e_fac = p.time_s/p.prs_cgs;           // (erg/cc/s) -> code energy/time
@@ -771,7 +772,11 @@ void HEDSources::NewTimeStep() {
               fmax(p.t_min_kev, bosch_hale::kTminDHe3KeV), bosch_hale::kTmaxDHe3KeV)
         : 0.0;
     Real n0[3];
-    if (isp >= 0) {
+    // the evolved species; a cell whose three species are all zero (not seeded yet: the
+    // first step, or fuel that arrived during this step, #355) is limited with the
+    // composition InitBurnSpecies will seed at the start of the next step
+    if (isp >= 0 && (u0(m,isp,k,j,i) != 0.0 || u0(m,isp+1,k,j,i) != 0.0 ||
+                     u0(m,isp+2,k,j,i) != 0.0)) {
       const Real ncv = p.rho_cgs/amu;
       for (int s = 0; s < 3; ++s) { n0[s] = fmax(u0(m,isp+s,k,j,i), 0.0)*ncv; }
     } else {
@@ -802,9 +807,16 @@ void HEDSources::NewTimeStep() {
 //!  that already carry species (a restart, or advected fuel) are left alone.  The
 //!  primitive copies in w0 (s/rho) are seeded too: the step's first flux evaluation
 //!  reads w0, so without them the species would get no flux in stage 1.  Ghost cells
-//!  are seeded with the same rule.  Seeding runs once per run (first ApplyBurn): fuel
-//!  that arrives later in cells with zero species (a user inflow, an injected source)
-//!  does not burn.
+//!  are seeded with the same rule.  #355: seeding runs at every ApplyBurn, so fuel that
+//!  arrives later in a cell with zero species (an injected source, a user inflow into a
+//!  fuel-free cell) is seeded at the start of the next step.  A cell that burned out
+//!  keeps T or 3He from the D-D branches, so it is not re-seeded, unless all three
+//!  species undershoot below zero in the same step while the fuel tracer stays positive
+//!  (the EOS floors negative scalars to exactly 0): such a cell is re-seeded with the
+//!  deck composition.  Species and tracer are advected with the same mass flux, so
+//!  this needs a sign error of all three at once.  Fuel that a boundary
+//!  condition feeds into a cell that already holds species mixes in unseeded: a user BC
+//!  that brings in fuel must set the species of its ghost cells as well.
 
 void HEDSources::InitBurnSpecies() {
   const BurnParams p = burn;
@@ -839,6 +851,43 @@ void HEDSources::InitBurnSpecies() {
     w0(m,isp+1,k,j,i) = x_t*xf;
     w0(m,isp+2,k,j,i) = p.x_he3*xf;
   });
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn HEDSources::GetRestartTallies / SetRestartTallies
+//! \brief #355/#356: the cumulative tallies in restart files (layout in the header).
+
+void HEDSources::GetRestartTallies(Real *t, bool global) const {
+  t[0] = edep_preheat;
+  t[1] = burn_tally.yield_n;
+  t[2] = burn_tally.edep;
+  t[3] = burn_tally.w_ti;
+  t[4] = burn_tally.w_p;
+  t[5] = burn_tally.w_rho;
+  t[6] = burn_tally.ndot;
+  t[7] = edep_alpha;
+  t[8] = eout_alpha;
+#if MPI_PARALLEL_ENABLED
+  if (global) {
+    MPI_Allreduce(MPI_IN_PLACE, t, kNumRestartTallies, MPI_ATHENA_REAL, MPI_SUM,
+                  MPI_COMM_WORLD);
+  }
+#else
+  (void) global;   // one rank: its values are the sums
+#endif
+}
+
+void HEDSources::SetRestartTallies(const Real *t, bool own_sums) {
+  const Real w = own_sums ? 1.0 : 0.0;
+  edep_preheat       = w*t[0];
+  burn_tally.yield_n = w*t[1];
+  burn_tally.edep    = w*t[2];
+  burn_tally.w_ti    = w*t[3];
+  burn_tally.w_p     = w*t[4];
+  burn_tally.w_rho   = w*t[5];
+  burn_tally.ndot    = w*t[6];
+  edep_alpha         = w*t[7];
+  eout_alpha         = w*t[8];
 }
 
 //----------------------------------------------------------------------------------------

@@ -42,7 +42,7 @@
 //!    each step they lose/gain what the reactions consume/make (D-T: -1 D, -1 T;
 //!    D(d,n)3He: -2 D, +1 3He; D(d,p)T: -2 D, +1 T; D(3He,p)4He: -1 D, -1 3He), with an
 //!    explicit midpoint (RK2) update at frozen T_i and a positivity limiter; the rates
-//!    then use those densities in place of x_d f rho/m_ion.  The first step seeds any
+//!    then use those densities in place of x_d f rho/m_ion.  Every step seeds any
 //!    cell whose three species scalars are all zero from the fuel fraction f, x_d and
 //!    `he3_fraction` (so a fresh run needs no pgen support, and a restart keeps the
 //!    evolved composition).  `secondary = true` adds D(3He,p)4He (Bosch-Hale; Q = 18.3
@@ -54,13 +54,15 @@
 //!    held at 190 keV (its validity limit), the other channels at 100 keV.  The limiter
 //!    scales every reaction of a cell together, so a species that is exactly zero and
 //!    net-consumed over the step stops the cell's burn for that step; ndot is the
-//!    start-of-step rate, the yield counts the limited reactions.  Seeding happens once,
-//!    on the first step (InitBurnSpecies), and only where all three species are zero: a
-//!    pgen that writes nonzero values there is taken as giving the composition.  T_i is
+//!    start-of-step rate, the yield counts the limited reactions.  Seeding happens at
+//!    every step (InitBurnSpecies, #355: fuel that arrives later is seeded too), and
+//!    only where all three species are zero: a pgen that writes nonzero values there is
+//!    taken as giving the composition, and a user BC that feeds fuel into cells that
+//!    hold species must set the ghost species as well.  T_i is
 //!    frozen over a step, so at production CFL during ignition the split error is ~10x
 //!    the cfl-0.025 test's 0.8%; the opt-in `dt_frac` (#347, see NewTimeStep) limits the
 //!    step to a fraction of the internal-energy and fuel burn-up times.  The tallies are
-//!    per run: they are not in restart files, so a restarted run counts from zero.
+//!    in restart files (#356), so they continue across a restart.
 //!    Tallies (rank-local, summed in the history): neutron yield, deposited energy, and
 //!    the Eq. 24 burn-weighted <T_i>, <p>, <rho> numerators with the neutron production
 //!    rate as weight.
@@ -81,8 +83,8 @@
 //!    still in flight (E_alpha); E_alpha + edep_a (+ eout_a, the energy that left
 //!    through outflow walls, a column written only with boundary = outflow, #349)
 //!    accounts for the DT alpha share of it.  Like the burn tallies, edep_a and eout_a
-//!    are per run (not in restart files): after a restart they count from zero while
-//!    E_alpha carries on.  The paper
+//!    are in restart files (#356), so they continue with E_alpha across a restart.
+//!    The paper
 //!    gives no formulas for its model (this matches the model class, not FLASH's exact
 //!    rates).
 //!
@@ -102,7 +104,7 @@
 //!  end-of-step ConsToPrim / NewTimeStep / outputs all see the heated state.  The source
 //!  is not stiff (the deposited energy per step is a small fraction of the gas energy
 //!  for any physical preheat window), so first-order splitting is adequate.  The tally
-//!  is per run (not written to restart files).
+//!  is written to restart files (#355/#356), so it continues across a restart.
 //!
 //!  UNITS.  `<preheat> units = code` (default): energy, lengths and times in code units.
 //!  `units = si`: energy in kJ, lengths in cm, times in ns, converted once at
@@ -273,6 +275,21 @@ class HEDSources {
   //! outflow boundaries (0 with the default insulated walls).
   Real eout_alpha = 0.0;
 
+  //! \brief #356: the cumulative tallies (preheat, burn, alpha) are written to restart
+  //! files so the history columns built on them continue across a restart.  Record:
+  //! kRestartMagic, kNumRestartTallies, then edep_preheat, yield_n, edep, w_ti, w_p,
+  //! w_rho, ndot, edep_alpha, eout_alpha.  A restart file without the record (written
+  //! before #356, or by a run without HED sources) is read with the tallies at 0.
+  static constexpr int kNumRestartTallies = 9;
+  static constexpr Real kRestartMagic = 356.0356;
+  //! Fill t[kNumRestartTallies].  global = true: the sums over all ranks (collective:
+  //! every rank must call it); false: this rank's own values (one file per rank).
+  void GetRestartTallies(Real *t, bool global) const;
+  //! Restore from t[] (the values GetRestartTallies wrote).  own_sums = false on the
+  //! ranks that did not read the file (shared file, rank > 0): their running sums
+  //! restart from 0, so the cross-rank sums equal the saved global values.
+  void SetRestartTallies(const Real *t, bool own_sums);
+
   // The per-source kernels are public only because nvcc forbids an extended
   // __host__ __device__ lambda inside a private/protected member function.
   void ApplyPreheat(Real t, Real dt);
@@ -289,7 +306,6 @@ class HEDSources {
   DvceArray5D<Real> alpha_tau_;   //!< cell energy deposition time tau_E [code]
   DvceArray5D<Real> alpha_e_;     //!< one-variable E_a work copy for the RKL2 step
   AlphaDiffusionOperator *palpha_op_ = nullptr;
-  bool species_seeded_ = false;   //!< #285: the first ApplyBurn seeds empty fuel cells
   bool alpha_outflow_ = false;    //!< #293: <alpha> boundary = outflow
 };
 

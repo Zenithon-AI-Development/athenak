@@ -26,6 +26,7 @@
 #include "z4c/compact_object_tracker.hpp"
 #include "z4c/z4c.hpp"
 #include "radiation/radiation.hpp"
+#include "srcterms/hed_sources.hpp"
 #include "srcterms/turb_driver.hpp"
 #include "pgen.hpp"
 
@@ -195,6 +196,52 @@ ProblemGenerator::ProblemGenerator(ParameterInput *pin, Mesh *pm, IOWrapper resf
     std::memcpy(&(pturb->rstate), &(rng_data[0]), sizeof(RNG_State));
   }
 
+  // HED cumulative tallies (#356): a shared file holds the sums over all ranks, which
+  // rank 0 takes as its running sums (the other ranks restart theirs from 0, so the
+  // summed history columns continue); a file per rank holds each rank's own values.
+  // The record starts with a magic number and a count; a file without it (written
+  // before #356, or by a run without HED sources that now adds them) is read with the
+  // tallies at 0, and the file position is restored.
+  hed::HEDSources *phed = (pmhd != nullptr) ? pmhd->phed : nullptr;
+  if (phed != nullptr) {
+    const int ntal = hed::HEDSources::kNumRestartTallies;
+    Real rec[2 + hed::HEDSources::kNumRestartTallies];
+    for (int n = 0; n < 2 + ntal; ++n) { rec[n] = 0.0; }
+    int found = 0;
+    if (global_variable::my_rank == 0 || single_file_per_rank) {
+      IOWrapperSizeT pos = resfile.GetPosition(single_file_per_rank);
+      if (resfile.Read_Reals(&rec[0], 2, single_file_per_rank) == 2 &&
+          rec[0] == hed::HEDSources::kRestartMagic) {
+        if (static_cast<int>(rec[1]) != ntal ||
+            resfile.Read_Reals(&rec[2], ntal, single_file_per_rank)
+              != static_cast<std::size_t>(ntal)) {
+          std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                    << std::endl << "HED tally record in restart file has "
+                    << rec[1] << " values (expected " << ntal << "), restart file is "
+                    << "broken." << std::endl;
+          exit(EXIT_FAILURE);
+        }
+        found = 1;
+      } else {
+        resfile.Seek(pos, single_file_per_rank);
+        rec[0] = rec[1] = 0.0;
+      }
+    }
+#if MPI_PARALLEL_ENABLED
+    if (!single_file_per_rank) {
+      MPI_Bcast(&rec[0], (2 + ntal)*sizeof(Real), MPI_CHAR, 0, MPI_COMM_WORLD);
+      MPI_Bcast(&found, 1, MPI_INT, 0, MPI_COMM_WORLD);
+    }
+#endif
+    if (!found && global_variable::my_rank == 0) {
+      std::cout << "### WARNING: restart file has no HED tally record (written before "
+                << "#356 or without <preheat>/<burn>/<alpha>); the cumulative HED "
+                << "tallies restart from 0." << std::endl;
+    }
+    phed->SetRestartTallies(&rec[2],
+                            global_variable::my_rank == 0 || single_file_per_rank);
+  }
+
   // root process reads size of CC and FC data arrays from restart file
   IOWrapperSizeT variablesize = sizeof(IOWrapperSizeT);
   char *variabledata = new char[variablesize];
@@ -266,6 +313,7 @@ ProblemGenerator::ProblemGenerator(ParameterInput *pin, Mesh *pm, IOWrapper resf
               << std::endl << "CC data size read from restart file not equal to size "
               << "of Hydro, MHD, Rad, and/or Z4c arrays, restart file is broken."
               << std::endl;
+
     exit(EXIT_FAILURE);
   }
 
