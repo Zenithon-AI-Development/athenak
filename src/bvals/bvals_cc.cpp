@@ -467,3 +467,88 @@ TaskStatus MeshBoundaryValuesCC::SyncParabolicGhosts(DvceArray5D<Real> &a,
   }
   return TaskStatus::complete;
 }
+
+//----------------------------------------------------------------------------------------
+//! \fn void MeshBoundaryValuesCC::FillCoarsePhysicalZeroGradient()
+//! \brief #396: fill the COARSE ghost cells at physical domain faces of the coarse
+//! scratch `ca` with the coarse-level copy of the fine physical fill that the explicit
+//! parabolic operators apply in ApplyBoundary step (1): zero-gradient (the ghost copies
+//! the nearest active coarse cell) on every physical face, and, if ix1_value >= 0, for
+//! variables dlo..dhi the inner-x1 Dirichlet ghost 2*ix1_value - ca(cis) (face value
+//! ix1_value, the FLD radiation source).  Run through the coarse_physical_bcs hook of
+//! SyncParabolicGhosts, after the coarse exchange and FillCoarseInBndryCC and before
+//! ProlongateCC, as Athena++ applies its physical BCs to the coarse buffer before
+//! prolongation (BoundaryValues::ApplyPhysicalBoundariesOnCoarseLevel; Stone et al. 2020,
+//! ApJS 249, 4).  Without it the min-mod slope of a fine ghost at a coarse/fine face that
+//! ends on a physical face reads a coarse ghost no neighbour sends (zero, or stale from a
+//! regrid; same class as #371).
+//! Only faces with no neighbour are filled (block and periodic faces come from the
+//! exchange).  All ng coarse ghost layers are filled; x1 first over all rows, then x2 and
+//! x3 over all columns, so a corner ghost next to a physical face and a neighbour copies
+//! the neighbour's coarse ghost (x1 physical) or the filled x1 ghost (x2/x3 physical).
+//! (At such a corner this is the insulated-face value; the FINE fill, which runs before
+//! the exchange, leaves u(is,js) there instead, #411.)
+
+void MeshBoundaryValuesCC::FillCoarsePhysicalZeroGradient(DvceArray5D<Real> &ca,
+                                                          Real ix1_value, int dlo,
+                                                          int dhi) {
+  auto &indcs = pmy_pack->pmesh->mb_indcs;
+  const int ng = indcs.ng;
+  const int cis = indcs.cis, cie = indcs.cie;
+  const int cjs = indcs.cjs, cje = indcs.cje;
+  const int cks = indcs.cks, cke = indcs.cke;
+  const int nmb1 = pmy_pack->nmb_thispack - 1;
+  const int nvar = ca.extent_int(1);
+  const int n3 = ca.extent_int(2), n2 = ca.extent_int(3), n1 = ca.extent_int(4);
+  const bool x2on = pmy_pack->pmesh->multi_d;
+  const bool x3on = pmy_pack->pmesh->three_d;
+  const bool dirichlet = (ix1_value >= 0.0);
+  auto &mbbcs = pmy_pack->pmb->mb_bcs;
+  par_for("cbc_zg_x1", DevExeSpace(), 0, nmb1, 0, nvar-1, 0, n3-1, 0, n2-1, 0, ng-1,
+  KOKKOS_LAMBDA(const int m, const int n, const int k, const int j, const int g) {
+    const BoundaryFlag fin = mbbcs.d_view(m,BoundaryFace::inner_x1);
+    const BoundaryFlag fout = mbbcs.d_view(m,BoundaryFace::outer_x1);
+    if (fin != BoundaryFlag::block && fin != BoundaryFlag::periodic &&
+        fin != BoundaryFlag::shear_periodic) {
+      if (dirichlet && n >= dlo && n <= dhi) {
+        ca(m,n,k,j,cis-1-g) = 2.0*ix1_value - ca(m,n,k,j,cis);
+      } else {
+        ca(m,n,k,j,cis-1-g) = ca(m,n,k,j,cis);
+      }
+    }
+    if (fout != BoundaryFlag::block && fout != BoundaryFlag::periodic &&
+        fout != BoundaryFlag::shear_periodic) {
+      ca(m,n,k,j,cie+1+g) = ca(m,n,k,j,cie);
+    }
+  });
+  if (x2on) {
+    par_for("cbc_zg_x2", DevExeSpace(), 0, nmb1, 0, nvar-1, 0, n3-1, 0, ng-1, 0, n1-1,
+    KOKKOS_LAMBDA(const int m, const int n, const int k, const int g, const int i) {
+      const BoundaryFlag fin = mbbcs.d_view(m,BoundaryFace::inner_x2);
+      const BoundaryFlag fout = mbbcs.d_view(m,BoundaryFace::outer_x2);
+      if (fin != BoundaryFlag::block && fin != BoundaryFlag::periodic &&
+          fin != BoundaryFlag::shear_periodic) {
+        ca(m,n,k,cjs-1-g,i) = ca(m,n,k,cjs,i);
+      }
+      if (fout != BoundaryFlag::block && fout != BoundaryFlag::periodic &&
+          fout != BoundaryFlag::shear_periodic) {
+        ca(m,n,k,cje+1+g,i) = ca(m,n,k,cje,i);
+      }
+    });
+  }
+  if (x3on) {
+    par_for("cbc_zg_x3", DevExeSpace(), 0, nmb1, 0, nvar-1, 0, ng-1, 0, n2-1, 0, n1-1,
+    KOKKOS_LAMBDA(const int m, const int n, const int g, const int j, const int i) {
+      const BoundaryFlag fin = mbbcs.d_view(m,BoundaryFace::inner_x3);
+      const BoundaryFlag fout = mbbcs.d_view(m,BoundaryFace::outer_x3);
+      if (fin != BoundaryFlag::block && fin != BoundaryFlag::periodic &&
+          fin != BoundaryFlag::shear_periodic) {
+        ca(m,n,cks-1-g,j,i) = ca(m,n,cks,j,i);
+      }
+      if (fout != BoundaryFlag::block && fout != BoundaryFlag::periodic &&
+          fout != BoundaryFlag::shear_periodic) {
+        ca(m,n,cke+1+g,j,i) = ca(m,n,cke,j,i);
+      }
+    });
+  }
+}

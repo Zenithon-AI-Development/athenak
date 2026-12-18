@@ -1,0 +1,77 @@
+# AthenaK input file for unit_tests/parabolic_coarse_bc_test (#396).  All checks run in
+# UserProblem (nlim = 0).
+#
+# A 2D box with physical (outflow) faces on every side and two static refined bands: one
+# across the whole box in x1 (x2 in [0.3, 0.7]) and one across the whole box in x2
+# (x1 in [0.3, 0.7]).  The coarse/fine faces normal to x2 then end on the physical x1
+# faces and those normal to x1 end on the physical x2 faces, so the ghost prolongation of
+# the parabolic exchange (SyncParabolicGhosts) reads coarse ghosts across physical faces.
+# The 3D leg (test wrapper) sets nx3 = 16 / meshblock nx3 = 4 and extends the bands over
+# the whole x3 range, which also puts coarse/fine faces on the physical x3 faces.
+
+<comment>
+problem   = coarse ghosts at physical faces for the explicit parabolic operators (#396)
+
+<job>
+basename  = parabolic_coarse_bc_test
+
+<mesh>
+nghost    = 2
+nx1       = 32
+x1min     = 0.0
+x1max     = 1.0
+ix1_bc    = outflow
+ox1_bc    = outflow
+nx2       = 32
+x2min     = 0.0
+x2max     = 1.0
+ix2_bc    = outflow
+ox2_bc    = outflow
+nx3       = 1
+x3min     = 0.0
+x3max     = 1.0
+ix3_bc    = outflow
+ox3_bc    = outflow
+
+<meshblock>
+nx1       = 8                    # 4 x 4 root MeshBlocks
+nx2       = 8
+nx3       = 1
+
+<mesh_refinement>
+refinement = static
+
+<refined_region1>
+level = 1                        # band across the whole box in x1
+x1min = 0.0
+x1max = 1.0
+x2min = 0.3
+x2max = 0.7
+x3min = 0.0
+x3max = 1.0
+
+<refined_region2>
+level = 1                        # band across the whole box in x2
+x1min = 0.3
+x1max = 0.7
+x2min = 0.0
+x2max = 1.0
+x3min = 0.0
+x3max = 1.0
+
+<time>
+evolution  = dynamic
+integrator = rk2
+cfl_number = 0.3
+nlim       = 0                   # no integration, just run UserProblem
+tlim       = 0
+ndiag      = 1
+
+<hydro>
+eos         = ideal
+reconstruct = plm
+rsolver     = hllc
+gamma       = 1.6666666666666667
+
+<problem>
+pgen_name = parabolic_coarse_bc_test   # (ignored: built with -D PROBLEM=unit_tests/...)

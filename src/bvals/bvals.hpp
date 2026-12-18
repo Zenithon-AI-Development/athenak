@@ -191,8 +191,16 @@ class MeshBoundaryValuesCC : public MeshBoundaryValues {
   // FillCoarseInBndryCC and before ProlongateCC.  The exchange fills coarse ghosts only
   // where a neighbour exists, so without this the prolongation slopes next to a physical
   // face read stale coarse ghosts.  Set by an operator whose fine ApplyBoundary fill
-  // has a coarse-level equivalent (the resb operator); empty => not called.
+  // has a coarse-level equivalent (resb, #371; the explicit parabolic operators, #396);
+  // empty => not called.
   std::function<void(DvceArray5D<Real> &)> coarse_physical_bcs;
+  // #396: the coarse-level copy of the physical fill shared by the explicit parabolic
+  // operators (conduction, anisotropic conduction, grey/multigroup FLD, alpha
+  // diffusion): zero-gradient ghosts at every physical face, optionally with the FLD
+  // inner-x1 Dirichlet ghost 2*ix1_value - ca(cis) for variables dlo..dhi.  Meant to be
+  // installed as coarse_physical_bcs.
+  void FillCoarsePhysicalZeroGradient(DvceArray5D<Real> &ca, Real ix1_value = -1.0,
+                                      int dlo = 0, int dhi = -1);
 
   // functions to prolongate conserved and primitive CC variables
   void FillCoarseInBndryCC(DvceArray5D<Real> &a, DvceArray5D<Real> &ca,

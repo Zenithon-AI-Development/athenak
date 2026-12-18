@@ -68,6 +68,9 @@ class AlphaDiffusionOperator : public parabolic::ParabolicOperator {
   //! physical edges, neighbour values across block (and rank) faces.
   void SyncCoefficient(DvceArray5D<Real> &d);
 
+  //! #396: the coarse-mesh scratch (SMR/AMR), for the coarse-ghost read-back tests
+  DvceArray5D<Real> &coarse() { return coarse_; }
+
  private:
   MeshBlockPack *pmy_pack;
   int ia_;
