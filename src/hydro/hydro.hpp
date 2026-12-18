@@ -140,6 +140,7 @@ class Hydro {
   TaskStatus NewTimeStep(Driver *d, int stage);
   // ...in "before_timeintegrator" list (operator-split parabolic conduction)
   TaskStatus OperatorSplitConduction(Driver *d, int stage);
+  TaskStatus RefreshPrimAfterSplit(Driver *d, int stage);   // #287
   // ...in "after_stagen_tl" list
   TaskStatus ClearSend(Driver *d, int stage);
   TaskStatus ClearRecv(Driver *d, int stage);  // also in Driver::Initialize
