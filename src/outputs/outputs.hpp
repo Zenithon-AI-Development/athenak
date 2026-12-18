@@ -186,14 +186,37 @@ struct OutputMeshBlockInfo {
 //! \struct HistoryData
 //  \brief  container for history data for different physics modules
 
+//! #357: how a history column is combined across MPI ranks before rank 0 writes it.
+//! kSum (the default, and the only mode before #357) is right for extensive columns
+//! (volume integrals, counts).  An intensive extremum (max |div B|, peak density,
+//! minimum lapse) must use kMax/kMin: each rank writes its LOCAL extremum and the
+//! history reduction takes the global one.  Summing per-rank maxima is wrong on more
+//! than one rank.
+enum class HistReduce {kSum, kMax, kMin};
+
 struct HistoryData {
   int nhist;
   PhysicsModule physics;
   std::string label[NHISTORY_VARIABLES];
   Real hdata[NHISTORY_VARIABLES];
+  HistReduce reduce[NHISTORY_VARIABLES];
   bool header_written;
   // constructor
-  explicit HistoryData(PhysicsModule name) : physics(name), header_written(false) {}
+  explicit HistoryData(PhysicsModule name) : physics(name), header_written(false) {
+    ResetReductions();
+  }
+  //! #357: every column back to the default cross-rank SUM.  history.cpp calls this
+  //! before each Load*HistoryData / user history call, so a column is MAX/MIN only if
+  //! the function that fills it says so on that call.
+  void ResetReductions() {
+    for (int n=0; n<NHISTORY_VARIABLES; ++n) { reduce[n] = HistReduce::kSum; }
+  }
+  //! #357: reduce column n across ranks with MAX (SetMax) or MIN (SetMin) instead of
+  //! SUM.  The caller writes its rank-local extremum into hdata[n] on EVERY rank (no
+  //! rank-0-only trick: a 0 from another rank would corrupt a MIN, or a negative MAX).
+  //! Mark the same columns on every rank (history.cpp uses rank 0's marks).
+  void SetMax(int n) { reduce[n] = HistReduce::kMax; }
+  void SetMin(int n) { reduce[n] = HistReduce::kMin; }
   //! #348: reserve n more columns after the nhist already filled and return the index of
   //! the first new one.  Stops the run with a clear message (naming the block that did
   //! not fit) instead of writing past label[]/hdata[] when the total would exceed

@@ -735,20 +735,11 @@ void EllipticaBinaryHistory(HistoryData *pdata, Mesh *pm) {
     },
     Kokkos::Max<Real>(rho_max), Kokkos::Min<Real>(alpha_min));
 
-  // Currently AthenaK only supports MPI_SUM operations between ranks, but we
-  // need MPI_MAX and MPI_MIN operations instead. This is a cheap hack to make
-  // it work as intended.
-#if MPI_PARALLEL_ENABLED
-  if (global_variable::my_rank == 0) {
-    MPI_Reduce(MPI_IN_PLACE, &rho_max, 1, MPI_ATHENA_REAL, MPI_MAX, 0, MPI_COMM_WORLD);
-    MPI_Reduce(MPI_IN_PLACE, &alpha_min, 1, MPI_ATHENA_REAL, MPI_MIN, 0, MPI_COMM_WORLD);
-  } else {
-    MPI_Reduce(&rho_max, &rho_max, 1, MPI_ATHENA_REAL, MPI_MAX, 0, MPI_COMM_WORLD);
-    MPI_Reduce(&alpha_min, &alpha_min, 1, MPI_ATHENA_REAL, MPI_MAX, 0, MPI_COMM_WORLD);
-    rho_max = 0.;
-    alpha_min = 0.;
-  }
-#endif
+  // #357: rho-max and alpha-min are rank-local extrema; the history reduction takes the
+  // global MAX / MIN (replaces the old rank-0 MPI_Reduce hack, which in elliptica_bns
+  // and sgrid_bns passed MPI_MIN on rank 0 but MPI_MAX on the others for alpha-min).
+  pdata->SetMax(0);
+  pdata->SetMin(1);
 
   // store data in hdata array
   pdata->hdata[0] = rho_max;

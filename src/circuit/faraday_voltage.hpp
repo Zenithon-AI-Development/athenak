@@ -158,7 +158,7 @@ class FaradayVoltage {
 //! \fn void FillFaradayHistory
 //! \brief Expose the poloidal flux and the Faraday load voltage as two history columns
 //!        ("Bphi_flux", "V_load").  Stores the PER-RANK LOCAL partials, so history.cpp's
-//!        in-place MPI_Reduce(SUM) in WriteOutputFile yields the global flux and (because
+//!        MPI_Reduce(SUM) in WriteOutputFile yields the global flux and (because
 //!        the time difference is linear) the global voltage.  A pgen wires the diagnostic
 //!        in two steps: keep a file-scope FaradayVoltage monitor, set user_hist=true, and
 //!        enroll a user_hist_func that calls this with that monitor.

@@ -52,10 +52,11 @@
 //!
 //! This is the AMR div(B) probe for issue #38: history output is divergence/AMR-safe (a
 //! reduction, unlike the gridded derived-variable dump), so it reports div(B) cleanly
-//! after AMR creates a fine block via RefineFC's prolongation.  In a serial (_cpu) run
-//! the rank reduction in history.cpp returns these unchanged -- "max-divb" is a global
-//! maximum and "nmb" the total block count.  The div(B) formula mirrors the cyl mhd_divb
-//! derived variable (src/outputs/derived_variables.cpp), an independent oracle.
+//! after AMR creates a fine block via RefineFC's prolongation.  "max-divb" (and the
+//! (r,z) "bphi-copy"/"divb-ghost") are marked SetMax, so history.cpp takes the global
+//! maximum across ranks (#357); "nmb" and "mass" are summed (total block count /
+//! mass).  The div(B) formula mirrors the cyl mhd_divb derived variable
+//! (src/outputs/derived_variables.cpp), an independent oracle.
 
 namespace {
 bool hist_gface_ = false;   // (r,phi) face-ghost div(B) column (#363), default off
@@ -116,6 +117,7 @@ void CylFieldLoopDivBHistory(HistoryData *pdata, Mesh *pm) {
 
   pdata->hdata[0] = maxdivb;
   pdata->hdata[1] = static_cast<Real>(nmb);
+  pdata->SetMax(0);  // #357: global max across ranks (nmb stays a SUM)
 
   // 2D (r,z) mode (ADR-0016): also the total mass sum(rho*V) with the cylindrical cell
   // volume, a conservation probe of the (r,z) restriction and flux correction under AMR
@@ -201,6 +203,8 @@ void CylFieldLoopDivBHistory(HistoryData *pdata, Mesh *pm) {
     pdata->hdata[3] = bphi_copy;
     pdata->label[4] = "divb-ghost";
     pdata->hdata[4] = divb_ghost;
+    pdata->SetMax(3);  // #357: both are maxima -> MPI_MAX across ranks
+    pdata->SetMax(4);
   }
   // (r,phi) mode with <problem> hist_gface = true (#363): also max|div(B)| over the FACE
   // ghost cells inside the domain (out of the active range in r or in phi, not both;
