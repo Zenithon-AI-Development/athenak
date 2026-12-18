@@ -313,7 +313,18 @@ TaskStatus Radiation::Prolongate(Driver *pdrive, int stage) {
   if (pmy_pack->pmesh->multilevel) {  // only prolongate with SMR/AMR
     // prolongate specific intensity
     pbval_i->FillCoarseInBndryCC(i0, coarse_i0);
+    // #432: physical BCs on the coarse level before the prolongation (the min-mod slope
+    // of a coarse cell next to a physical face reads the coarse ghost across it, which
+    // nothing else writes), and the fine ones again after it (a fine ghost where a
+    // physical face meets a coarse/fine face is copied from a fine ghost that only the
+    // prolongation writes).  The order of Athena++ BoundaryValues::ProlongateBoundaries
+    // (Stone et al. 2020, ApJS 249, 4).  Only the radiation BCs are re-applied: the user
+    // BC function also writes the fluid state (and may recover primitives), so it is not
+    // re-run here; at a user face the coarse level uses outflow (RadiationBCs).
+    const bool phys = !(pmy_pack->pmesh->strictly_periodic);
+    if (phys) { pbval_i->RadiationBCs((pmy_pack), (pbval_i->i_in), coarse_i0, true); }
     pbval_i->ProlongateCC(i0, coarse_i0);
+    if (phys) { pbval_i->RadiationBCs((pmy_pack), (pbval_i->i_in), i0); }
   }
   return TaskStatus::complete;
 }
