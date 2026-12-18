@@ -219,7 +219,7 @@ void MagLIFBCs(Mesh *pm) {
 //! plain integrated-target run (#32) leaves it off, so that setup is unchanged.
 //!
 //! All quantities are CYLINDRICAL finite-volume integrals/reductions (cell volume
-//! 1/2(rp^2-rm^2)*dphi*dz, NOT the Cartesian dx1*dx2*dx3 the built-in mhd history uses),
+//! 1/2(rp^2-rm^2)*dphi*dz; the built-in mhd history uses the same volume since #401),
 //! so they are the genuinely-conserved integrals AthenaK's conservative AMR
 //! restriction/prolongation preserves -- hence directly comparable between an AMR run and
 //! a uniform run, and continuous across a refinement event (issue #43).  Columns:

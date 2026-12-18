@@ -22,6 +22,9 @@
 #include "mhd/mhd.hpp"
 #include "z4c/z4c.hpp"
 #include "coordinates/adm.hpp"
+#include "coordinates/cell_locations.hpp"
+#include "coordinates/coord_geometry.hpp"
+#include "coordinates/coordinates.hpp"
 #include "outputs.hpp"
 
 namespace {
@@ -37,6 +40,24 @@ void CheckReductionColumns(int nhist) {
               << std::endl;
     std::exit(EXIT_FAILURE);
   }
+}
+
+//----------------------------------------------------------------------------------------
+//! #401: volume of active cell i (ii = i - is) for the conserved totals.  The history
+//! columns are volume integrals sum_cells U dV, so dV must be the cell volume of the
+//! coordinate system that the update conserves (CellVolume, ADR-0004): Cartesian
+//! dx1*dx2*dx3 (the same expression and operation order as before, so Cartesian output
+//! is byte-identical); cylindrical 1/2(r_+^2 - r_-^2)*dphi*dz, the annular-sector volume
+//! (in the (r,z) mode nx2 = 1 and dx2 = x2max - x2min is the azimuthal extent of the one
+//! cell).  The radii are computed only off the Cartesian path, as in mhd_update.cpp.
+KOKKOS_INLINE_FUNCTION
+Real HistCellVolume(CoordSystem csys, const RegionSize &sz, int ii, int nx1) {
+  Real rm = 0.0, rp = 0.0;
+  if (csys != CoordSystem::cartesian) {
+    rm = LeftEdgeX(ii,   nx1, sz.x1min, sz.x1max);
+    rp = LeftEdgeX(ii+1, nx1, sz.x1min, sz.x1max);
+  }
+  return CellVolume(csys, sz.dx1, sz.dx2, sz.dx3, rm, rp);
 }
 }  // namespace
 
@@ -126,6 +147,7 @@ void HistoryOutput::LoadHydroHistoryData(HistoryData *pdata, Mesh *pm) {
   // capture class variables for kernel
   auto &u0_ = pm->pmb_pack->phydro->u0;
   auto &size = pm->pmb_pack->pmb->mb_size;
+  auto csys = pm->pmb_pack->pcoord->coord_system;
   int &nhist_ = pdata->nhist;
 
   // loop over all MeshBlocks in this pack
@@ -147,7 +169,7 @@ void HistoryOutput::LoadHydroHistoryData(HistoryData *pdata, Mesh *pm) {
     k += ks;
     j += js;
 
-    Real vol = size.d_view(m).dx1*size.d_view(m).dx2*size.d_view(m).dx3;
+    Real vol = HistCellVolume(csys, size.d_view(m), i - is, nx1);
 
     // Hydro conserved variables:
     array_sum::GlobalSum hvars;
@@ -328,6 +350,7 @@ void HistoryOutput::LoadMHDHistoryData(HistoryData *pdata, Mesh *pm) {
   auto &bx2f = pm->pmb_pack->pmhd->b0.x2f;
   auto &bx3f = pm->pmb_pack->pmhd->b0.x3f;
   auto &size = pm->pmb_pack->pmb->mb_size;
+  auto csys = pm->pmb_pack->pcoord->coord_system;
   int &nhist_ = pdata->nhist;
 
   // loop over all MeshBlocks in this pack
@@ -349,7 +372,7 @@ void HistoryOutput::LoadMHDHistoryData(HistoryData *pdata, Mesh *pm) {
     k += ks;
     j += js;
 
-    Real vol = size.d_view(m).dx1*size.d_view(m).dx2*size.d_view(m).dx3;
+    Real vol = HistCellVolume(csys, size.d_view(m), i - is, nx1);
 
     // MHD conserved variables:
     array_sum::GlobalSum hvars;

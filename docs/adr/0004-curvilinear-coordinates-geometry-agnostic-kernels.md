@@ -55,8 +55,9 @@ needs **Balsara** prolongation on curvilinear faces. Ship **2D (r,z) first** (FL
   (MHD Z-pinch/Noh equilibrium), `field_loop` cyl (CT divB), `disk_cyl` (centrifugal); from FLASH —
   `NohCylindrical`, a cylindrical Marshak/conduction test, and the paired **2D Biermann cyl-vs-cart**
   geometry-correctness check.
-- *Caveat:* `OutputErrors`/`history` L1 metric uses Cartesian cell volume — either make it volume-aware
-  (`r·dr·dφ·dz`) or rely on the metric-insensitive **convergence ratio** as the primary assertion.
+- *Caveat:* the `OutputErrors` L1 metric (and the `pdf` output weight) use the Cartesian cell volume — either
+  make them volume-aware (`r·dr·dφ·dz`) or rely on the metric-insensitive **convergence ratio** as the
+  primary assertion. (The built-in `history` totals use `CellVolume` since #401.)
 
 **Rejected.** Runtime metric arrays for all kernels (adds memory traffic to the Cartesian hot path →
 regression risk); body-fitted/unstructured meshes (destroy the structured-grid GPU performance that is
