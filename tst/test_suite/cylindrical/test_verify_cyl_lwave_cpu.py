@@ -35,6 +35,7 @@ input_file = "inputs/cyl_lwave_mhd.athinput"
 errs_file = "cyl_lwave_mhd-errs.dat"
 RESOLUTIONS = [64, 128]
 L1_RMS_INDEX = 4  # column index of the RMS-L1 error in the -errs.dat file
+B1_L1_INDEX, B2_L1_INDEX = 11, 12  # B1/B2 L1 columns (ideal MHD row layout, #423)
 
 
 def test_verify_cyl_lwave():
@@ -58,7 +59,9 @@ def test_verify_cyl_lwave():
             f"L1(64)={l1[0]:g} L1(128)={l1[1]:g} ratio={ratio:g}"
         )
         # the field stays div-free (B_r=B_phi=0): the B1/B2 error columns must be zero.
-        assert data[0][8] == 0.0 and data[0][9] == 0.0, (
+        # Row layout (ideal MHD): Nx1 Nx2 Nx3 Ncycle RMS Linf d M1 M2 M3 E B1 B2 B3, so
+        # B1_L1/B2_L1 are columns 11/12 (#423: this used to read 8/9, M2/M3).
+        assert data[0][B1_L1_INDEX] == 0.0 and data[0][B2_L1_INDEX] == 0.0, (
             "cyl MHD lwave generated spurious B_r/B_phi (B1_L1/B2_L1 != 0)"
         )
 
