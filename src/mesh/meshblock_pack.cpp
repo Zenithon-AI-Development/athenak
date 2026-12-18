@@ -186,13 +186,12 @@ void MeshBlockPack::AddPhysics(ParameterInput *pin) {
   // (6) TURBULENCE DRIVER
   // This is a special module to drive turbulence in hydro, MHD, or both. Cannot be
   // included as a source term since it requires evolving force array via O-U process.
-  // Instead, TurbulenceDriver object is stored in MeshBlockPack and tasks for evolving
-  // force and adding force to fluid are included in operator_split and stage_run
-  // task lists respectively.
+  // Instead, TurbulenceDriver object is stored in MeshBlockPack and its tasks (evolve
+  // the force, apply one kick) are in the before_timeintegrator task list.
   if (pin->DoesBlockExist("turb_driving")) {
     pturb = new TurbulenceDriver(this, pin);
+    // one operator-split kick per step, before the integrator (#378)
     pturb->IncludeInitializeModesTask(tl_map["before_timeintegrator"], none);
-    pturb->IncludeAddForcingTask(tl_map["stagen"], none);
   } else {
     pturb = nullptr;
   }
