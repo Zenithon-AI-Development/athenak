@@ -15,7 +15,10 @@ deck because no affordable deck is converged in time: at 2048 cells with the def
 term the window E_g2 error against the continuum is -0.18 %, +0.64 %, +1.33 % at n_super
 40960, 81920, 163840 (the last run takes ~17 min), still moving by ~0.7 % per halving.
 So the accuracy of the LF-on production configuration in the resolved regime is NOT
-verified here; the LF term is re-assessed in #344.  This test verifies the LF-off scheme.
+verified here.  #344 kept the LF default: with the #255 guard the LF-off front is
+bounded (the #194/#215 front legs of the FLD operator unit tests run LF-off too), but it
+is not monotone (a ~10 % grid-scale sawtooth at moderate super-step ratios that the global
+bounds guard cannot see).  This test verifies the LF-off scheme.
 
 THE ORACLE.  ``reference/multigroup_front_mol.json``, written by
 ``reference/multigroup_front_mol.py`` (run by hand; it needs scipy).  The generator is

@@ -17,7 +17,12 @@ Oracle: Layer 1 -- analytic.  The Larsen flux limiter is checked against its clo
 limits (lambda(0)=1/3 diffusion limit, free-streaming cap lambda*R->1, monotonicity) and
 the operator action against the discrete diffusion eigenvalue lambda_eig*(E-E0) with
 D = c/(3 chi) on an optically-thick cosine eigenmode; plus exact conservation by the
-insulated operator.  References: closed form; Larsen flux limiter.
+insulated operator.  Plus the sustained steep front (#194), with the Lax-Friedrichs term
+on and off (#344): finite, inside the discrete maximum-principle bounds [e_lo,
+max(e_hi, e_source)] (both flux forms are D_eff (E_j - E_i), D_eff >= 0), and the #255
+guard never accepted a violating step.  The bound is the guard's own rejection criterion,
+so it bites only if the guard is disabled or gives up.  References: closed form; Larsen
+flux limiter; discrete maximum principle (Harten 1983, J. Comput. Phys. 49, 357).
 """
 
 # Modules

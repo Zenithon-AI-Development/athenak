@@ -22,7 +22,13 @@ Oracle: Layer 1 -- analytic.  Per-group analog of the grey operator test: each g
 action reproduces the discrete diffusion eigenvalue lambda_g*(E_g-E0) with
 D_g = c/(3 chi_g), chi_g = rho*kappa_R,g from the tabulated Rosseland transport opacity,
 on an optically-thick cosine eigenmode (distinct rate per group), plus per-group
-conservation.  References: closed form (per-group eigenmode); Larsen flux limiter.
+conservation.  Plus the per-group sustained steep front (#215), with the Lax-Friedrichs
+term on and off (#344): finite, inside the discrete maximum-principle bounds
+[e_lo, max(e_hi, e_source)] (both flux forms are D_eff (E_j - E_i), D_eff >= 0), and the
+#255 guard never accepted a violating step.  The bound is the guard's own rejection
+criterion, so it bites only if the guard is disabled or gives up.  References: closed form
+(per-group eigenmode); Larsen flux limiter; discrete maximum principle (Harten 1983,
+J. Comput. Phys. 49, 357).
 """
 
 # Modules

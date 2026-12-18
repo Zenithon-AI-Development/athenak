@@ -511,6 +511,14 @@ inline bool GlobalMaximumPrincipleBounds(ParabolicOperator &op,
 //! accepts the result and warns: a stop for pathological cases, not a tuning knob.
 constexpr int kMaxPrincipleDepth = 10;
 
+//! Number of sub-steps the guard accepted at kMaxPrincipleDepth although they still
+//! left the bounds (process-wide).  Tests read it (#344) to check that the guard never
+//! gave up.
+inline int64_t &MaxPrincipleUncheckedCount() {
+  static int64_t n = 0;
+  return n;
+}
+
 //----------------------------------------------------------------------------------------
 //! \fn OperatorSplitStep
 //! \brief Advance one ParabolicOperator's `field` over the operator-split step `dt` with
@@ -603,7 +611,7 @@ inline void OperatorSplitStepGuarded(const ParabolicIntegrator &integ,
     }
     if (!ok) {
       // every rank sees the same Allreduced bounds, so the count agrees across ranks
-      static int64_t n_unchecked = 0;
+      int64_t &n_unchecked = MaxPrincipleUncheckedCount();
       ++n_unchecked;
       if (global_variable::my_rank == 0 && (n_unchecked & (n_unchecked - 1)) == 0) {
         std::cout << "### WARNING: parabolic super-step still leaves the "
