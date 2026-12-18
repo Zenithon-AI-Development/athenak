@@ -302,3 +302,11 @@ GPU/SI runs (#119/#120/#121).
 > exactly that path, so the trajectory changes on purpose: the missing outward p/r term had
 > made the run-in implode too fast (final R_liner 1.32 -> 1.38, R_front 0.29 -> 0.58 in
 > code units). All binding gates still pass, including `GROWTH_MIN`.
+
+> Baseline note (#287 item 1): `baselines/maglif_{icf,mmrt,mrt,rm}.json` were recaptured
+> (`ATHENAK_UPDATE_BASELINES=1`, then a verify-mode rerun that passed). These decks run
+> `strang_split` with the FLD and anisotropic-conduction operators; #287 refreshes the ghosts
+> and primitives after the Strang before-half, so stage-1 fluxes now see the conducted gas
+> energy. The trajectories move by at most 0.12 % (R, rho, amplitudes); the one larger
+> relative change is `rad_mod` in mmrt (16 % at a point where it is near its minimum; the
+> final value 0.982 -> 0.982).
