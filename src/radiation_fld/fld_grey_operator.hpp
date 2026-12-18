@@ -150,6 +150,13 @@ class FLDGreyOperator : public parabolic::ParabolicOperator {
   bool MaximumPrincipleBounds(const DvceArray5D<Real> &u, bool with_bc,
                               std::vector<Real> &lo, std::vector<Real> &hi) override;
 
+  //! \brief Lagged face conductances for the implicit backend (#330): the explicit flux
+  //! is F_f = -K_f (E_R - E_L) with K_f = FaceDeff/w_f = c lambda/(chi_f w_f)
+  //! + (1/2) upwind alpha_f, evaluated from `u` (ghosts refreshed by the caller).  The
+  //! inner-x1 Dirichlet source (esrc >= 0) is the only non-zero-flux physical boundary.
+  bool ImplicitLinearisation(const DvceArray5D<Real> &u, DvceFaceFld5D<Real> &kface,
+                             parabolic::ImplicitBC &bc, int &ivar) override;
+
   //! \brief Switch the operator to a PER-CELL extinction field chi(m,0,k,j,i) (#204):
   //! the flux kernels and the stability dt read the face-averaged local chi in place of
   //! the constant scalar, so a chi(rho,Te) lookup makes the dense liner opaque and the

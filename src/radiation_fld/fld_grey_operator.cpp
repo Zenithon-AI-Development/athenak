@@ -452,3 +452,72 @@ bool FLDGreyOperator::MaximumPrincipleBounds(const DvceArray5D<Real> &u, bool wi
   hi.push_back(emax);
   return true;
 }
+
+//----------------------------------------------------------------------------------------
+//! \fn bool FLDGreyOperator::ImplicitLinearisation()
+//! \brief Lagged face conductances K_f of the explicit flux F_f = -K_f (E_R - E_L) on
+//! every face of the active cells (#330, ADR-0001 addendum).  K_f = FaceDeff/w_f: the
+//! flux-limited D_f/w_f plus the gated Lax-Friedrichs term (1/2) upwind alpha_f, built
+//! from the SAME face quantities (el, er, harmonic chi_f, w_f) as OperatorAction, so the
+//! implicit step uses exactly the explicit operator's discretisation with K frozen.
+
+bool FLDGreyOperator::ImplicitLinearisation(const DvceArray5D<Real> &u,
+    DvceFaceFld5D<Real> &kface, parabolic::ImplicitBC &bc, int &ivar) {
+  auto &indcs = pmy_pack->pmesh->mb_indcs;
+  int is = indcs.is, ie = indcs.ie;
+  int js = indcs.js, je = indcs.je;
+  int ks = indcs.ks, ke = indcs.ke;
+  int nmb1 = pmy_pack->nmb_thispack - 1;
+  int nx1 = indcs.nx1;
+  auto size = pmy_pack->pmb->mb_size;
+  auto csys = pmy_pack->pcoord->coord_system;
+  Real cc = c_, chi = chi_, nl = nlarsen_, efloor = efloor_, upwind = upwind_;
+  auto chic = chi_c_;
+  const bool lchi = local_chi_;
+  int irad = irad_;
+  auto &k1 = kface.x1f;
+  auto &k2 = kface.x2f;
+  auto &k3 = kface.x3f;
+  bool x2on = pmy_pack->pmesh->multi_d;
+  bool x3on = pmy_pack->pmesh->three_d;
+
+  par_for("fld_op_k1", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie+1,
+  KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+    Real chif = lchi ? 2.0*chic(m,0,k,j,i-1)*chic(m,0,k,j,i)
+                       /(chic(m,0,k,j,i-1) + chic(m,0,k,j,i)) : chi;
+    Real w = size.d_view(m).dx1;
+    k1(m,0,k,j,i) = FaceDeff(u(m,irad,k,j,i-1), u(m,irad,k,j,i), w, cc, chif, nl,
+                             efloor, upwind)/w;
+  });
+  if (x2on) {
+    par_for("fld_op_k2", DevExeSpace(), 0, nmb1, ks, ke, js, je+1, is, ie,
+    KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+      Real x1v2 = 0.0;
+      if (csys == CoordSystem::cylindrical) {
+        x1v2 = CellCenterX(i-is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
+      }
+      Real chif = lchi ? 2.0*chic(m,0,k,j-1,i)*chic(m,0,k,j,i)
+                         /(chic(m,0,k,j-1,i) + chic(m,0,k,j,i)) : chi;
+      Real w = CenterWidth2(csys, size.d_view(m).dx2, x1v2);
+      k2(m,0,k,j,i) = FaceDeff(u(m,irad,k,j-1,i), u(m,irad,k,j,i), w, cc, chif, nl,
+                               efloor, upwind)/w;
+    });
+  }
+  if (x3on) {
+    par_for("fld_op_k3", DevExeSpace(), 0, nmb1, ks, ke+1, js, je, is, ie,
+    KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+      Real chif = lchi ? 2.0*chic(m,0,k-1,j,i)*chic(m,0,k,j,i)
+                         /(chic(m,0,k-1,j,i) + chic(m,0,k,j,i)) : chi;
+      Real w = size.d_view(m).dx3;
+      k3(m,0,k,j,i) = FaceDeff(u(m,irad,k-1,j,i), u(m,irad,k,j,i), w, cc, chif, nl,
+                               efloor, upwind)/w;
+    });
+  }
+  bc = parabolic::ImplicitBC();
+  if (esrc_ >= 0.0) {
+    bc.dirichlet[0] = true;
+    bc.value[0] = esrc_;
+  }
+  ivar = irad;
+  return true;
+}
