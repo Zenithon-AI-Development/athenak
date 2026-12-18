@@ -1,0 +1,8 @@
+version: 1
+mode: observe
+rules:
+  - purpose: "One person is enough for every change. When Claude's review passes, Claude approves."
+    paths: ["**"]
+    verdict: { claude: comments, seats: 1 }
+    override:
+      - { if: "claude/code_review = pass", verdict: { claude: approves, seats: 1 } }
