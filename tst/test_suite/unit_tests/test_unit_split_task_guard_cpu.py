@@ -1,0 +1,100 @@
+"""
+Operator-split physics is refused where its task is never added (#369).
+
+The before-timeintegrator split tasks (Hydro::OperatorSplitConduction; the MHD FLD,
+multigroup FLD, anisotropic conduction, resistive B_phi, e-i exchange and Strang tasks)
+are added only by Hydro::AssembleHydroTasks / MHD::AssembleMHDTasks, which
+MeshBlockPack::AddPhysics calls only for pure Hydro / pure MHD.  The ion-neutral and
+radiation task lists call Hydro::Fluxes, which skips the explicit heat flux when
+<hydro> conduction_operator_split = true, but never add the split task, so conduction
+did not run at all and nothing said so.  The run must now stop at start-up with a FATAL
+that names the setting.  Legs (suite binary, built-in pgens):
+  1. ion-neutral C-shock (tst/inputs/cshock.athinput) + <hydro> conductivity with the
+     split on -> FATAL naming conduction_operator_split; control: the deck with the
+     split off and no conductivity runs (the deck is isothermal, where explicit
+     conduction is undefined, #380);
+  2. radiation + hydro linear wave (tst/inputs/lwave_rad.athinput) + conductivity with
+     the split on -> FATAL; control: the same with the split off runs (the guard does
+     not refuse explicit conduction);
+  3. ion-neutral C-shock + <mhd> resb_operator_split = true -> FATAL naming the MHD
+     split set (control: leg 1's).
+Every leg checks the message, so a run that stops for another reason does not pass.
+
+Oracle: n/a -- infrastructure.  A start-up guard (exit status and message), not a
+physical result.
+"""
+
+import os
+import subprocess
+
+GUARD_HYDRO = "conduction_operator_split = true is only supported for pure Hydro"
+GUARD_MHD = "<mhd> operator-split physics"
+# own basename: the control runs must not touch the cshock / lwave tests' output files
+STEP1 = ["time/nlim=1", "time/tlim=1.0e3", "job/basename=split_guard"]
+
+
+def _deck(src, block, params):
+    """Copy deck ``src`` into the run dir with ``params`` (name -> value) added at the
+    top of ``<block>`` (AthenaK refuses command-line parameters a deck does not have)."""
+    with open(src) as fh:
+        lines = fh.readlines()
+    out, done = [], False
+    for ln in lines:
+        out.append(ln)
+        if not done and ln.strip().startswith(f"<{block}>"):
+            out += [f"{k} = {v}\n" for k, v in params.items()]
+            done = True
+    assert done, f"block <{block}> not found in {src}"
+    tag = "_".join(f"{k}{v}" for k, v in params.items())
+    path = f"split_guard_{os.path.basename(src)}_{tag}.athinput"
+    with open(path, "w") as fh:
+        fh.writelines(out)
+    return path
+
+
+def _athena(deck):
+    """Run the suite binary from the run dir; returns (returncode, stdout+stderr)."""
+    proc = subprocess.run(["./athena", "-i", deck] + STEP1,
+                          capture_output=True, text=True, errors="replace")
+    return proc.returncode, proc.stdout + proc.stderr
+
+
+def _expect_refused(deck, message):
+    rc, out = _athena(deck)
+    assert rc != 0, f"{deck}: the run did not stop (split task silently dropped)"
+    assert message in out, (
+        f"{deck}: stopped (rc={rc}) but without the #369 message "
+        f"{message!r}; output tail:\n{out[-2000:]}")
+
+
+def _expect_runs(deck):
+    rc, out = _athena(deck)
+    assert rc == 0, f"{deck}: control run failed (rc={rc}):\n{out[-2000:]}"
+
+
+def _conduction_pair(src, control_kappa=True):
+    """The split on is refused; the control (split off) runs.  The ion-neutral C-shock
+    deck is isothermal, where a conductivity has no meaning (the explicit conduction
+    time step is undefined there), so its control leaves the conductivity out."""
+    on = _deck(src, "hydro", {"conductivity": "0.01",
+                              "conduction_operator_split": "true"})
+    ctl = {"conduction_operator_split": "false"}
+    if control_kappa:
+        ctl = {"conductivity": "0.01", **ctl}
+    _expect_refused(on, GUARD_HYDRO)
+    _expect_runs(_deck(src, "hydro", ctl))
+
+
+def test_ion_neutral_hydro_conduction_split_refused():
+    _conduction_pair("inputs/cshock.athinput", control_kappa=False)
+
+
+def test_radiation_hydro_conduction_split_refused():
+    _conduction_pair("inputs/lwave_rad.athinput")
+
+
+def test_ion_neutral_mhd_split_refused():
+    # resb_operator_split builds a real split operator (strang_split alone would only
+    # wrap an empty set); the C-shock control is the unmodified deck (leg 1)
+    _expect_refused(_deck("inputs/cshock.athinput", "mhd",
+                          {"resb_operator_split": "true"}), GUARD_MHD)
