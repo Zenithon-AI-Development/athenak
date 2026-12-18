@@ -6,6 +6,7 @@
 //! \file mhd.cpp
 //! \brief implementation of MHD class constructor and assorted functions
 
+#include <cmath>
 #include <iostream>
 #include <string>
 #include <algorithm>
@@ -377,7 +378,9 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
     opacity::MultigroupOpacity mg_table;
     // #217: optionally read a real FLASH IONMIX .cn4 table (the same format the
     // tabulated_3t EOS and the grey local opacity use; density axis rescaled to g/cc via
-    // eos_mass_per_ion).  Default false => the IONMIX-style text reader, byte-identical.
+    // eos_mass_per_ion).  Default false => the IONMIX-style text reader (also g/cc,
+    // cm^2/g; its chi is converted by <units> length_cgs since #287, unchanged without
+    // <units>).
     const bool mg_cn4 = pin->GetOrAddBoolean("mhd","mgfld_opacity_cn4",false);
     if (mg_cn4) {
       if (!pin->DoesParameterExist("mhd","eos_mass_per_ion")) {
@@ -392,7 +395,48 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
       opacity::ReadIonmixOpacity(mg_fname, mg_table);
     }
     Kokkos::realloc(erad_mg, nmb, mg_table.ngroups, ncells3, ncells2, ncells1);
-    Real mg_c   = pin->GetOrAddReal("mhd","mgfld_c_light", 1.0);
+    // #287 item 3: with `mgfld_constants_from_units` the speed of light (here) and the
+    // coupling's a and k_B (below) are derived from <units>, the way the opacity is
+    // converted by length_cgs.  Default off => the deck's code-unit values, as before.
+    mgfld_constants_from_units =
+        pin->GetOrAddBoolean("mhd","mgfld_constants_from_units",false);
+    // a real <units> block in the deck (punit is made only then, before any physics
+    // module): the tabulated_3t closure and the local grey opacity GetOrAdd cgs
+    // defaults into <units>, so parameter existence alone would treat a deck with no
+    // <units> as cgs.
+    const bool have_units = (pmy_pack->punit != nullptr) &&
+                            pin->DoesParameterExist("units","length_cgs") &&
+                            pin->DoesParameterExist("units","density_cgs") &&
+                            pin->DoesParameterExist("units","velocity_cgs");
+    Real mg_c;
+    if (mgfld_constants_from_units) {
+      auto fatal_u = [](const std::string &msg) {
+        std::cout << "### FATAL ERROR in " << __FILE__ << ": <mhd> "
+                  << "mgfld_constants_from_units " << msg << std::endl;
+        std::exit(EXIT_FAILURE);
+      };
+      if (!have_units) {
+        fatal_u("needs <units> length_cgs, density_cgs and velocity_cgs");
+      }
+      for (const char *k : {"mgfld_c_light", "mgfld_arad", "mgfld_kboltz"}) {
+        if (pin->DoesParameterExist("mhd", k)) {
+          fatal_u(std::string("derives ") + k + "; remove it from the deck");
+        }
+      }
+      mg_c = op_si_calib::LightSpeedCode(pin->GetReal("units","velocity_cgs"));
+    } else {
+      mg_c = pin->GetOrAddReal("mhd","mgfld_c_light", 1.0);
+      if (have_units) {
+        // units check: a hand-set c that disagrees with <units> is a units error
+        Real c_u = op_si_calib::LightSpeedCode(pin->GetReal("units","velocity_cgs"));
+        if (std::fabs(mg_c/c_u - 1.0) > 1.0e-6 && global_variable::my_rank == 0) {
+          std::cout << "### WARNING in " << __FILE__ << " at line " << __LINE__
+                    << ": <mhd> mgfld_c_light = " << mg_c << " is not the speed of light"
+                    << " in these <units> (" << c_u << "); set"
+                    << " mgfld_constants_from_units = true to derive it" << std::endl;
+        }
+      }
+    }
     Real mg_rho = pin->GetOrAddReal("mhd","mgfld_rho_bg", 1.0);
     Real mg_te  = pin->GetOrAddReal("mhd","mgfld_te_bg", 1.0);
     Real mg_nl  = pin->GetOrAddReal("mhd","mgfld_n_larsen", 2.0);
@@ -425,10 +469,14 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
       Kokkos::realloc(mg_cpl_chi, mg_table.ngroups);
       InitMGCouplingChi(mg_table, mg_rho, mg_te);
     }
-    if (mg_cn4) {
-      // #217: with the real (g/cc, cm^2/g) IONMIX table the frozen chi_g = rho_bg*kappa
-      // is in 1/cm; convert to 1/code-length (x length_cgs) so the frozen and the
-      // per-cell paths agree (OpacityCodeFromCgs).  mgfld_rho_bg is in g/cc here.
+    // #217, #287 item 3: both table formats are IONMIX units (g/cc, cm^2/g, eV; see
+    // ionmix_opacity_reader.hpp), so the frozen chi_g = rho_bg*kappa is in 1/cm with
+    // either reader; convert to 1/code-length (x length_cgs) so the frozen and the
+    // per-cell paths agree (OpacityCodeFromCgs).  mgfld_rho_bg is in g/cc.  Before #287
+    // only the cn4 reader was converted.  No <units> length (length 1 cm) => no change.
+    const Real mg_lcgs = pin->DoesParameterExist("units","length_cgs")
+                         ? pin->GetReal("units","length_cgs") : 1.0;
+    if (mg_cn4 || mg_lcgs != 1.0) {
       pmg_op->ScaleChi(pin->GetOrAddReal("units","length_cgs",1.0));
       if (mgfld_coupling) {
         // the #230 coupling's frozen Planck chi_P,g comes from the same table: same units
@@ -993,10 +1041,40 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
     mgfld_ele_energy = pin->GetOrAddBoolean("mhd","mgfld_ele_energy",false);
     mgfld_eos_aware  = pin->GetOrAddBoolean("mhd","mgfld_eos_aware",false);
     if (!mgfld_eos_aware) { mgfld_cv = pin->GetReal("mhd","mgfld_cv"); }
-    // a and k (x_g = eps_g/(k T)) carry the deck's units: no silent 1.0 defaults
-    mgfld_arad   = pin->GetReal("mhd","mgfld_arad");
-    mgfld_kboltz = pin->GetReal("mhd","mgfld_kboltz");
     const bool tab3t = (eqn_of_state.compare("tabulated_3t") == 0);
+    // a and k (x_g = eps_g/(k T)) carry the deck's units: no silent 1.0 defaults.
+    // #287 item 3: or derived from <units>.  That needs the coupling temperature in eV
+    // (the tabulated_3t closure, ADR-0010), the unit of the table's group bounds, so
+    // k = 1 (eV per eV) and a is the eV form of the radiation constant in code energy
+    // density.  The ideal closure's temperature unit is set by the deck's mgfld_cv.
+    if (mgfld_constants_from_units) {
+      if (!mgfld_eos_aware) {
+        fatal("mgfld_constants_from_units needs the coupling temperature in eV: set "
+              "mgfld_eos_aware = true (eos = tabulated_3t); with the ideal closure give "
+              "mgfld_arad and mgfld_kboltz in the deck's temperature unit");
+      }
+      mgfld_arad = op_si_calib::RadiationConstantCodePerEv4(
+          pin->GetReal("units","density_cgs"), pin->GetReal("units","velocity_cgs"));
+      mgfld_kboltz = 1.0;
+    } else {
+      mgfld_arad   = pin->GetReal("mhd","mgfld_arad");
+      mgfld_kboltz = pin->GetReal("mhd","mgfld_kboltz");
+      if (mgfld_eos_aware && (pmy_pack->punit != nullptr) &&
+          pin->DoesParameterExist("units","density_cgs") &&
+          pin->DoesParameterExist("units","velocity_cgs") &&
+          global_variable::my_rank == 0) {
+        // units check: T and the group bounds are both eV on this path
+        Real a_u = op_si_calib::RadiationConstantCodePerEv4(
+            pin->GetReal("units","density_cgs"), pin->GetReal("units","velocity_cgs"));
+        if (std::fabs(mgfld_arad/a_u - 1.0) > 1.0e-6 || mgfld_kboltz != 1.0) {
+          std::cout << "### WARNING in " << __FILE__ << " at line " << __LINE__
+                    << ": <mhd> mgfld_arad = " << mgfld_arad << ", mgfld_kboltz = "
+                    << mgfld_kboltz << " are not a = " << a_u << " [code energy/eV^4]"
+                    << " and k = 1 [eV/eV] for these <units>; set"
+                    << " mgfld_constants_from_units = true to derive them" << std::endl;
+        }
+      }
+    }
     if (mgfld_ele_energy && nscalars < 1) {
       fatal("mgfld_ele_energy requires nscalars >= 1 (e_ele rides scalar 0)");
     }

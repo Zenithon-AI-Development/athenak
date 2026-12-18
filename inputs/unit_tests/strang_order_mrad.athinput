@@ -1,0 +1,77 @@
+# AthenaK input file for the Strang temporal-order study (#287), leg "mrad":
+# ideal hydro (RK2) + grey FLD transport (RKL2 super-step) + the point-implicit grey
+# matter-radiation coupling (backward Euler, #23) on the strang_coupling_test bump: a
+# smooth radiation bump on a uniform gas at rest.  The coupling heats the gas unevenly,
+# so the gas moves and the operators do not commute.  c chi_a dt/2 ~ 0.04 at
+# cfl_number = 0.4 (non-stiff).  The wrapper (test_verify_strang_order_cpu.py) runs it at
+# several cfl_number values on a fixed grid and measures the temporal order.
+
+<comment>
+problem = Strang temporal order: hydro + grey FLD + backward-Euler coupling
+
+<job>
+basename = strang_order_mrad
+
+<mesh>
+nghost = 2
+nx1    = 64
+x1min  = 0.0
+x1max  = 1.0
+ix1_bc = periodic
+ox1_bc = periodic
+
+nx2    = 1
+x2min  = -0.5
+x2max  = 0.5
+ix2_bc = periodic
+ox2_bc = periodic
+
+nx3    = 1
+x3min  = -0.5
+x3max  = 0.5
+ix3_bc = periodic
+ox3_bc = periodic
+
+<meshblock>
+nx1 = 64             # one MeshBlock
+nx2 = 1
+nx3 = 1
+
+<time>
+evolution            = dynamic
+integrator           = rk2
+parabolic_integrator = sts
+cfl_number           = 0.4       # the wrapper sets 0.4 ... 0.05
+nlim                 = -1
+tlim                 = 0.2       # ~4 coupling times 1/(c chi_a)
+ndiag                = 1000
+
+<mhd>
+eos                = ideal
+reconstruct        = plm
+rsolver            = hlle
+gamma              = 1.66666666666666667
+fld_operator_split = true
+fld_c_light        = 1.0
+fld_chi            = 1.0          # extinction => D = c/(3 chi) (meaningful diffusion)
+fld_n_larsen       = 2.0
+fld_e_source       = -1.0         # INSULATED radiation box => E_r integral conserved
+strang_split       = true
+mrad_coupling      = true
+mrad_chi_a         = 20.0         # coupling strong enough to move energy between species
+mrad_cv            = 1.0
+mrad_arad          = 1.0
+mrad_clight        = 1.0
+
+<problem>
+mode    = bump
+rho0    = 1.0
+e_gas0  = 2.0      # matter hotter than radiation (a T^4=16 >> E_r~1) => strong net
+e_rad0  = 1.0      #   matter->radiation transfer, so conservation is a non-trivial check
+amp     = 0.3      # radiation bump amplitude
+
+<output1>
+file_type   = tab
+variable    = mhd_w
+data_format = %24.16e
+dt          = 0.2         # t = 0 and t = tlim

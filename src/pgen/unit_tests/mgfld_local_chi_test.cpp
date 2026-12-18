@@ -205,6 +205,93 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     return;
   }
 
+  // (G) #287 item 3: multigroup constants from <units> (mgfld_units_test.athinput).
+  //     G1: c, a, k against CODATA 2018 values, by a different route than the code (the
+  //     code builds a = 8 pi^5 e^4/(15 h^3 c^3); the oracle uses a = 4 sigma_SB/c and
+  //     e/k_B).  G2: Stefan-Boltzmann in code units through the real coupling task: a hot
+  //     Al cell with no radiation relaxes (backward Euler, c chi dt >> 1 per call) to
+  //     sum_g E_g = a T_eq^4 F, with F the Planck fraction inside the table's group range
+  //     at T_eq, integrated here by Simpson's rule (not the code's series), and
+  //     e_ele + sum_g E_g conserved.  RED: the deck-value path (mgfld_arad = 1) gives
+  //     a T^4 in the wrong units (off by ~1e14); before the #287 rtsafe fix the
+  //     exchange solver stopped at sqrt(Tmin Tmax) (sum_g E_g off by ~1e5).
+  if (pin->GetOrAddBoolean("problem", "units_only", false)) {
+    // G2 reads the group bounds from the per-cell opacity table
+    if (!pmhd->mgfld_opacity_local) {
+      std::cout << "### FATAL ERROR: battery G needs mhd/mgfld_opacity_local = true"
+                << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
+    test.CheckTrue(pmhd->mgfld_coupling && pmhd->mgfld_eos_aware &&
+                   pmhd->mgfld_constants_from_units,
+                   "(G) coupling on the table electrons with constants from <units>");
+    const Real vcgs = pin->GetReal("units", "velocity_cgs");
+    const Real c_cgs = 2.99792458e10;              // cm/s (exact, SI definition)
+    const Real sigma = 5.670374419e-5;             // erg cm^-2 s^-1 K^-4 (CODATA 2018)
+    const Real ev_k = 11604.51812;                 // K per eV, e/k_B (CODATA 2018)
+    const Real a_ev = 4.0*sigma/c_cgs*std::pow(ev_k, 4);   // erg cm^-3 eV^-4
+    const Real eunit = dcgs*vcgs*vcgs;             // code energy density [erg/cc]
+    const Real c_want = c_cgs/vcgs, a_want = a_ev/eunit;
+    const Real c_got = op->c_light(), a_got = pmhd->mgfld_arad;
+    std::cout << "### (G) c = " << c_got << " (CODATA " << c_want << "), a = " << a_got
+              << " (CODATA " << a_want << "), k = " << pmhd->mgfld_kboltz << std::endl;
+    // c is exact.  sigma_SB and e/k_B are exact in SI 2019 but quoted here rounded to
+    // 10 and 10 significant digits, so the oracle a = 4 sigma/c (e/k)^4 can differ from
+    // the exact-constant form by at most 0.5e-9/5.670374419 + 4*0.5e-5/11604.51812
+    // = 1.81e-9 (measured: 5.67e-10, the actual rounding of these two decimals).
+    const Real tol_a = 2.0e-9;
+    test.CheckTrue(std::fabs(c_got/c_want - 1.0) < 1.0e-14, "(G1) c = c/V (exact)");
+    test.CheckTrue(std::fabs(a_got/a_want - 1.0) < tol_a,
+                   "(G1) a = 4 sigma_SB/c (e/k_B)^4 / (D V^2) per eV^4");
+    test.CheckTrue(pmhd->mgfld_kboltz == 1.0, "(G1) k = 1 (T and group bounds in eV)");
+
+    // G2: uniform hot cell, no radiation, coupling half steps with a large dt
+    const Real rho = 1.0, te0 = 20.0;              // solid Al (2.7 g/cc), 20 eV
+    FillTwoZone(u0, eos, eidx, rho, rho, te0);
+    Kokkos::deep_copy(pmhd->erad_mg, 0.0);
+    auto h_u = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), u0);
+    const Real e0 = h_u(0, eidx, kk, jj, indcs.is);
+    pmy_mesh_->dt = 1.0e3;                         // 1 us: c chi dt/2 >> 1 every group
+    for (int n = 0; n < 40; ++n) { pmhd->MatterRadCouplingMGHalf(nullptr, 0); }
+    h_u = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), u0);
+    auto h_e = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pmhd->erad_mg);
+    const Real e1 = h_u(0, eidx, kk, jj, indcs.is);
+    Real er = 0.0;
+    for (int g = 0; g < ngr; ++g) { er += h_e(0, g, kk, jj, indcs.is); }
+    // T_eq from the table closure of the final electron energy
+    DvceArray1D<Real> tq("teq", 1);
+    par_for("teq", DevExeSpace(), 0, 0, KOKKOS_LAMBDA(const int) {
+      tq(0) = eos.Te(rho, e1/rho);
+    });
+    auto h_t = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), tq);
+    const Real teq = h_t(0);
+    auto h_b = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(),
+                                                   pmhd->mgfld_opac_tbl.group_bounds);
+    // Planck fraction over [eps_0, eps_G] at teq: (15/pi^4) int x^3/(e^x - 1) dx
+    const Real x0 = h_b(0)/teq, x1 = std::fmin(h_b(ngr)/teq, 200.0);
+    const int nq = 200000;                         // Simpson, even count
+    const Real hq = (x1 - x0)/nq;
+    auto f = [](Real x) { return (x > 0.0) ? x*x*x/std::expm1(x) : 0.0; };
+    Real sq = f(x0) + f(x1);
+    for (int q = 1; q < nq; ++q) { sq += ((q % 2) ? 4.0 : 2.0)*f(x0 + q*hq); }
+    const Real pi = 3.14159265358979323846;
+    const Real frac = 15.0/(pi*pi*pi*pi)*sq*hq/3.0;
+    const Real er_want = a_want*std::pow(teq, 4)*frac;
+    std::cout << "### (G2) T: " << te0 << " -> " << teq << " eV; groups " << h_b(0)
+              << " - " << h_b(ngr) << " eV hold F = " << frac << " of a T^4;"
+              << " sum E_g = " << er << " vs a T^4 F = " << er_want << " (rel "
+              << er/er_want - 1.0 << "); energy " << (e1 + er)/e0 - 1.0 << std::endl;
+    test.CheckTrue(std::fabs((e1 + er)/e0 - 1.0) < 1.0e-12,
+                   "(G2) e_ele + sum_g E_g conserved by the coupling");
+    // the same oracle-a rounding bound (tol_a): the code's F is machine-precision, the
+    // Simpson sum here has error ~ h^4 = 1e-12, the band below eps_0/T_eq is 6e-9 of
+    // a T^4 in BOTH F's (same range), and rtsafe stops at |dT| < 1e-14 T
+    test.CheckTrue(std::fabs(er/er_want - 1.0) < tol_a,
+                   "(G2) equilibrium sum_g E_g = a T^4 F (Stefan-Boltzmann, code units)");
+    test.Finish();
+    return;
+  }
+
   // (E) ghost exchange of chi_g across MeshBlocks / ranks (separate invocation).
   if (pin->GetOrAddBoolean("problem", "exchange_only", false)) {
     const Real x1min = pin->GetReal("mesh", "x1min");

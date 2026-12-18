@@ -92,3 +92,46 @@ individual full-step operator tasks of #110–#113 run unchanged, byte-identical
 - **Global reduced-speed-of-light up front** — distorts equilibration in the optically-thick
   interior; the local saturated-cell cap is surgical and conditional on measurement.
 - **RKC / RKL1** — RKC's damping parameter is fragile; RKL1 is only 1st-order.
+
+## Addendum (#287): measured temporal order of the split stack
+
+The Strang composition `(1/2 B) A (1/2 B)` is second order when every sub-step is solved
+to at least second order (Strang 1968, SIAM J. Numer. Anal. 5, 506; Hairer, Lubich &
+Wanner 2006, Geometric Numerical Integration, sec. II.5; McLachlan & Quispel 2002, Acta
+Numerica 11, 341). A first-order sub-solver caps the composition at first order (two
+backward-Euler half steps leave a local error O(dt^2)), and stiff sub-problems can reduce
+the order further (Sportisse 2000, JCP 161, 140).
+
+What the stack uses today:
+
+| sub-step | solver | order |
+|---|---|---|
+| hydro / MHD | RK2 (Heun) | 2 |
+| parabolic super-steps (FLD, MG FLD, conduction, resb) | RKL2 (Meyer, Balsara & Aslam 2014) | 2 |
+| grey matter-radiation coupling (`mrad_coupling`, #23/#233) | point-implicit backward Euler, dt/2 twice | 1 |
+| multigroup coupling (`mgfld_coupling`, #230) | backward Euler, dt/2 twice | 1 |
+| electron-ion exchange (`eiq_coupling`) | backward Euler, dt/2 twice | 1 |
+| HED sources (`HEDSourceStep`, #235) | once per step after the before-half (Lie) | 1 |
+
+`test_verify_strang_order_cpu.py` measures the order at a fixed grid with dt halved
+three times against a run at dt/8 of the smallest (temporal error only):
+
+- hydro + coupled resb (`resb_couple_b0`), Strang: observed order 2.0 (1.92-2.02 over
+  dens, v_r, e, B_phi and the three halvings); Lie (`strang_split = false`) on the same
+  problem: 1.0-1.1. So the split itself is second order and the test can tell the two
+  apart.
+- hydro + grey FLD + backward-Euler coupling, Strang: first order (0.93, 1.00, 1.07 as
+  dt halves from cfl 0.1). From cfl 0.4 the observed order is 0.55 although the coupling
+  is not stiff there (c chi_a dt/2 ~ 0.04); the cause is not known yet (#397).
+
+Measured: hydro + resb (constant eta, no heat deposit, 1-D, uniform grid) is second
+order; hydro + grey FLD + grey coupling is first order. Not measured: nonlinear
+conduction, resb with local eta or Ohmic heat deposit, AMR, and the maximum-principle
+step halving of the guarded super-step (#255), which is not smooth in dt. The eiq and
+multigroup coupling rows and the HED source row are first order by construction (backward
+Euler / Lie), not by measurement. So with any coupling task or HED source on (the MagLIF
+decks) the stack is first order in time; without them it is second order where measured. Making it
+second order needs a second-order coupling solver (for example trapezoidal / TR-BDF2
+half steps) and a symmetric placement of the HED sources; #397. The gates are
+the midpoint 1.5 between the two possible orders; the mrad leg fails if the coupling
+becomes second order, which is the signal to update this addendum.
