@@ -52,11 +52,11 @@
 //!
 //! This is the AMR div(B) probe for issue #38: history output is divergence/AMR-safe (a
 //! reduction, unlike the gridded derived-variable dump), so it reports div(B) cleanly
-//! after AMR creates a fine block via RefineFC's prolongation.  "max-divb" (and the
-//! (r,z) "bphi-copy"/"divb-ghost") are marked SetMax, so history.cpp takes the global
-//! maximum across ranks (#357); "nmb" and "mass" are summed (total block count /
-//! mass).  The div(B) formula mirrors the cyl mhd_divb derived variable
-//! (src/outputs/derived_variables.cpp), an independent oracle.
+//! after AMR creates a fine block via RefineFC's prolongation.  "max-divb", the (r,z)
+//! "bphi-copy"/"divb-ghost" and "divb-gface" (both modes) are marked SetMax, so
+//! history.cpp takes the global maximum across ranks (#357, #410); "nmb" and "mass" are
+//! summed (total block count / mass).  The div(B) formula mirrors the cyl mhd_divb
+//! derived variable (src/outputs/derived_variables.cpp), an independent oracle.
 
 namespace {
 bool hist_gface_ = false;   // face-ghost div(B) column (#363, (r,z) #375), default off
@@ -252,6 +252,7 @@ void CylFieldLoopDivBHistory(HistoryData *pdata, Mesh *pm) {
     }, Kokkos::Max<Real>(divb_gface));
     pdata->label[pdata->nhist] = "divb-gface";
     pdata->hdata[pdata->nhist] = divb_gface;
+    pdata->SetMax(pdata->nhist);  // a maximum -> MPI_MAX across ranks (#357), not a SUM
     pdata->nhist += 1;
   }
   for (int n=pdata->nhist; n<NHISTORY_VARIABLES; ++n) { pdata->hdata[n] = 0.0; }

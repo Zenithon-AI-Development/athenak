@@ -26,8 +26,8 @@
 //!   divb-gedge: edge and corner ghosts (out of range in two or three directions).
 //!     Overlapping edge/corner buffers write some of their faces (buffs_fc.cpp, upstream
 //!     design), so these are reported only.
-//! The rank reduction of the history output sums each column over ranks: nmb and mass
-//! are global sums, and a summed maximum is an upper bound of the global maximum.
+//! Across MPI ranks nmb and mass are summed; the three div(B) columns are maxima and are
+//! reduced with MPI_MAX (HistoryData::SetMax, #357), so they are rank-count independent.
 //!
 //! USER pgen: build with -D PROBLEM=amr_field_loop.
 
@@ -106,6 +106,10 @@ void AmrFieldLoopHistory(HistoryData *pdata, Mesh *pm) {
   pdata->hdata[3] = dmax[1];
   pdata->label[4] = "divb-gedge";
   pdata->hdata[4] = dmax[2];
+  // the div(B) columns are maxima -> MPI_MAX across ranks (#357); nmb and mass stay SUMs
+  pdata->SetMax(0);
+  pdata->SetMax(3);
+  pdata->SetMax(4);
   for (int n=pdata->nhist; n<NHISTORY_VARIABLES; ++n) { pdata->hdata[n] = 0.0; }
 }
 
