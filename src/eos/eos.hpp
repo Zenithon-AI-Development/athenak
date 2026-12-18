@@ -64,6 +64,19 @@ struct EOS_Data {
     return eos_table_3t::ConsToPrim2T(eos_tbl, rho, e_ele, (eint - e_ele)).p_gas;
   }
 
+  // TABULATED WAVE-SPEED PRESSURE (#377): the pressure used ONLY in the ideal-gamma
+  // fast-speed estimate asq ~ gamma*p (LLF dissipation + newdt).  With the cold-start
+  // correction on, the closed pressure is p_gas = p_tab + p_c(rho), p_c = -w p_f <= 0,
+  // and the corrected sound speed is c^2 = c_tab^2 - d(w p_f)/drho, no larger than the
+  // uncorrected table's wherever w p_f rises with rho (checked at load, see
+  // EosTable3T::EnableColdStart).  So the estimate keeps the UNCORRECTED table pressure
+  // p_gas - p_c: the same dt and LLF dissipation the uncorrected table gets (whatever
+  // margin that estimate had over c_tab is unchanged).  Off: p_c = 0, returns p_gas.
+  KOKKOS_INLINE_FUNCTION
+  Real TabulatedWaveSpeedPressure(const Real rho, const Real p_gas) const {
+    return p_gas - eos_tbl.ColdPressure(rho);
+  }
+
   // NON-RELATIVISTIC IDEAL GAS HYDRO: inlined sound speed function
   KOKKOS_INLINE_FUNCTION
   Real IdealHydroSoundSpeed(const Real d, const Real p) const {

@@ -67,9 +67,13 @@ void SingleStateLLF_MHD(const MHDPrim1D &wl, const MHDPrim1D &wr, const Real &bx
   // estimate uses asq ~ gamma*p; for the tabulated EOS gamma is the wave-speed
   // bookkeeping index and p is the tabulated pressure pl/pr (an upper-bound estimate that
   // keeps the diffusive LLF flux stable).
+  // With the #377 cold start the speed uses the uncorrected table pressure (the
+  // corrected sound speed is no larger; identical to pl/pr when it is off).
   if (eos.is_ideal || eos.is_tabulated) {
-    qa = eos.IdealMHDFastSpeed(wl.d, pl, bxi, wl.by, wl.bz);
-    qb = eos.IdealMHDFastSpeed(wr.d, pr, bxi, wr.by, wr.bz);
+    Real pla = eos.is_tabulated ? eos.TabulatedWaveSpeedPressure(wl.d, pl) : pl;
+    Real pra = eos.is_tabulated ? eos.TabulatedWaveSpeedPressure(wr.d, pr) : pr;
+    qa = eos.IdealMHDFastSpeed(wl.d, pla, bxi, wl.by, wl.bz);
+    qb = eos.IdealMHDFastSpeed(wr.d, pra, bxi, wr.by, wr.bz);
   } else {
     qa = eos.IdealMHDFastSpeed(wl.d, bxi, wl.by, wl.bz);
     qb = eos.IdealMHDFastSpeed(wr.d, bxi, wr.by, wr.bz);

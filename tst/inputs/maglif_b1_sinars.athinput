@@ -131,6 +131,11 @@ eos_deg_zstar    = 3.0             # #209: Fermi degeneracy-pressure floor on p_
                                    #   beyond the table edge; equilibrium vs the ~16 Mbar drive caps
                                    #   compression at ~4-6x solid.
 eos_deg_rho0     = 1.0             # floor reference: zero at/below solid Al (quiescent liner)
+eos_cold_start   = true            # #377: cold-curve correction: subtract the 1 eV floor-isotherm
+                                   # pressure p_f(rho) (+ matching energy) so the solid liner
+                                   # starts at rest (IONMIX has no cold curve: ~10 GPa release);
+                                   # full at/above eos_cold_rho_full (default 0.1 eos_deg_rho0),
+                                   # tapered to zero at/below eos_cold_rho_zero (default 0.01 x)
 nscalars         = 1                               # passive scalar 0 carries e_ele/rho (ADR-0002)
 ele_pdv          = true            # #231: electron PdV compression heating on e_ele.  Without it
                                    #   the scalar is advection-only: T_e stays cold through the
