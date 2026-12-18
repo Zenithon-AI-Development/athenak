@@ -1,0 +1,60 @@
+# AthenaK input file for unit_tests/hydro_split_refresh_test (#287 item 1, pure Hydro).
+#
+# A uniform-density 1-D gas at rest with a Gaussian pressure bump, cut into four
+# MeshBlocks along x1.  Isotropic conduction runs operator-split (RKL2 STS) in
+# "before_timeintegrator".  The user source checks at every stage 1 that w0 (what Fluxes
+# used) equals ConsToPrim(u1) on active cells and that the internal ghost zones of u1
+# and w0 equal the neighbour's active cells.
+
+<comment>
+problem   = stage-1 Fluxes see the split conduction update, pure Hydro (#287)
+
+<job>
+basename  = hydro_split_refresh_test
+
+<mesh>
+nghost    = 2
+nx1       = 64
+x1min     = 0.0
+x1max     = 1.0
+ix1_bc    = outflow
+ox1_bc    = outflow
+nx2       = 1
+x2min     = -0.5
+x2max     = 0.5
+ix2_bc    = periodic
+ox2_bc    = periodic
+nx3       = 1
+x3min     = -0.5
+x3max     = 0.5
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<meshblock>
+nx1       = 16         # four MeshBlocks along x1
+nx2       = 1
+nx3       = 1
+
+<time>
+evolution            = dynamic
+integrator           = rk2       # the check runs on the stage-1 (even) user-source calls
+parabolic_integrator = sts
+cfl_number           = 0.3
+nlim                 = 10
+tlim                 = 1.0
+ndiag                = 1000
+
+<hydro>
+eos                       = ideal
+reconstruct               = plm
+rsolver                   = llf
+gamma                     = 1.66666666666666667
+conductivity              = 0.05
+conduction_operator_split = true
+
+<problem>
+rho0      = 1.0
+p0        = 0.1
+amp       = 1.0
+x0        = 0.5
+width     = 0.1

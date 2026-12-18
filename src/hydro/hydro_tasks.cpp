@@ -436,7 +436,34 @@ TaskStatus Hydro::OperatorSplitConduction(Driver *pdrive, int stage) {
   // shared MeshBoundaryValuesCC::SyncParabolicGhosts helper (#108/[A1]) -- so this path
   // now runs on >1 MeshBlock and >1 MPI rank (the former single-block FATAL is gone).
   parabolic::OperatorSplitStep(pdrive->pparabolic, *pcond_op, u0, pmy_pack->pmesh->dt);
-  return ConToPrim(pdrive, stage);  // refresh primitives after the operator-split update
+  // #366 (#287): refill the ghost zones as well as the primitives.  The RKL2 recursion
+  // leaves the ghosts of u0 as a mix of the substage fills, so a ConsToPrim alone gave
+  // stage-1 Fluxes ghost primitives that did not match the neighbour's updated cells.
+  return RefreshPrimAfterSplit(pdrive, stage);
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn TaskStatus Hydro::RefreshPrimAfterSplit
+//! \brief #366 (#287): after an operator-split update of u0 (active cells), refill the
+//! ghost zones (the same synchronous sequence as Driver::InitBoundaryValuesAndPrimitives
+//! and MHD::RefreshPrimAfterSplit) and recompute w0 everywhere, so the next stage-1
+//! Fluxes see the split-updated state at block faces too.
+
+TaskStatus Hydro::RefreshPrimAfterSplit(Driver *pdrive, int /*stage*/) {
+  (void) RestrictU(pdrive, 0);
+  (void) InitRecv(pdrive, -1);   // stage < 0 suppresses InitFluxRecv
+  (void) SendU(pdrive, 0);
+  (void) ClearSend(pdrive, -1);
+  (void) ClearRecv(pdrive, -1);
+  (void) RecvU(pdrive, 0);
+  (void) SendU_Shr(pdrive, 0);
+  (void) ClearSend(pdrive, -4);
+  (void) ClearRecv(pdrive, -4);
+  (void) RecvU_Shr(pdrive, 0);
+  (void) ApplyPhysicalBCs(pdrive, 0);
+  (void) Prolongate(pdrive, 0);
+  (void) ConToPrim(pdrive, 0);
+  return TaskStatus::complete;
 }
 
 //----------------------------------------------------------------------------------------
