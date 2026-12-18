@@ -875,6 +875,24 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
   // the IONMIX tables (Phase C, #118).  Default off => byte-identical.
   mrad_coupling = pin->GetOrAddBoolean("mhd","mrad_coupling",false);
   if (mrad_coupling) {
+    // #382: the coupling exchanges energy between the gas and the grey FLD field erad,
+    // and its only task is MatterRadCouplingHalf, a half step on each side of the
+    // Strang-wrapped block (ADR-0009).  Without grey FLD there is no erad to couple
+    // to; without strang_split the task is never added.  Either way the knob did
+    // nothing and said nothing: refuse it (as for mgfld_coupling).
+    if (pfld_op == nullptr) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                << std::endl << "<mhd> mrad_coupling requires fld_operator_split=true "
+                << "(it couples the gas to the grey FLD radiation field erad)"
+                << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
+    if (!strang_split) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                << std::endl << "<mhd> mrad_coupling is a Strang-branch task: set "
+                << "strang_split=true (ADR-0009)" << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
     // SI-calibrated IONMIX Planck-absorption opacity (#184) replaces placeholder when on.
     mrad_chi_a   = operators_si_calibrate ? si_coeff.mrad_chi_a
                                           : pin->GetOrAddReal("mhd","mrad_chi_a", 0.0);
