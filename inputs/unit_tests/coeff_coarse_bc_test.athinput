@@ -1,0 +1,106 @@
+# AthenaK input file for unit_tests/coeff_coarse_bc_test (#413).  All checks run in
+# UserProblem (nlim = 0).
+#
+# The two-band SMR box of parabolic_coarse_bc_test (physical outflow faces on every side,
+# refined bands across the whole box in x1 and in x2, so coarse/fine faces end on every
+# physical face) with a tabulated_3t (Al IONMIX) gas and the grey FLD, multigroup FLD and
+# resb operators built with their per-cell coefficient fields (fld_chi, mgfld_chi,
+# resb_eta) on.  The test wrapper overrides the table paths with absolute ones; the 3D
+# leg sets nx3 = 16 / meshblock nx3 = 4.
+
+<comment>
+problem   = coarse ghosts at physical faces for the per-cell coefficient fields (#413)
+
+<job>
+basename  = coeff_coarse_bc_test
+
+<mesh>
+nghost    = 2
+nx1       = 32
+x1min     = 0.0
+x1max     = 1.0
+ix1_bc    = outflow
+ox1_bc    = outflow
+nx2       = 32
+x2min     = 0.0
+x2max     = 1.0
+ix2_bc    = outflow
+ox2_bc    = outflow
+nx3       = 1
+x3min     = 0.0
+x3max     = 1.0
+ix3_bc    = outflow
+ox3_bc    = outflow
+
+<meshblock>
+nx1       = 8                    # 4 x 4 root MeshBlocks
+nx2       = 8
+nx3       = 1
+
+<mesh_refinement>
+refinement = static
+
+<refined_region1>
+level = 1                        # band across the whole box in x1
+x1min = 0.0
+x1max = 1.0
+x2min = 0.3
+x2max = 0.7
+x3min = 0.0
+x3max = 1.0
+
+<refined_region2>
+level = 1                        # band across the whole box in x2
+x1min = 0.3
+x1max = 0.7
+x2min = 0.0
+x2max = 1.0
+x3min = 0.0
+x3max = 1.0
+
+<time>
+evolution            = dynamic
+integrator           = rk2
+parabolic_integrator = sts
+cfl_number           = 0.3
+nlim                 = 0         # no integration, just run UserProblem
+tlim                 = 0
+ndiag                = 1
+
+<mhd>
+eos                  = tabulated_3t                  # tabulated 3T (IONMIX) EOS
+eos_table            = inputs/ionmix/al-imx-004.cn4  # overridden by the wrapper
+eos_mass_per_ion     = 4.4804e-23                    # Al ion mass [g]
+reconstruct          = plm
+rsolver              = llf
+gamma                = 1.6666666666666667
+nscalars             = 1                             # scalar 0 carries e_ele
+fld_operator_split   = true                          # grey FLD
+fld_c_light          = 10.0
+fld_n_larsen         = 2.0
+fld_e_source         = -1.0
+fld_efloor           = 1.0e-10
+fld_opacity_local    = true                          # #204 per-cell chi(rho,Te)
+fld_chi_floor        = 1.0e-8
+mgfld_operator_split = true                          # multigroup FLD
+mgfld_opacity_file   = inputs/ionmix/al-imx-004.cn4  # overridden by the wrapper
+mgfld_opacity_cn4    = true
+mgfld_c_light        = 10.0
+mgfld_rho_bg         = 2.7
+mgfld_te_bg          = 10.0
+mgfld_n_larsen       = 2.0
+mgfld_e_source       = -1.0
+mgfld_efloor         = 1.0e-10
+mgfld_opacity_local  = true                          # #217 per-cell chi_g(rho,Te)
+mgfld_chi_floor      = 1.0e-10
+resb_operator_split  = true                          # resb B_phi operator
+resb_eta_local       = true                          # #207 per-cell eta(rho,Te)
+resb_eta_zbar_min    = 3.0                           # Al valence floor on table Zbar
+
+<units>
+length_cgs   = 0.1      # 1 code length = 1 mm
+density_cgs  = 2.7      # 1 code density = solid aluminum
+velocity_cgs = 1.0e8    # 1 code time = 1 ns
+
+<problem>
+pgen_name = coeff_coarse_bc_test   # (ignored: built with -D PROBLEM=unit_tests/...)

@@ -417,3 +417,42 @@ coarse ghost was already filled by `AxisParityCoarseCC` (#309). The regrid path
 other parabolic operators (conduction, grey and multigroup FLD) have the same stale
 coarse ghosts at physical faces (#396).
 
+## Addendum 8 (#413): coarse ghosts of the per-cell coefficient fields (SMR/AMR)
+
+The per-cell coefficient fields `fld_chi_cell` (#204), `mgfld_chi_cell` (#217) and the resb
+`eta` (#207) are filled pointwise from u0 on every cell, ghosts included, and then exchanged
+with `SyncParabolicGhosts` (#279). On a multilevel mesh that exchange prolongs the fine ghosts
+next to a coarser neighbour, and the min-mod slope reads the coarse ghost across a physical
+face, which no neighbour sends: it held zero or a stale value (the #371/#396 class). #396 gave
+the explicit operators the coarse copy of their zero-gradient fill; a coefficient field has no
+such copy rule, so its coarse rule is chosen here.
+
+Decision: the coarse ghost across a physical face is the restriction (cell average, the
+2^d mean; r-volume-weighted in the (r,z) mode) of the fine physical ghosts it covers
+(`MeshBoundaryValuesCC::RestrictPhysicalGhostsCC`, installed as `coarse_physical_bcs` for the
+three fields). Reasons:
+1. Every other cell of the coarse scratch already holds the cell average of the fine
+   coefficient: the active cells (`RestrictCC`) and the ghosts next to a same-level neighbour
+   (`FillCoarseInBndryCC`). The min-mod slope differences the physical ghost with those cells,
+   so it must be the same quantity.
+2. The fine physical ghosts are the coefficient of the physical ghost state (the closure at
+   u0's boundary ghosts). Their average is the coarse-level value of that same boundary
+   state; nothing new is invented, and in Cartesian coordinates a coefficient linear in space
+   is reproduced exactly at the coarse centre, so the prolonged fine ghosts next to the face
+   are exact for it (in the (r,z) mode the volume-weighted mean is f at the centroid; the
+   weights use |r| so that a ghost across r = 0 takes its mirror cell's volume).
+3. Recomputing the coefficient pointwise from a coarse ghost STATE was the alternative. It
+   needs a coarse u0 at physical faces, which does not exist (`HydroBCs` fills only u0;
+   `RestrictCC` restricts only active cells), and chi(average u) differs from the average of
+   chi(u) for the nonlinear closures (table opacities, Spitzer eta), so it would be
+   inconsistent with point 1. Zero-gradient (the #396 rule) clips the slope to 0 next to the
+   face, which is wrong for a coefficient that the fine level gives a gradient there.
+Only the ghosts within ng/2 coarse cells of the active range (those the fine ghosts cover,
+which include every one the prolongation reads) are set. The fine physical ghosts are never
+written by the exchange, so the hook sees exactly the refreshed values. Those values are
+only as current as u0's ghosts: at a corner where a physical face meets a coarse/fine face,
+u0's physical BC fill runs before u0's own prolongation in the task list, so that u0 corner
+ghost is one stage old (a separate, pre-existing u0 ordering question, #428);
+the coefficient rule here does not depend on it. Uniform grids do not
+run the hook and are byte-identical; multilevel runs change only where the prolongation read
+the stale ghost. Test: `test_unit_coeff_coarse_bc_cpu.py` / `_mpicpu.py`.

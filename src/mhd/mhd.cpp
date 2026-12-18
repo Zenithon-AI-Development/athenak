@@ -356,6 +356,12 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
         int c2 = (indcs.cnx2 > 1) ? (indcs.cnx2 + 2*(indcs.ng)) : 1;
         int c3 = (indcs.cnx3 > 1) ? (indcs.cnx3 + 2*(indcs.ng)) : 1;
         Kokkos::realloc(fld_chi_coarse, nmb, 1, c3, c2, c1);
+        // #413: coarse ghosts at physical faces (read by the c/f prolongation) = the
+        // restriction of the fine physical ghosts, which the refresh sets pointwise.
+        // The hook reads the member array: this exchange is only ever called on it.
+        pbval_fld_chi->coarse_physical_bcs = [this](DvceArray5D<Real> &ca) {
+          pbval_fld_chi->RestrictPhysicalGhostsCC(fld_chi_cell, ca);
+        };
       }
     }
   }
@@ -536,6 +542,10 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
         int c2 = (indcs.cnx2 > 1) ? (indcs.cnx2 + 2*(indcs.ng)) : 1;
         int c3 = (indcs.cnx3 > 1) ? (indcs.cnx3 + 2*(indcs.ng)) : 1;
         Kokkos::realloc(mgfld_chi_coarse, nmb, mg_table.ngroups, c3, c2, c1);
+        // #413: as for fld_chi (restriction of the pointwise fine physical ghosts)
+        pbval_mgfld_chi->coarse_physical_bcs = [this](DvceArray5D<Real> &ca) {
+          pbval_mgfld_chi->RestrictPhysicalGhostsCC(mgfld_chi_cell, ca);
+        };
       }
     }
   }
@@ -741,6 +751,10 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
         int c2 = (indcs.cnx2 > 1) ? (indcs.cnx2 + 2*(indcs.ng)) : 1;
         int c3 = (indcs.cnx3 > 1) ? (indcs.cnx3 + 2*(indcs.ng)) : 1;
         Kokkos::realloc(resb_eta5_coarse, nmb, 1, c3, c2, c1);
+        // #413: as for fld_chi (restriction of the pointwise fine physical ghosts)
+        pbval_resb_eta->coarse_physical_bcs = [this](DvceArray5D<Real> &ca) {
+          pbval_resb_eta->RestrictPhysicalGhostsCC(resb_eta5, ca);
+        };
       }
     }
     // Couple the standalone bphi to the live driven b0.x2f (#181/[P7a], ADR-0012 gap a).
