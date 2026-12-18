@@ -21,6 +21,59 @@
 
 #include "coordinates/cell_locations.hpp"
 #include "coordinates/coordinates.hpp"
+#include "mesh/nghbr_index.hpp"
+
+namespace {
+//----------------------------------------------------------------------------------------
+//! \fn bool FineGhostOnEitherSide()
+//! \brief #393: true if one of the two fine cells (lo, lo+1 along the face normal, at the
+//! transverse fine indices t1/t2) next to a ghost face lies in a ghost region that was
+//! filled from a neighbour at the SAME or a FINER level.  Such a face is a copy (or
+//! restriction) of that neighbour's own face, i.e. the fine value, and the coarse/fine
+//! prolongation must not overwrite it: otherwise the ghost cell on the neighbour's side
+//! holds the copied faces plus one interpolated face and is not div-free (the overlapping
+//! edge/corner buffers of buffs_fc.cpp).  This is the rule of Athena++
+//! BoundaryValues::ProlongateGhostCells (nblevel >= mylevel -> skip the shared face;
+//! Stone et al. 2020, ApJS 249, 4), written per face because here a prolongation region
+//! can span more than one neighbour offset in the transverse directions.  With 2:1
+//! balance over all 26 neighbours a finer region never touches a region prolonged from a
+//! coarser neighbour, so in practice only the same-level case occurs; there the coarse
+//! face cb is the restriction of exactly these copied faces (ProlFCSame), so the Toth &
+//! Roe internal faces close the prolonged cells as before.  The active-cell return below
+//! is a guard only (the prolongation ranges never reach a face next to an active cell).
+//! Arguments: n = 0/1/2 face normal direction; fi/fj/fk = fine index of the face
+//! (fi along x1 etc., the normal index is the face index); is..ke the active range.
+
+KOKKOS_INLINE_FUNCTION
+int GhostOffset(const int f, const int s, const int e) {
+  return (f < s) ? -1 : ((f > e) ? 1 : 0);
+}
+
+KOKKOS_INLINE_FUNCTION
+bool FineGhostOnEitherSide(const int n, const int fi, const int fj, const int fk,
+                           const int is, const int ie, const int js, const int je,
+                           const int ks, const int ke, const bool multi_d,
+                           const bool three_d, const int mylev, const int nnghbr,
+                           const DualArray2D<NeighborBlock> &nghbr, const int m) {
+  for (int side = -1; side <= 0; ++side) {
+    // the cell on the low (side = -1) or high (side = 0) side of the face
+    const int ci = fi + ((n == 0) ? side : 0);
+    const int cj = fj + ((n == 1) ? side : 0);
+    const int ck = fk + ((n == 2) ? side : 0);
+    const int o1 = GhostOffset(ci, is, ie);
+    const int o2 = multi_d ? GhostOffset(cj, js, je) : 0;
+    const int o3 = three_d ? GhostOffset(ck, ks, ke) : 0;
+    if (o1 == 0 && o2 == 0 && o3 == 0) { return true; }   // an active cell: never write
+    // same-level and finer neighbours always occupy sub-block (0,0) of their offset
+    const int nn = NeighborIndex(o1, o2, o3, 0, 0);
+    if (nn >= 0 && nn < nnghbr && nghbr.d_view(m,nn).gid >= 0 &&
+        nghbr.d_view(m,nn).lev >= mylev) {
+      return true;
+    }
+  }
+  return false;
+}
+}  // namespace
 //----------------------------------------------------------------------------------------
 //! \fn void FillCoarseInBndryCC()
 //! \brief To ensure that the coarse array is up-to-date in all neighboring cells touched
@@ -408,6 +461,15 @@ void MeshBoundaryValuesFC::ProlongateFC(DvceFaceFld4D<Real> &b, DvceFaceFld4D<Re
         int fi = (i - indcs.cis)*2 + indcs.is;                   // fine i
         int fj = (multi_d)? ((j - indcs.cjs)*2 + indcs.js) : j;  // fine j
         int fk = (three_d)? ((k - indcs.cks)*2 + indcs.ks) : k;  // fine k
+
+        // #393: keep a face whose other side is a ghost cell filled at the same or a
+        // finer level (copied/restricted fine value; the internal faces below then close
+        // this region's fine cells against it)
+        if (FineGhostOnEitherSide(v, fi, fj, fk, indcs.is, indcs.ie, indcs.js, indcs.je,
+                                  indcs.ks, indcs.ke, multi_d, three_d,
+                                  mblev.d_view(m), nnghbr, nghbr, m)) {
+          return;
+        }
 
         // Prolongate face-centered fields at shared faces betwen fine and coarse cells
         // by calling inlined prolongation operator for FC variables

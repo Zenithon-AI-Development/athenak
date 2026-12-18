@@ -20,7 +20,8 @@ Asserts, on every history row (dt = 0.01):
     b0.x2f(j = je+1), are bitwise equal (item 8): both are written by the same
     kernels (CT update, restriction, prolongation), so any difference is a bug;
   * total mass sum(rho V_cyl) conserved: relative drift < 1e-12 (the domain is closed);
-  * max|div(B)| < 1e-10 over the GHOST cells inside the domain too (#363);
+  * max|div(B)| < 1e-10 over the GHOST cells inside the domain too, face, edge and
+    corner ghosts (#363, #393);
   * the end-of-run statistics show faces taken from same-level neighbours (the #363 case
     happened) with a flux-matching shift below 1e-10*dx.
 
@@ -39,12 +40,15 @@ block F created in the same regrid.  X's copy of the shared face was interpolate
 X's coarse parent, F's faces are the evolved faces of F's level-L parent: the copies
 disagree, and a later de-refinement joins them.  On main this deck with four levels gives
 active div(B) 1.2e-3 and mass drift 2.3e-14; with the fix (X takes the restriction of F's
-faces) 1.7e-15 and 7.5e-15.  With four levels the edge/corner ghost cells next to a
-coarser face neighbour are not div-free (overlapping edge/corner buffers,
-src/bvals/buffs_fc.cpp, upstream design: 1.1e-3 with and without the fix; #393), so the
-ghost gate of that run is on the FACE ghosts (the `divb-gface` column, hist_gface) and the
-all-ghost maximum is reported only.  The four-level run also asserts faces were taken
-from finer new neighbours, with the same shift gate.
+faces) 1.7e-15 and 7.5e-15.  The four-level run also asserts faces were taken from finer
+new neighbours, with the same shift gate.
+
+#393 (four levels): a corner ghost cell whose corner neighbour is at the same level and
+one of whose face neighbours is coarser held faces copied from the corner neighbour on
+one side and a face interpolated from the coarser neighbour on the other (the c/f ghost
+prolongation overwrote the copied face): ghost div(B) 1.1e-3.  ProlongateFC now keeps a
+ghost face whose other side is filled at the same or a finer level (Athena++ rule, Stone
+et al. 2020, ApJS 249, 4), and the all-ghost gate holds at four levels too (1.5e-15).
 
 Oracle: Layer 1 -- analytic.  The FV identity div(B) = 0 with cylindrical face areas
 (Toth & Roe 2002, JCP 180, 736) in every active and ghost cell; exact mass conservation of
@@ -134,8 +138,7 @@ def check_history(hst_file, deck, nlev=2):
           f"{bcopy.max():.3e}")
     assert drift < MASS_TOL, f"mass drift {drift:.3e} (#363: same-level face copies)"
     assert gface.max() < DIVB_TOL, f"face-ghost div(B) {gface.max():.3e} (#363, #375)"
-    if nlev == 2:
-        assert divg.max() < DIVB_TOL, f"ghost-cell div(B) {divg.max():.3e} (#363)"
+    assert divg.max() < DIVB_TOL, f"ghost-cell div(B) {divg.max():.3e} (#363, #393)"
     assert divb.max() < DIVB_TOL, f"active-cell div(B) {divb.max():.3e}"
     # the copy check is vacuous unless B_phi is present: the base deck's rigid rotation
     # (omega != 0) winds B_phi up from the poloidal loop

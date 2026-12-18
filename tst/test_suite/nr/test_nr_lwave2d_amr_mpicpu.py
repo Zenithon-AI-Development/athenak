@@ -24,7 +24,12 @@ errors = {
     # margin of the other rows
     ("mhd", "rk3", "ppm4", "0"): (8.1e-06, 0.304),
     ("mhd", "rk3", "ppmx", "0"): (7e-06, 0.37),
-    ("mhd", "rk3", "wenoz", "0"): (3.9e-06, 0.39),
+    # ratio re-baselined with #393 (the c/f ghost prolongation keeps faces copied from
+    # a same-level neighbour, so edge/corner ghosts are div-free): both L1 errors drop,
+    # 9.942e-6 -> 9.666e-6 (64) and 3.875e-6 -> 3.853e-6 (128), but the low-resolution
+    # one drops more, so the ratio goes 0.3897 -> 0.3986 (main sat 0.07% under 0.39);
+    # bound = measured + ~1%, as above.  The other MHD rows improve at both resolutions.
+    ("mhd", "rk3", "wenoz", "0"): (3.9e-06, 0.403),
 }
 
 _recon = ["plm", "ppm4", "ppmx", "wenoz"]  # do not change order

@@ -1,6 +1,6 @@
 """
-Cartesian 2D and 3D AMR: div(B) = 0 in active and face-ghost cells across regrids
-(#363, #374, #375).
+Cartesian 2D and 3D AMR: div(B) = 0 in active and all ghost cells across regrids
+(#363, #374, #375, #393).
 
 inputs/amr_field_loop.athinput (pgen amr_field_loop): a weak field loop with a density
 blob, advected diagonally through a periodic box, with a density-slope refinement
@@ -40,17 +40,21 @@ Asserts, on every history row (dt = 0.01):
     here is only 1.2e-12 in 2D, and in 3D the round-off floor of the mass sum over ~2.6e5
     cells is 7e-14 (the same run without AMR).  The face-ghost gate separates the cases
     (factor > 1e12) in both.
-Reported, not asserted: div(B) in edge/corner ghost cells (out of range in two or three
-directions).  Overlapping edge/corner buffers write some of their faces
-(src/bvals/buffs_fc.cpp, upstream AthenaK design): a corner ghost cell next to a coarser
-face neighbour holds prolonged faces on one side and copied faces on the other, so it is
-not div-free (up to 5e-4 in 2D, 4e-3 in 3D; #393).  The active cells never read those
-values for div(B), and the CT update keeps the active cells div-free whatever the EMF
-values, so the gates above hold with them.
+  * max|div(B)| < 1e-10 over the EDGE and CORNER ghost cells too (out of range in two
+    or three directions; #393).  Where a ghost face lies between a region filled from a
+    coarser neighbour and one filled from a same-level (or finer) neighbour, the
+    coarse/fine ghost prolongation used to overwrite the copied fine face with an
+    interpolation of the coarse face; the ghost cell on the copied side then held
+    copied faces plus one interpolated face.  ProlongateFC now keeps such a face (the
+    Athena++ rule, Stone et al. 2020, ApJS 249, 4) and the Toth & Roe internal faces
+    close the prolonged cells against it.  Red before #393: 4.7e-4 (2d), 4.1e-3 (3d),
+    2.6e-3 (2d_aspect), 4.8e-3 (3d_aspect), 1.0e-3 (2d_l3), 3.0e-3 (3d_l3); with the
+    fix 2e-16 to 1.0e-15.  These ghosts feed the reconstruction at block edges and
+    corners, so the solution there changes at truncation level.
 
 Oracle: Layer 1 -- analytic.  The FV identity div(B) = 0 of constrained transport
 (Evans & Hawley 1988, ApJ 332, 659; Toth & Roe 2002, JCP 180, 736) in every active and
-face-ghost cell, and exact mass conservation of the conservative update in a periodic
+ghost cell, and exact mass conservation of the conservative update in a periodic
 box.  Gates as test_verify_cyl_rz_amr_cpu (div(B) < 1e-10 for O(1e-3) fields, mass
 < 1e-12).  No reference run.  The operator itself is anchored by
 test_unit_cart_prolong_divb_cpu (any aspect ratio).
@@ -105,10 +109,13 @@ def check_history(hst_file, nroot, tmin):
     drift = float(np.abs(mass / mass[0] - 1.0).max())
     print(f"MeshBlocks {nmb[0]:g} -> max {nmb.max():g}; mass drift {drift:.3e}; "
           f"div(B) active {divb.max():.3e}, face ghosts {gface.max():.3e}, "
-          f"edge/corner ghosts {gedge.max():.3e} (reported only)")
+          f"edge/corner ghosts {gedge.max():.3e}")
     assert divb.max() < DIVB_TOL, f"active-cell div(B) {divb.max():.3e}"
     assert gface.max() < DIVB_TOL, (
         f"face-ghost div(B) {gface.max():.3e}: two copies of a shared face (#363)")
+    assert gedge.max() < DIVB_TOL, (
+        f"edge/corner-ghost div(B) {gedge.max():.3e}: a coarse/fine prolongation "
+        "overwrote a face copied from a same-level neighbour (#393)")
     assert drift < MASS_TOL, f"mass drift {drift:.3e}"
 
 
