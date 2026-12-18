@@ -451,8 +451,9 @@ Only the ghosts within ng/2 coarse cells of the active range (those the fine gho
 which include every one the prolongation reads) are set. The fine physical ghosts are never
 written by the exchange, so the hook sees exactly the refreshed values. Those values are
 only as current as u0's ghosts: at a corner where a physical face meets a coarse/fine face,
-u0's physical BC fill runs before u0's own prolongation in the task list, so that u0 corner
-ghost is one stage old (a separate, pre-existing u0 ordering question, #428);
+u0's physical BC fill ran before u0's own prolongation in the task list, so that u0 corner
+ghost was one stage old (#428; fixed with #409, which refills the fine physical ghosts
+after the prolongation);
 the coefficient rule here does not depend on it. Uniform grids do not
 run the hook and are byte-identical; multilevel runs change only where the prolongation read
 the stale ghost. Test: `test_unit_coeff_coarse_bc_cpu.py` / `_mpicpu.py`.
