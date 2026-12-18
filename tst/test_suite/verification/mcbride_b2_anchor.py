@@ -27,6 +27,8 @@ reported (scorecard + overlay) and escalated as a "needs investigation" note -- 
 (FLASH matched B2, so a miss is a diagnostic signal about our setup, not a regression).
 """
 
+import math
+
 import numpy as np
 
 
@@ -54,6 +56,19 @@ def band_limit(rz, k_max):
 
 def outer_surface_extrema(r_out, k_max=None):
     """Return ``(R_spike, R_bubble)`` = (max, min) of the finite outer-interface radii.
+
+    DIAGNOSTIC ONLY -- not McBride's statistic (#353).  McBride 2012 (PRL 109, 135004,
+    p. 4) locates the bubble at "the steep density gradients ... of the dominant MRT
+    bubbles" and the spike at "the center-of-mass of the MRT spike structure that trails
+    the bubbles"; :func:`bulk_spike_bubble` is that reduction.  A max(r) spike is not a
+    centre of mass.  The max/min here also do not converge with the grid on the Ellison
+    B2 deck (#315 seed, 3 PRNG seeds, reference/b2_grid_study_353.json): at x = 0.10 the
+    growth fraction from them is 0.266, 0.312, 0.396 at 64x48 / 128x96 / 256x192
+    (convergence ratio 1.8: divergent), while the same max/min restricted to k <= 24
+    converge monotonically there (0.266, 0.315, 0.333; apparent order 1.4).  So at
+    x = 0.10 the divergence comes from the k = 25-53 part of the instrument band, which
+    each refinement resolves further (the 30 um band edge has 3.6 cells per wavelength at
+    256x192).  At x = 0.05 and 0.15 the k <= 53 triple is oscillatory, not convergent.
 
     ``r_out`` is the per-axial-zone driven (liner/vacuum) interface radius r(z) (the same
     half-max crossing the Stage-1 test reduces); NaNs (zones with no resolved interface)
@@ -317,3 +332,44 @@ def fit_laws(meta):
     component test read the SAME committed coefficients.  Raises ``KeyError`` if absent.
     """
     return meta["fit_laws"]
+
+
+def grid_convergence_index(f_coarse, f_medium, f_fine, r=2.0, fs=1.25):
+    """Three-grid Richardson analysis and Grid Convergence Index (#353).
+
+    The ASME procedure (Celik et al. 2008, J. Fluids Eng. 130, 078001, Eqs. 1-6; Roache
+    1998) for a constant refinement ratio ``r > 1``: with ``e21 = f_medium - f_fine`` and
+    ``e32 = f_coarse - f_medium`` the convergence ratio ``R = e21/e32`` (Stern et al.
+    2001) classifies the triple as monotone (0 < R < 1), oscillatory (R < 0) or
+    divergent (R >= 1).  ``e21 = 0`` or ``e32 = 0`` is ``indeterminate`` (two equal
+    solutions carry no order information).  For monotone convergence the apparent order
+    is ``p = ln(1/R)/ln r``, the extrapolated value ``f_ext = (r^p f_fine - f_medium) /
+    (r^p - 1)`` and the fine-grid index ``GCI = fs |e21/f_fine| / (r^p - 1)`` with the
+    three-grid safety factor ``fs = 1.25``.  Returns a dict with ``ratio``, ``kind`` and
+    ``p``, ``f_ext``, ``gci`` (NaN unless monotone).  Raises ``ValueError`` for a
+    non-finite value or ``r <= 1``.
+    """
+    vals = [float(f_fine), float(f_medium), float(f_coarse), float(r)]
+    if not all(math.isfinite(v) for v in vals):
+        raise ValueError(f"grid_convergence_index: non-finite input {vals}")
+    if r <= 1.0:
+        raise ValueError(f"grid_convergence_index: refinement ratio r = {r} must be > 1")
+    f1, f2, f3 = vals[:3]
+    e21, e32 = f2 - f1, f3 - f2
+    nan = float("nan")
+    out = {"ratio": nan, "kind": "indeterminate", "p": nan, "f_ext": nan, "gci": nan}
+    if e21 == 0.0 or e32 == 0.0:
+        return out
+    ratio = e21 / e32
+    out["ratio"] = ratio
+    if ratio < 0.0:
+        out["kind"] = "oscillatory"
+        return out
+    if ratio >= 1.0:
+        out["kind"] = "divergent"
+        return out
+    p = math.log(1.0 / ratio) / math.log(r)
+    rp = r ** p
+    out.update(kind="monotone", p=p, f_ext=(rp * f1 - f2) / (rp - 1.0),
+               gci=fs * abs(e21 / f1) / (rp - 1.0) if f1 != 0.0 else nan)
+    return out
