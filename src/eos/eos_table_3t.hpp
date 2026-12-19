@@ -39,6 +39,7 @@
 //! kernel exactly like AthenaK's `EOS_Data` (shallow View copy, device-valid pointers);
 //! all lookups are `const KOKKOS_INLINE_FUNCTION`.
 
+#include <cfloat>      // DBL_EPSILON, FLT_EPSILON
 #include <cmath>       // std::log10
 
 #include "athena.hpp"  // Real, Kokkos, DvceArray2D
@@ -72,6 +73,16 @@ struct EosTable3T {
   Real deg_k = 0.0;       //!< K = (2/5)(hbar^2/2m_e)(3pi^2)^(2/3)(Z* rho_u/m_i)^(5/3)
                           //!<     / (rho_u v_u^2)
   Real deg_rho053 = 0.0;  //!< rho0^(5/3): solid reference where the floor vanishes
+
+  // --- cold-start correction (#377; opt-in via EnableColdStart) ---
+  // A density-only Helmholtz term phi(rho) added to the ION channel so the table's
+  // floor-temperature isotherm carries zero pressure in condensed matter (see
+  // EnableColdStart).  False (the default) leaves every lookup byte-identical.
+  bool cold_start = false;
+  bool cold_taper = false;     //!< taper the term to zero at low density
+  Real cold_lu0 = 0.0;         //!< ln(rho_zero): no correction at/below [code density]
+  Real cold_lu1 = 0.0;         //!< ln(rho_full): full correction at/above
+  DvceArray1D<Real> cold_phi;  //!< phi(rho_ir) at the density nodes [code specific e]
 
   // --- per-node table data, shape (ntemp, nrho) ---
   DvceArray2D<Real> e_ele;   //!< specific electron internal energy e_e(T,rho)
@@ -189,6 +200,193 @@ struct EosTable3T {
   }
 
   //--------------------------------------------------------------------------------------
+  //! \fn EnableColdStart
+  //! \brief Host-side: switch on the cold-start correction (#377).  A plasma table such
+  //!  as IONMIX has no cold (binding) curve: its pressure at the lowest tabulated
+  //!  temperature T_min is ideal-like, p_f(rho) = p_e(rho,T_min) + p_i(rho,T_min)
+  //!  (~10 GPa for solid Al at the 1 eV floor, ~4 GPa for Be at 0.2 eV), so a solid liner
+  //!  initialised at the floor releases from t = 0.  Real solid matter is near P = 0 at
+  //!  its reference state because the cold (binding) curve cancels the thermal pressure.
+  //!
+  //!  The correction is the standard cold-curve split of the free energy, F(rho,T) =
+  //!  F_c(rho) + F_th(rho,T) (Zel'dovich & Raizer, "Physics of Shock Waves and High-
+  //!  Temperature Hydrodynamic Phenomena", 1967, ch. XI sec. 1-2: p = p_c(V) + p_T,
+  //!  E = E_c(V) + E_T with p_c = -dE_c/dV; the same split underlies Mie-Grueneisen and
+  //!  SESAME/Kerley tables).  Here the table supplies F_th and we add a density-only term
+  //!  phi(rho) to F, which gives (with p = rho^2 dF/drho|_T, e = F - T dF/dT|_rho)
+  //!      dp = rho^2 phi'(rho),   de = phi(rho),   dT = dS = dc_v = 0.
+  //!  We choose
+  //!      p_c(rho) = -w(rho) p_f(rho),   phi(rho) = int_rho^{rho_max} w p_f / r^2 dr,
+  //!  with a C1 taper w = s^2 (3 - 2 s), s = ln(rho/rho_zero)/ln(rho_full/rho_zero)
+  //!  clamped to [0,1]: w = 1 at and above rho_full (condensed matter: the floor isotherm
+  //!  is pressure-free, so the solid starts at rest) and w = 0 at and below rho_zero
+  //!  (vapour/plasma keeps its full table pressure, and phi stays finite there, as a cold
+  //!  curve must: p_c -> 0 and a finite cohesive energy as rho -> 0).  rho_zero <= 0
+  //!  disables the taper (w = 1 at every density).  phi(rho_max) = 0 and phi >= 0 below
+  //!  it; above the axis p_f is the clamped edge value, phi = -p_f(1/rho_max - 1/rho).
+  //!  Because phi is temperature-independent, every Maxwell relation of the table still
+  //!  holds (e.g. (de/dV)_T = T (dp/dT)_V - p), temperatures, entropy and heat capacities
+  //!  are unchanged, and the e->T inversion only shifts its target by phi(rho).
+  //!
+  //!  phi is integrated on the table's own interpolant: at T_min each species pressure
+  //!  is log-linear in rho between nodes (a power law per segment, exactly as Interp
+  //!  evaluates it) and edge-clamped outside the density axis.  Pieces with w = 1 use the
+  //!  closed form; pieces inside the taper (w a cubic in ln rho) use 8-point Gauss-
+  //!  Legendre, exact to round-off for these smooth integrands; the taper ends are
+  //!  breakpoints.  So p_c and phi are consistent to round-off on and off the grid.
+  //!
+  //!  The whole term rides the ION channel (lattice/cold energy); the electron table,
+  //!  T_e and p_e are untouched.  At and below T_min nothing else changes: the e->T
+  //!  inversion still clamps to T_min (the #278 table-edge behaviour), where the closed
+  //!  pressure is now (1 - w) p_f + p_e(T_e) - p_e(T_min) + max(0, P_deg - p_e).
+  //!  Call once after the reader fills the table and after ScaleToCodeUnits (phi is
+  //!  computed in code units).  Table-agnostic: any reader/floor temperature.  Returns
+  //!  the number of density segments where p_f decreases with rho (the corrected sound
+  //!  speed c^2 = c_tab^2 - d(w p_f)/drho is then not bounded by the table's).
+  int EnableColdStart(Real rho_full, Real rho_zero) {
+    cold_taper = (rho_zero > 0.0);
+    if (cold_taper) {
+      cold_lu0 = std::log(rho_zero);
+      cold_lu1 = std::log(rho_full);
+    }
+    auto h_pi = Kokkos::create_mirror_view(p_ion);
+    auto h_pe = Kokkos::create_mirror_view(p_ele);
+    Kokkos::deep_copy(h_pi, p_ion);
+    Kokkos::deep_copy(h_pe, p_ele);
+    cold_phi = DvceArray1D<Real>("eos3t_cold_phi", nrho);
+    auto h_phi = Kokkos::create_mirror_view(cold_phi);
+    h_phi(nrho - 1) = 0.0;
+    int n_decreasing = 0;
+    const Real ln10 = std::log(10.0);
+    for (int ir = nrho - 2; ir >= 0; --ir) {
+      const Real ua = ln10*(log_rho_min + ir*dlog_rho);
+      const Real ub = ln10*(log_rho_min + (ir + 1)*dlog_rho);
+      h_phi(ir) = h_phi(ir + 1)
+                + SegmentIntegral(h_pi(0, ir), h_pi(0, ir + 1), ua, ub, ua)
+                + SegmentIntegral(h_pe(0, ir), h_pe(0, ir + 1), ua, ub, ua);
+      if (h_pi(0, ir + 1) + h_pe(0, ir + 1) < h_pi(0, ir) + h_pe(0, ir)) {
+        ++n_decreasing;
+      }
+    }
+    Kokkos::deep_copy(cold_phi, h_phi);
+    cold_start = true;
+    return n_decreasing;
+  }
+
+  //--------------------------------------------------------------------------------------
+  //! \fn ColdWeight
+  //! \brief Host/device: the taper w(u), u = ln rho (1 when the taper is off).
+  KOKKOS_INLINE_FUNCTION
+  Real ColdWeight(Real u) const {
+    if (!cold_taper) { return 1.0; }
+    Real x = (u - cold_lu0)/(cold_lu1 - cold_lu0);
+    x = Kokkos::fmin(Kokkos::fmax(x, 0.0), 1.0);
+    return x*x*(3.0 - 2.0*x);
+  }
+
+  //--------------------------------------------------------------------------------------
+  //! \fn PieceIntegral
+  //! \brief Host/device: int_{u0}^{u1} w(u) p(u) e^{-u} du (= int w p / r^2 dr, u = ln r)
+  //!  for the power law p(u) = pa exp(k (u - ua)).  Split at the taper ends; w = 0 pieces
+  //!  give 0, w = 1 pieces the closed form p(u0) e^{-u0} expm1(c L)/c (c = k - 1,
+  //!  L = u1 - u0; c L -> 0 limit L (1 + c L/2)), taper pieces 8-point Gauss-Legendre.
+  KOKKOS_INLINE_FUNCTION
+  Real PieceIntegral(Real pa, Real ua, Real k, Real u0, Real u1) const {
+    if (!(u1 > u0)) { return 0.0; }
+    const Real c = k - 1.0;
+    Real sum = 0.0;
+    Real a = u0;
+    for (int piece = 0; piece < 3 && a < u1; ++piece) {
+      Real b = u1;
+      if (cold_taper) {
+        if (a < cold_lu0 && cold_lu0 < b) { b = cold_lu0; }
+        if (a < cold_lu1 && cold_lu1 < b) { b = cold_lu1; }
+      }
+      const Real mid = 0.5*(a + b);
+      if (!cold_taper || mid >= cold_lu1) {
+        const Real len = b - a;
+        const Real cl = c*len;
+        const Real g = (Kokkos::fabs(cl) < 1.0e-8) ? len*(1.0 + 0.5*cl)
+                                                   : Kokkos::expm1(cl)/c;
+        sum += pa*Kokkos::exp(k*(a - ua) - a)*g;
+      } else if (mid > cold_lu0) {
+        const Real xg[4] = {0.1834346424956498, 0.5255324099163290,
+                            0.7966664774136267, 0.9602898564975363};
+        const Real wg[4] = {0.3626837833783620, 0.3137066458778873,
+                            0.2223810344533745, 0.1012285362903763};
+        const Real h = 0.5*(b - a);
+        Real q = 0.0;
+        for (int n = 0; n < 4; ++n) {
+          for (int sgn = -1; sgn <= 1; sgn += 2) {
+            const Real u = mid + sgn*h*xg[n];
+            q += wg[n]*ColdWeight(u)*pa*Kokkos::exp(k*(u - ua) - u);
+          }
+        }
+        sum += h*q;
+      }
+      a = b;
+    }
+    return sum;
+  }
+
+  //--------------------------------------------------------------------------------------
+  //! \fn SegmentIntegral
+  //! \brief Host/device: int_{ux}^{ub} w p e^{-u} du over one density segment [ua,ub]
+  //!  (u = ln rho) of the power law through (ua,pa),(ub,pb), ux in [ua,ub].
+  KOKKOS_INLINE_FUNCTION
+  Real SegmentIntegral(Real pa, Real pb, Real ua, Real ub, Real ux) const {
+    const Real k = Kokkos::log(pb/pa)/(ub - ua);
+    return PieceIntegral(pa, ua, k, ux, ub);
+  }
+
+  //--------------------------------------------------------------------------------------
+  //! \fn FloorPressure
+  //! \brief Device: p_f(rho) = p_e(rho,T_min) + p_i(rho,T_min), the floor-isotherm
+  //!  pressure through the same Interp (density clamp included) as every lookup.
+  KOKKOS_INLINE_FUNCTION
+  Real FloorPressure(Real rho) const {
+    const Real lrho = Kokkos::log10(rho);
+    return Interp(p_ion, lrho, log_temp_min, true)
+         + Interp(p_ele, lrho, log_temp_min, true);
+  }
+
+  //--------------------------------------------------------------------------------------
+  //! \fn ColdPressure
+  //! \brief Device: the cold-curve pressure p_c(rho) = -w(rho) p_f(rho) (#377); 0 when
+  //!  off.
+  KOKKOS_INLINE_FUNCTION
+  Real ColdPressure(Real rho) const {
+    return cold_start ? -ColdWeight(Kokkos::log(rho))*FloorPressure(rho) : 0.0;
+  }
+
+  //--------------------------------------------------------------------------------------
+  //! \fn ColdEnergy
+  //! \brief Device: the cold specific energy phi(rho) = int_rho^{rho_max} w p_f/r^2 dr
+  //!  (#377); 0 when off.  The node sum (host, EnableColdStart) plus the partial segment;
+  //!  outside the density axis p_f is the clamped edge value (a k = 0 power law).
+  KOKKOS_INLINE_FUNCTION
+  Real ColdEnergy(Real rho) const {
+    if (!cold_start) { return 0.0; }
+    const Real ln10 = Kokkos::log(10.0);
+    const Real u = Kokkos::log(rho);
+    const Real fir = (Kokkos::log10(rho) - log_rho_min)*inv_dlog_rho;
+    if (fir <= 0.0) {
+      const Real u0 = ln10*log_rho_min;
+      return cold_phi(0) + PieceIntegral(p_ion(0, 0) + p_ele(0, 0), u0, 0.0, u, u0);
+    }
+    if (fir >= static_cast<Real>(nrho - 1)) {
+      const Real un = ln10*LogRhoAt(nrho - 1);
+      return -PieceIntegral(p_ion(0, nrho - 1) + p_ele(0, nrho - 1), un, 0.0, un, u);
+    }
+    int ir = static_cast<int>(fir);
+    if (ir > nrho - 2) { ir = nrho - 2; }
+    const Real ua = ln10*LogRhoAt(ir), ub = ln10*LogRhoAt(ir + 1);
+    return cold_phi(ir + 1)
+         + SegmentIntegral(p_ion(0, ir), p_ion(0, ir + 1), ua, ub, u)
+         + SegmentIntegral(p_ele(0, ir), p_ele(0, ir + 1), ua, ub, u);
+  }
+
+  //--------------------------------------------------------------------------------------
   //! \fn ScaleField
   //! \brief Host helper for ScaleToCodeUnits: multiply every node of a (ntemp,nrho) field
   //!  by a constant, through a host mirror, copying back to the device.  Pure host code
@@ -253,15 +451,25 @@ struct EosTable3T {
   }
 
   // --- forward lookups (device): value at (rho, T) for the given species ---
+  // With the #377 cold start on, the ion channel carries the density-only cold term:
+  // e_i += phi(rho), p_i += p_c(rho) (EnableColdStart).  Off: byte-identical.
   KOKKOS_INLINE_FUNCTION
-  Real Energy(int s, Real rho, Real temp) const {
+  Real TableEnergy(int s, Real rho, Real temp) const {
     return Interp((s == kElectron) ? e_ele : e_ion,
                   Kokkos::log10(rho), Kokkos::log10(temp), true);
   }
   KOKKOS_INLINE_FUNCTION
+  Real Energy(int s, Real rho, Real temp) const {
+    Real e = TableEnergy(s, rho, temp);
+    if (cold_start && s == kIon) { e += ColdEnergy(rho); }
+    return e;
+  }
+  KOKKOS_INLINE_FUNCTION
   Real Pressure(int s, Real rho, Real temp) const {
-    return Interp((s == kElectron) ? p_ele : p_ion,
-                  Kokkos::log10(rho), Kokkos::log10(temp), true);
+    Real p = Interp((s == kElectron) ? p_ele : p_ion,
+                    Kokkos::log10(rho), Kokkos::log10(temp), true);
+    if (cold_start && s == kIon) { p += ColdPressure(rho); }
+    return p;
   }
   KOKKOS_INLINE_FUNCTION
   Real HeatCapacity(int s, Real rho, Real temp) const {
@@ -304,11 +512,23 @@ struct EosTable3T {
   //!  corresponding edge temperature rather than diverging.
   KOKKOS_INLINE_FUNCTION
   Real InvertTemp(int s, Real rho, Real e_target) const {
+    // #377: the cold term is temperature-independent, so invert the thermal table part
+    // against the target with phi(rho) removed (identical root, one phi evaluation).
+    // A state written at T_min (e.g. the IC) comes back a few ulp of phi above e(T_min)
+    // after the add/subtract; treat that round-off band as the floor (the #278 clamp)
+    // instead of bisecting the whole table toward it.  Off: tol = 0, byte-identical.
+    Real tol = 0.0;
+    if (cold_start && s == kIon) {
+      const Real phi = ColdEnergy(rho);
+      e_target -= phi;
+      constexpr Real eps = (sizeof(Real) == sizeof(float)) ? FLT_EPSILON : DBL_EPSILON;
+      tol = 64.0*eps*Kokkos::fabs(phi);
+    }
     Real xl = TempMin();   // f(xl) = e(xl) - e_target <= 0 after clamping
     Real xh = TempMax();   // f(xh) >= 0 after clamping
-    Real e_lo = Energy(s, rho, xl);
-    Real e_hi = Energy(s, rho, xh);
-    if (e_target <= e_lo) { return xl; }
+    Real e_lo = TableEnergy(s, rho, xl);
+    Real e_hi = TableEnergy(s, rho, xh);
+    if (e_target <= e_lo + tol) { return xl; }
     if (e_target >= e_hi) { return xh; }
 
     // Safeguarded Newton-bisection (cf. Numerical Recipes "rtsafe").  xl brackets the
@@ -316,7 +536,7 @@ struct EosTable3T {
     Real rts = 0.5*(xl + xh);
     Real dxold = xh - xl;
     Real dx = dxold;
-    Real f = Energy(s, rho, rts) - e_target;
+    Real f = TableEnergy(s, rho, rts) - e_target;
     Real df = HeatCapacity(s, rho, rts);   // de/dT > 0
     for (int it = 0; it < kMaxIter; ++it) {
       // Take a bisection step if Newton would leave the bracket or is converging slowly.
@@ -331,7 +551,7 @@ struct EosTable3T {
         rts = rts - dx;
       }
       if (Kokkos::fabs(dx) < kTempRTol*rts) { return rts; }
-      f = Energy(s, rho, rts) - e_target;
+      f = TableEnergy(s, rho, rts) - e_target;
       df = HeatCapacity(s, rho, rts);
       if (f < 0.0) { xl = rts; } else { xh = rts; }
     }

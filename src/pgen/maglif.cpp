@@ -1012,7 +1012,9 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
       Real t_src = is_ideal ? ((src_cv > 0.0) ? e_int/src_cv : 0.0)
                             : fmax(t_init*tfac, t_floor);
       Real erad_cell = src_arad*t_src*t_src*t_src*t_src;
-      erad_cell = fmin(erad_cell, 0.5*fmax(e_int, 0.0));
+      // #377: cap on the THERMAL energy (cold term rho*phi is 0 unless eos_cold_start)
+      Real e_th = is_ideal ? e_int : e_int - dens*tbl_d.ColdEnergy(dens);
+      erad_cell = fmin(erad_cell, 0.5*fmax(e_th, 0.0));
       u0(m,IEN,k,j,i) -= erad_cell;
       erad_d(m,0,k,j,i) = erad_cell;
     }

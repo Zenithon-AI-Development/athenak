@@ -146,6 +146,39 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
       Real deg_rho0 = pin->GetOrAddReal("mhd","eos_deg_rho0",1.0);
       eos_tbl.SetDegeneracyFloor(deg_zstar, eos_mass_per_ion, u_rho, u_vel, deg_rho0);
     }
+    // #377: opt-in cold-start correction (EosTable3T::EnableColdStart).  The plasma
+    // table has no cold curve, so solid matter at the floor temperature carries the
+    // floor-isotherm pressure p_f(rho) (~10 GPa for Al at 1 eV) and releases from t = 0;
+    // this adds the density-only cold term (p_c = -w p_f, e_c = phi(rho)) to the ion
+    // channel so the floor isotherm is pressure-free in condensed matter (w = 1 at and
+    // above eos_cold_rho_full, default 0.1 x the solid reference eos_deg_rho0, so the
+    // numerically mixed cells at a solid surface are corrected too) and tapers it to
+    // zero at and below eos_cold_rho_zero (default 0.01 rho_full; <= 0: no taper).
+    // After ScaleToCodeUnits (phi is in code units) and before the eos_data.eos_tbl copy
+    // below, so every consumer (cons->prim, Riemann/newdt, pgen IC, operators) sees one
+    // consistent EOS.
+    if (pin->GetOrAddBoolean("mhd","eos_cold_start",false)) {
+      // derived defaults are NOT written back into the input (GetOrAdd would store them
+      // as rounded strings, so a restart or a reader of pin would see a different taper)
+      Real rho_ref = pin->GetOrAddReal("mhd","eos_deg_rho0",1.0);
+      Real rho_full = pin->DoesParameterExist("mhd","eos_cold_rho_full")
+                    ? pin->GetReal("mhd","eos_cold_rho_full") : 0.1*rho_ref;
+      Real rho_zero = pin->DoesParameterExist("mhd","eos_cold_rho_zero")
+                    ? pin->GetReal("mhd","eos_cold_rho_zero") : 0.01*rho_full;
+      if (rho_zero > 0.0 && !(rho_full > rho_zero)) {
+        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                  << std::endl << "<mhd> eos_cold_rho_full must exceed eos_cold_rho_zero"
+                  << std::endl;
+        std::exit(EXIT_FAILURE);
+      }
+      int ndec = eos_tbl.EnableColdStart(rho_full, rho_zero);
+      if (ndec > 0 && global_variable::my_rank == 0) {
+        std::cout << "### WARNING in " << __FILE__ << " at line " << __LINE__ << ": <mhd>"
+                  << " eos_cold_start: the floor-isotherm pressure decreases with density"
+                  << " on " << ndec << " table segment(s); the corrected sound speed is"
+                  << " not bounded by the table's there." << std::endl;
+      }
+    }
     peos = new TabulatedMHD(ppack, pin);
     // hand the populated table to the EOS data so the live hyperbolic pressure/wave-speed
     // (LLF Riemann solver + newdt) can close p_gas from the table (#162); the cons->prim

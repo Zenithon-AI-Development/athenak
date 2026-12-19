@@ -764,18 +764,23 @@ TaskStatus MHD::MatterRadCouplingHalf(Driver *pdrive, int stage) {
         chia_cell = (ch > 0.0) ? ch : 0.0;       // no exchange for degenerate lookups
       }
     }
+    // #377: the grey closure is e = c_v T, so exchange only the THERMAL part: the
+    // density-only cold energy rho*phi(rho) (0 unless eos_cold_start) is set aside, on
+    // both the TR-BDF2 (#397) and the backward-Euler path below.
+    Real e_cold = (eos_aware && rho > 0.0) ? rho*tbl.ColdEnergy(rho) : 0.0;
     if (order2 && (e_gas > 0.0)) {
       // #397: TR-BDF2 on y = (E_r, e_gas).  e_ele is untouched on this path, so T_e and
       // chi_a stay fixed; the EOS-aware c_v depends on e_ion = e_gas - e_ele and is taken
-      // from `cf`, then iterated to c_v(result).
+      // from `cf`, then iterated to c_v(result).  y[1] is the THERMAL e_gas - e_cold
+      // (#377); the ion energy is y[1] + e_cold - e_ele.
       const Real e_ele_c = u(m,eele_idx,k,j,i);
       auto cv_at = [&](const Real eg) {
         Real te = tbl.Te(rho, e_ele_c/rho);
-        Real ti = tbl.Ti(rho, (eg - e_ele_c)/rho);
+        Real ti = tbl.Ti(rho, (eg + e_cold - e_ele_c)/rho);
         return rho*(tbl.CvEle(rho, te) + tbl.CvIon(rho, ti));
       };
       // EOS-aware: the ion energy e_gas - e_ele must stay positive in every stage
-      if (eos_aware) { e_min = e_ele_c; }
+      if (eos_aware) { e_min = e_ele_c - e_cold; }
       // Picard on c_v (no monotone bracket here: the 1T EOS-aware closure e = c_v T is
       // the #183 placeholder); a stage that does not converge falls back to BE
       auto be = [&](const Real *st, const Real *cf, const Real tau, Real *out) {
@@ -794,7 +799,7 @@ TaskStatus MHD::MatterRadCouplingHalf(Driver *pdrive, int stage) {
         }
         return !eos_aware;
       };
-      Real y0[2] = {er(m,0,k,j,i), e_gas}, y1[2];
+      Real y0[2] = {er(m,0,k,j,i), e_gas - e_cold}, y1[2];
       if (trbdf2::Step<2>(2, y0, half_dt, be, admissible, y1)) {
         Real exch = y1[0] - y0[0];
         er(m,0,k,j,i) += exch;
@@ -803,8 +808,10 @@ TaskStatus MHD::MatterRadCouplingHalf(Driver *pdrive, int stage) {
       }
     }
     Real e_rad_new, e_gas_new;
-    radiationfld::PointImplicitGreyCoupling(er(m,0,k,j,i), e_gas, cv_cell, chia_cell,
-                                            cl, arad, half_dt, e_rad_new, e_gas_new);
+    radiationfld::PointImplicitGreyCoupling(er(m,0,k,j,i), e_gas - e_cold, cv_cell,
+                                            chia_cell, cl, arad, half_dt, e_rad_new,
+                                            e_gas_new);
+    if (e_cold != 0.0) { e_gas_new += e_cold; }
     er(m,0,k,j,i) = e_rad_new;
     u(m,IEN,k,j,i) = e_gas_new + ke_d + me_d;
   });
