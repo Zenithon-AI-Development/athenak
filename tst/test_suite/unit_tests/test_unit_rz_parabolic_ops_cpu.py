@@ -1,5 +1,6 @@
 """
-(r,z) check of the grey FLD and anisotropic conduction operators (#309 item 10, #346).
+(r,z) check of the grey FLD, anisotropic conduction and alpha-diffusion operators
+(#309 item 10, #346, #427).
 
 Builds src/pgen/unit_tests/rz_parabolic_ops_test.cpp
 (-D PROBLEM=unit_tests/rz_parabolic_ops_test) into tst/build_unit, runs it on the 2-D
@@ -10,13 +11,27 @@ and gates the convergence of the operator action against a closed form.
 Each run evaluates the operator action (ApplyBoundary, then OperatorAction) on
 u0 + eps phi, phi = J0(k r) cos(kz (z - z0)), k = j11/R, kz = pi/L, and compares the odd
 part in eps, [M(u0 + eps phi) - M(u0 - eps phi)]/2, with the closed form
--Lambda eps phi.  Batteries: grey FLD in the optically thick limit, Lambda =
-D (k^2 + kz^2), D = c/(3 chi); anisotropic conduction with b = z-hat, Lambda =
-kappa_perp k^2 + kappa_par kz^2 (kappa_par/kappa_perp ~ 34); and with b = phi-hat,
-Lambda = kappa_perp (k^2 + kz^2).  Inside each run (binding in C++): the pure axial mode
-cos(kz (z - z0)) must equal D, and kappa_par (b = z-hat), times the exact DCT-II
-eigenvalue of the copy-ghost three-point Laplacian, to a stated round-off +
+-Lambda eps phi. Batteries: grey FLD in the optically thick limit, Lambda = D (k^2 +
+kz^2), D = c/(3 chi); anisotropic conduction with b = z-hat, Lambda = kappa_perp k^2 +
+kappa_par kz^2 (kappa_par/kappa_perp ~ 34); with b = phi-hat, Lambda = kappa_perp (k^2 +
+kz^2); and the alpha-particle energy diffusion operator with a constant D and no flux
+limiter (linear), Lambda = D (k^2 + kz^2). Inside each run (binding in C++): the pure
+axial mode cos(kz (z - z0)) must equal D, and kappa_par (b = z-hat), times the exact
+DCT-II eigenvalue of the copy-ghost three-point Laplacian, to a stated round-off +
 linearisation bound; every other conserved component of the conduction action is 0.
+
+#427 (memory safety in the (r,z) mode).  The alpha operator's ghost fill used to run its
+x2 pass whenever the mesh was not 1D, so in (r,z) (nx2 = 1, no x2 ghosts) it wrote
+j = js-1, js-2, je+1, je+2: with LayoutRight these are other k rows of the field, and
+at k = 0 / n3-1 the neighbouring components of the array.  The C++ puts E in component 1
+of a 3-component array with sentinels in components 0 and 2 and requires them unchanged
+bit for bit, and the pure axial alpha mode equal to D times the DCT-II eigenvalue (both
+fail before the fix).  It also requires axisymmetric = true and false to give
+bit-identical actions (x2 is inactive).  A second leg builds the same test with Kokkos
+bounds checking on (Kokkos_ENABLE_DEBUG_BOUNDS_CHECK, which aborts on any View index
+outside its extent) and runs it at 32^2: the ghost fill, flux and divergence kernels of
+every operator in this file are then checked index by index in the (r,z) mode (one
+MeshBlock with physical walls, so no neighbour buffers or flux correction are involved).
 
 Oracle: Layer 1 -- analytic.  J0'' + J0'/r = -J0 (Abramowitz & Stegun 1964, 9.1.1;
 j11 from Table 9.5) gives lap phi = -(k^2 + kz^2) phi with zero flux on every face
@@ -62,6 +77,7 @@ _CASES = {  # gated battery -> its same-run exact check (round-off/linearisation
     "fld": "fld_axial_exact",
     "acond_bz": "acond_bz_axial_exact",
     "acond_bphi": "acond_bz_axial_exact",
+    "alpha": "alpha_axial_exact",
 }
 _NORMS = ("maxint", "ring", "l1")
 _P_BAND = math.log2(4.0 / 3.0)  # |p - 2| <= log2(4/3): ratio in [3, 16/3]
@@ -73,9 +89,10 @@ def _deck():
     return os.path.join(root, "inputs", "unit_tests", _NAME + ".athinput")
 
 
-def _errors(n):
+def _errors(n, exe=None):
     """Rerun the built binary at nx1 = nx3 = n; return {case: {norm: value}}."""
-    exe = os.path.join(testutils.unit_build_dir(_NAME), "src", "athena")
+    if exe is None:
+        exe = os.path.join(testutils.unit_build_dir(_NAME), "src", "athena")
     args = [f"{b}/{x}={n}" for b in ("mesh", "meshblock") for x in ("nx1", "nx3")]
     out = subprocess.run(
         [exe, "-i", _deck()] + args,
@@ -95,10 +112,9 @@ def _errors(n):
     return res
 
 
-def test_rz_parabolic_ops():
-    """Single-run checks at 32^2, then second-order convergence over 32, 64, 128."""
-    assert testutils.run_unit_test(_NAME), f"{_NAME} reported a failing check"
-    errs = {n: _errors(n) for n in _RES}
+def check_convergence(exe=None):
+    """Gate the order of every battery over _RES; return the list of failures."""
+    errs = {n: _errors(n, exe) for n in _RES}
     failures = []
     for case, exact in _CASES.items():
         for norm in _NORMS:
@@ -113,4 +129,38 @@ def test_rz_parabolic_ops():
                       f"{e0:.4e} -> {e1:.4e}  p = {p:.3f}")
                 if abs(p - 2.0) > _P_BAND:
                     failures.append(f"{case}/{norm} {n0}->{n1}: order p = {p:.3f}")
+    return failures
+
+
+def test_rz_parabolic_ops():
+    """Single-run checks at 32^2, then second-order convergence over 32, 64, 128."""
+    assert testutils.run_unit_test(_NAME), f"{_NAME} reported a failing check"
+    failures = check_convergence()
     assert not failures, "; ".join(failures)
+
+
+def test_rz_parabolic_ops_bounds_check():
+    """#427: the same single-run checks in a Kokkos bounds-checked build (32^2)."""
+    name = _NAME + "_bounds"
+    build_dir = testutils.unit_build_dir(name)
+    repo_root = testutils._repo_root()
+    original_dir = os.getcwd()
+    try:
+        os.chdir(repo_root)
+        assert testutils.run_command(
+            ["cmake", "-D", "Kokkos_ENABLE_DEBUG_BOUNDS_CHECK=ON",
+             "-D", f"PROBLEM=unit_tests/{_NAME}", "-B", build_dir]
+        ), "CMake configuration (bounds check)"
+        os.chdir(os.path.join(build_dir, "src"))
+        assert testutils.run_command(["make", "-j", f"{os.cpu_count()}"]), "build"
+    finally:
+        os.chdir(original_dir)
+    exe = os.path.join(build_dir, "src", "athena")
+    out = subprocess.run(
+        [exe, "-i", _deck()], capture_output=True, text=True, errors="replace",
+        check=False,
+    )
+    assert out.returncode == 0, (
+        f"bounds-checked {_NAME} failed (an index out of range aborts):\n"
+        f"{out.stdout[-3000:]}\n{out.stderr[-3000:]}"
+    )
