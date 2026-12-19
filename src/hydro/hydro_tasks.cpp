@@ -397,6 +397,10 @@ TaskStatus Hydro::ApplyPhysicalBCs(Driver *pdrive, int stage) {
 TaskStatus Hydro::Prolongate(Driver *pdrive, int stage) {
   if (pmy_pack->pmesh->multilevel) {  // only prolongate with SMR/AMR
     pbval_u->FillCoarseInBndryCC(u0, coarse_u0);
+    // #409: physical BCs on the coarse level before the prolongation, and the fine ones
+    // again after it (Athena++ order; see MHD::Prolongate)
+    const bool phys = !(pmy_pack->pmesh->strictly_periodic);
+    if (phys) { pbval_u->HydroBCs((pmy_pack), (pbval_u->u_in), coarse_u0, true); }
     if (pmy_pack->pmesh->pmr->prolong_prims) {
       pbval_u->ConsToPrimCoarseBndry(coarse_u0, coarse_w0);
       pbval_u->ProlongateCC(w0, coarse_w0);
@@ -404,6 +408,7 @@ TaskStatus Hydro::Prolongate(Driver *pdrive, int stage) {
     } else {
       pbval_u->ProlongateCC(u0, coarse_u0);
     }
+    if (phys) { (void) ApplyPhysicalBCs(pdrive, stage); }
   }
   return TaskStatus::complete;
 }

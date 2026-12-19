@@ -145,9 +145,12 @@ class MeshBoundaryValues {
   TaskStatus ClearFluxSend();
 
   // BCs associated with various physics modules
-  static void HydroBCs(MeshBlockPack *pp, DualArray2D<Real> uin, DvceArray5D<Real> u0);
-  static void BFieldBCs(MeshBlockPack *pp, DualArray2D<Real> bin, DvceFaceFld4D<Real> b0);
-  // coarse = true: apply to the 2x coarser array (coarse_i0) of each MeshBlock (#432)
+  // coarse = true: apply to the 2x coarser arrays (coarse_u0/coarse_b0/coarse_i0) of each
+  // MeshBlock (#409, #432)
+  static void HydroBCs(MeshBlockPack *pp, DualArray2D<Real> uin, DvceArray5D<Real> u0,
+                       bool coarse = false);
+  static void BFieldBCs(MeshBlockPack *pp, DualArray2D<Real> bin, DvceFaceFld4D<Real> b0,
+                        bool coarse = false);
   static void RadiationBCs(MeshBlockPack *pp,DualArray2D<Real> iin,DvceArray5D<Real> i0,
                            bool coarse = false);
   static void Z4cBCs(MeshBlockPack *pp, DualArray2D<Real> uin, DvceArray5D<Real> u0,

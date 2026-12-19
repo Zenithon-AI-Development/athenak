@@ -1723,6 +1723,17 @@ TaskStatus MHD::Prolongate(Driver *pdrive, int stage) {
   if (pmy_pack->pmesh->multilevel) {  // only prolongate with SMR/AMR
     pbval_u->FillCoarseInBndryCC(u0, coarse_u0);
     pbval_b->FillCoarseInBndryFC(b0, coarse_b0);
+    // #409: the physical BCs on the coarse level first.  The prolongation slopes of the
+    // coarse cell next to a physical face read the coarse ghost across that face, which
+    // nothing else writes (after a regrid it held whatever the reused memory held, so
+    // the result depended on the MPI layout).  Athena++ order: physical BCs on the
+    // coarse level, prolongation, then the fine physical BCs (BoundaryValues::
+    // ProlongateBoundaries, Stone et al. 2020, ApJS 249, 4).
+    const bool phys = !(pmy_pack->pmesh->strictly_periodic);
+    if (phys) {
+      pbval_u->HydroBCs((pmy_pack), (pbval_u->u_in), coarse_u0, true);
+      pbval_b->BFieldBCs((pmy_pack), (pbval_b->b_in), coarse_b0, true);
+    }
     if (pmy_pack->pmesh->pmr->prolong_prims) {
       pbval_u->ConsToPrimCoarseBndry(coarse_u0, coarse_b0, coarse_w0);
       pbval_u->ProlongateCC(w0, coarse_w0);
@@ -1732,6 +1743,11 @@ TaskStatus MHD::Prolongate(Driver *pdrive, int stage) {
       pbval_u->ProlongateCC(u0, coarse_u0);
       pbval_b->ProlongateFC(b0, coarse_b0);
     }
+    // #409: refill the fine physical ghosts.  ApplyPhysicalBCs ran before this task, when
+    // a ghost where a physical face meets a coarse/fine face was copied from a fine
+    // ghost the prolongation had not yet written (stale, or reused memory after a
+    // regrid).
+    if (phys) { (void) ApplyPhysicalBCs(pdrive, stage); }
   }
   return TaskStatus::complete;
 }
