@@ -127,11 +127,11 @@ class ImplicitDiffusionSolver {
   // the change between two passes (constructor)
   Real PicardTolerance() const { return std::max(picard_tol_, 20.0*tol_eff_); }
   // soft failure: Step returns false (u unchanged) instead of stopping the run when a
-  // solve or the Picard iteration does not converge; ImplicitSplitStep then halves dt
+  // linear solve does not converge; ImplicitSplitStep then halves dt
   void set_soft_fail(bool on) { soft_fail_ = on; }
-  int64_t failed_steps() const { return failed_steps_; }
   // Picard not converged after npicard passes: keep the last pass (a lagged-K BE step)
-  // and count it (accept = true), or stop / halve (accept = false, the default)
+  // and count it (accept = true), or stop the run (accept = false).  The bare solver
+  // defaults to false; <mhd> fld_implicit defaults to accept (fld_implicit_picard_fail)
   void set_picard_accept(bool on) { picard_accept_ = on; }
   int64_t picard_unconverged() const { return picard_unconverged_; }
   Real max_unconverged_dpicard() const { return max_unconverged_dpicard_; }
@@ -216,7 +216,12 @@ class ImplicitDiffusionSolver {
   bool picard_accept_ = false;
   int64_t picard_unconverged_ = 0;
   Real max_unconverged_dpicard_ = 0.0;
-  int64_t failed_steps_ = 0;
+  int64_t saved_tol_raised_ = 0;
+  Real saved_max_tol_eff_ = 0.0;
+  void RestoreCounters() {
+    tol_raised_ = saved_tol_raised_;
+    max_tol_eff_ = saved_max_tol_eff_;
+  }
   int ivar_;
   ImplicitBC bc_;
   // PCG vectors (nmb, 1, n3, n2, n1) with ghosts; kface = lagged conductances;

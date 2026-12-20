@@ -357,15 +357,18 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
                                   fld_ef, fld_up);
     // #330 stage 4: opt-in backward-Euler grey FLD (ADR-0001 addendum).  Defaults: tol
     // 1e-8 of S = max|E| (raised to the round-off floor when below it, Diagonal),
-    // converged Picard (at most 20 passes, stop at a change <= max(picard_tol, 20 tol) S,
-    // see ImplicitDiffusionSolver), multigrid preconditioner, limited quadratic
-    // coarse/fine closure.  Off => nothing is built (byte-identical).
-    if (pin->GetOrAddBoolean("mhd","fld_implicit",false)) {
+    // Picard (at most 20 passes, stop at a change <= max(picard_tol, 20 tol_eff) S; an
+    // unconverged step is kept and counted: fld_implicit_picard_fail = accept), multigrid
+    // preconditioner, limited quadratic coarse/fine closure.  Off => nothing is built and
+    // no key is added (DoesParameterExist), so default runs are unchanged.
+    if (pin->DoesParameterExist("mhd","fld_implicit") &&
+        pin->GetBoolean("mhd","fld_implicit")) {
       const Real itol = pin->GetOrAddReal("mhd","fld_implicit_tol",1.0e-8);
+      const int inp = pin->GetOrAddInteger("mhd","fld_implicit_npicard",20);
       pfld_imp = new parabolic::ImplicitDiffusionSolver(ppack, pin, itol,
-          pin->GetOrAddInteger("mhd","fld_implicit_maxit",500),
-          pin->GetOrAddInteger("mhd","fld_implicit_npicard",20),
-          pin->GetOrAddReal("mhd","fld_implicit_picard_tol",20.0*itol),
+          pin->GetOrAddInteger("mhd","fld_implicit_maxit",500), inp,
+          // npicard = 1 is the one-pass linearly implicit step: no Picard stop
+          pin->GetOrAddReal("mhd","fld_implicit_picard_tol",(inp > 1) ? 20.0*itol : 0.0),
           pin->GetOrAddString("mhd","fld_implicit_precond","mg"),
           pin->GetOrAddInteger("mhd","fld_implicit_mg_nu",2),
           pin->GetOrAddString("mhd","fld_implicit_cf_interp","quadratic"));
@@ -1485,11 +1488,11 @@ MHD::~MHD() {
     // decision behind them comes from a global reduction)
     if (global_variable::my_rank == 0) {
       const auto &s = *pfld_imp;
-      std::cout << "fld_implicit summary: steps=" << fld_implicit_steps
+      std::cout << "fld_implicit summary: advance_calls=" << fld_implicit_steps
                 << " iterations=" << s.total_iterations()
                 << " picard_unconverged=" << s.picard_unconverged()
                 << " max_final_picard_change=" << s.max_unconverged_dpicard()
-                << " at_time=" << fld_implicit_tmax_unconv
+                << " at_cycle_time=" << fld_implicit_tmax_unconv
                 << " halvings=" << s.halvings << " tol_raised=" << s.tol_raised()
                 << " max_tol_eff=" << s.max_tol_eff() << std::endl;
     }

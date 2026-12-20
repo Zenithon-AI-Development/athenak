@@ -39,8 +39,9 @@
 //            the per-step bound below (binds the Dirichlet right-hand side).
 //
 //  Per-step bound used by every binding check (see implicit_diffusion.hpp): the committed
-//  field is within 2 tol S of the exact BE solution (S = max(|u^n|, |g|)), plus
-//  round-off.
+//  field is within 2 tol_eff S of the exact BE solution (S = max(|u^n|, |g|)), plus
+//  round-off; tol_eff = max(tol, 64 eps (kappa_row + 1)) is the tolerance in force
+//  (#330 stage 4, Diagonal), read after every step.
 //  Round-off (Higham 2002, Accuracy and Stability of Numerical Algorithms, lemma 3.1,
 //  gamma_n = n eps/(1 - n eps)), per cell and scaled by W = V/dt, with |x| <= S and
 //  |A||x|/W <= (2 diag - W)/W S <= kappa S:
@@ -226,7 +227,8 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   auto step = [&](FLDGreyOperator &op, DvceArray5D<Real> &u, Real dt) {
     solver.Step(op, u, dt);
     kmax = std::max(kmax, solver.last_kappa_bound());
-    sum_bound += (2.0*tol + 64.0*eps_m*(solver.last_kappa_bound() + 1.0))
+    // tol_eff: the tolerance in force (tol, raised to the solver's round-off floor)
+    sum_bound += (2.0*solver.tol_eff() + 64.0*eps_m*(solver.last_kappa_bound() + 1.0))
                  *solver.last_scale();
   };
 
