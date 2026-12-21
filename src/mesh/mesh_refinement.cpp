@@ -518,6 +518,22 @@ void MeshRefinement::RedistAndRefineMeshBlocks(ParameterInput *pin, int nnew, in
   if (pm->pmb_pack->pmhd != nullptr && pm->pmb_pack->pmhd->presb_op != nullptr) {
     RestrictCC(pm->pmb_pack->pmhd->bphi, pm->pmb_pack->pmhd->presb_op->coarse());
   }
+  // ... and the same for the hydro/MHD conserved state itself (#451).  The RestrictU /
+  // RestrictB tasks fill coarse_u0/coarse_b0 inside the last stage, but u0 (and b0)
+  // change after them in the same step: ConsToPrim writes the density/energy floors back
+  // into u0, and the after-side operator-split tasks (Strang second halves, HED sources)
+  // update u0/b0.  A parent made from those coarse arrays (same-rank DerefineCCSameRank/
+  // FCSameRank, or the MPI pack of PackAMRBuffers) dropped that part of the step, so the
+  // derefinement was not conservative.  Restrict the CURRENT u0/b0 here.  Where nothing
+  // changed u0/b0 after the last restriction this writes the same values (fresh runs
+  // without floors or split operators are unchanged bit for bit).
+  if (pm->pmb_pack->phydro != nullptr) {
+    RestrictCC(pm->pmb_pack->phydro->u0, pm->pmb_pack->phydro->coarse_u0);
+  }
+  if (pm->pmb_pack->pmhd != nullptr) {
+    RestrictCC(pm->pmb_pack->pmhd->u0, pm->pmb_pack->pmhd->coarse_u0);
+    RestrictFC(pm->pmb_pack->pmhd->b0, pm->pmb_pack->pmhd->coarse_b0);
+  }
   int old_nmb = pm->nmb_total;
   int new_nmb = old_nmb + nnew - ndel;
   // compute nleaf = number of leaf MeshBlocks per refined block
