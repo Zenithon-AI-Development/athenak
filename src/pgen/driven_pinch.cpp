@@ -29,8 +29,10 @@
 #include <cmath>
 #include <iostream>
 #include <string>
+#include <vector>
 
 #include "athena.hpp"
+#include "globals.hpp"
 #include "parameter_input.hpp"
 #include "mesh/mesh.hpp"
 #include "coordinates/coordinates.hpp"
@@ -46,6 +48,10 @@ namespace {
 // File-scope drive state shared with the (stateless-signature) user_bcs_func.
 circuit::DriveSource drive_source_;
 bool nocurrent_mode_ = false;
+// #447: drive time the outer ghosts were last filled at (the BC runs at pm->time, so at
+// the end of a step they hold the drive at that step's start); a restart refills them
+// at this time (ProblemGenerator::restart_ghost_fill), restored from the restart file.
+Real t_fill_ = 0.0;
 
 //----------------------------------------------------------------------------------------
 //! \fn DrivenPinchBCs
@@ -75,8 +81,17 @@ void DrivenPinchBCs(Mesh *pm) {
   });
 
   // (2) face-centred B: driven / nocurrent B_phi + outflow B_r, B_z (shared helper).
-  Real current = drive_source_.Current(pm->time);
+  const Real t_drive = pm->pgen->restart_ghost_fill ? t_fill_ : pm->time;   // #447
+  Real current = drive_source_.Current(t_drive);
   circuit::ApplyDriveBphiBC(pm, current, drive_source_.mu0, nocurrent_mode_);
+  t_fill_ = t_drive;
+}
+
+//! \brief #447: restart record (version, ghost fill time).
+void DrivenPinchRestartRecord(Mesh *pm, std::vector<Real> &rec) {
+  rec.assign(2, 0.0);
+  rec[0] = 1.0;
+  rec[1] = t_fill_;
 }
 }  // namespace
 
@@ -111,6 +126,24 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   if (drive_source_.waveform == circuit::CurrentWaveform::tabulated) {
     std::string cfile = pin->GetOrAddString("problem", "current_file", "unset");
     circuit::ReadCurrentWaveform(cfile, drive_source_);
+  }
+
+  // #447: restore the ghost fill time; a file written before #447 has none, so take
+  // time - dt (the start of the step before the dump) and warn that the restart may not
+  // be bitwise
+  user_rst_func = DrivenPinchRestartRecord;
+  t_fill_ = pmy_mesh_->time;
+  if (restart) {
+    if (user_rst_found && user_rst_data.size() == 2 && user_rst_data[0] == 1.0) {
+      t_fill_ = user_rst_data[1];
+    } else {
+      t_fill_ = pmy_mesh_->time - pmy_mesh_->dt;
+      if (global_variable::my_rank == 0) {
+        std::cout << "### WARNING: driven_pinch: the restart file has no ghost fill "
+                  << "time (written before #447); refilled at time - dt, so the restart "
+                  << "may not reproduce the original run bit for bit" << std::endl;
+      }
+    }
   }
 
   if (restart) return;

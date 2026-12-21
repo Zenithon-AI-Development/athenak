@@ -16,6 +16,7 @@
 #include "globals.hpp"
 #include "parameter_input.hpp"
 #include "mesh/mesh.hpp"
+#include "mesh/mesh_refinement.hpp"
 #include "outputs/outputs.hpp"
 #include "hydro/hydro.hpp"
 #include "mhd/mhd.hpp"
@@ -318,7 +319,35 @@ void Driver::ExecuteTaskList(Mesh *pm, std::string tl, int stage) {
 
 void Driver::Initialize(Mesh *pmesh, ParameterInput *pin, Outputs *pout, bool res_flag) {
   //---- Step 1.  Set conserved variables in ghost zones for all physics
+  // #447: on a restart, tell a time-dependent user BC that this fill restores the ghosts
+  // the uninterrupted run had at the dump (see ProblemGenerator::restart_ghost_fill)
+  pmesh->pgen->restart_ghost_fill = res_flag;
   InitBoundaryValuesAndPrimitives(pmesh);
+  pmesh->pgen->restart_ghost_fill = false;
+
+  // #447: where in its step the uninterrupted run wrote the restart file (step record).
+  // Inside the step loop the outputs come before the AMR check and NewTimeStep of that
+  // cycle, so the restarted run does both here.  Finalize writes after them: the file
+  // holds the next dt already.  A file without the record: recompute dt and no AMR check
+  // (the behaviour before #447).
+  const bool rst_in_loop = res_flag && pmesh->rst_step_record &&
+                           pmesh->rst_newdt_pending;
+  const bool rst_after_step = res_flag && pmesh->rst_step_record && !rst_in_loop;
+  //---- Step 1a.  #447: the AMR check the uninterrupted run made after the dump
+  bool rst_mesh_changed = false;
+  if (rst_in_loop && pmesh->adaptive && pmesh->ncycle > 0 &&
+      pmesh->rst_amr_check_pending) {
+    const int nchange = pmesh->pmr->nmb_created + pmesh->pmr->nmb_deleted;
+    pmesh->pmr->AdaptiveMeshRefinement(this, pin);
+    rst_mesh_changed = (pmesh->pmr->nmb_created + pmesh->pmr->nmb_deleted != nchange);
+  }
+  if (res_flag && pmesh->adaptive && global_variable::my_rank == 0) {
+    std::cout << "### WARNING: restart of an AMR run: the mesh, the AMR cycle counters "
+              << "and the post-dump AMR check are restored (#447), but ghost cells at "
+              << "coarse/fine faces are refilled differently from the uninterrupted run, "
+              << "so the restarted run is not the original one bit for bit (#449)"
+              << std::endl;
+  }
 
   //---- Step 1b.  #395: warn if two-temperature anisotropic conduction (tabulated EOS)
   // starts in cells below 1 eV with table Zbar < 1 (the owner's operating floor; no
@@ -348,7 +377,25 @@ void Driver::Initialize(Mesh *pmesh, ParameterInput *pin, Outputs *pout, bool re
       (void) pmesh->pmb_pack->pz4c->NewTimeStep(this, nexp_stages);
     }
 
-    pmesh->NewTimeStep(tlim);
+    // #447: the physics time-step limit of the uninterrupted run.  It took each
+    // module's dtnew from the last stage of the step, before any operator that changes u0
+    // after the integrator (e.g. the Strang second halves), so it cannot be recomputed
+    // from the restored u0; the file stores it (PhysicsTimeStep at the dump).  It is used
+    // only while it is valid: the same cfl_number, and no MeshBlock (de)refined by the
+    // post-dump AMR check (then the modules recomputed dtnew, here as in the original).
+    const bool use_file_dt = pmesh->rst_step_record && !rst_mesh_changed &&
+                             pmesh->rst_cfl_no == pmesh->cfl_no;
+    if (rst_in_loop && use_file_dt) {
+      pmesh->SetNewTimeStep(tlim, pmesh->rst_dt_phys);
+    } else if (rst_after_step && use_file_dt) {
+      // the file's dt is the next dt; only a lower dt_max or tlim given now applies
+      if (pmesh->dt_max > 0.0) { pmesh->dt = std::min(pmesh->dt, pmesh->dt_max); }
+      if ((pmesh->time < tlim) && ((pmesh->time + pmesh->dt) > tlim)) {
+        pmesh->dt = tlim - pmesh->time;
+      }
+    } else {
+      pmesh->NewTimeStep(tlim);
+    }
   }
 
   //---- Step 3.  Cycle through output Types and load data / write files.

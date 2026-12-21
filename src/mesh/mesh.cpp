@@ -616,77 +616,98 @@ std::string Mesh::GetBoundaryString(BoundaryFlag input_flag) {
 }
 
 //----------------------------------------------------------------------------------------
+// \fn Mesh::PhysicsTimeStep()
+//! \brief The smallest time step the physics modules allow (each module's dtnew, times
+//! cfl_no where NewTimeStep applies it), over all MeshBlocks and MPI ranks.  Collective.
+//! Split out of NewTimeStep for #447: a restart file stores it, because the restarted run
+//! cannot recompute it when the uninterrupted run computed dtnew before operators that
+//! change u0 after the integrator (e.g. the Strang second halves).
+
+Real Mesh::PhysicsTimeStep() {
+  Real dtp = std::numeric_limits<Real>::max();
+  // Hydro timestep
+  if (pmb_pack->phydro != nullptr) {
+    dtp = std::min(dtp, (cfl_no)*(pmb_pack->phydro->dtnew) );
+    // viscosity timestep
+    if (pmb_pack->phydro->pvisc != nullptr) {
+      dtp = std::min(dtp, (cfl_no)*(pmb_pack->phydro->pvisc->dtnew) );
+    }
+    // thermal conduction timestep
+    if (pmb_pack->phydro->pcond != nullptr) {
+      dtp = std::min(dtp, (cfl_no)*(pmb_pack->phydro->pcond->dtnew) );
+    }
+    // source terms timestep
+    if (pmb_pack->phydro->psrc != nullptr) {
+      dtp = std::min(dtp, (cfl_no)*(pmb_pack->phydro->psrc->dtnew) );
+    }
+  }
+  // MHD timestep
+  if (pmb_pack->pmhd != nullptr) {
+    dtp = std::min(dtp, (cfl_no)*(pmb_pack->pmhd->dtnew) );
+    // viscosity timestep
+    if (pmb_pack->pmhd->pvisc != nullptr) {
+      dtp = std::min(dtp, (cfl_no)*(pmb_pack->pmhd->pvisc->dtnew) );
+    }
+    // resistivity timestep
+    if (pmb_pack->pmhd->presist != nullptr) {
+      dtp = std::min(dtp, (cfl_no)*(pmb_pack->pmhd->presist->dtnew) );
+    }
+    // thermal conduction timestep
+    if (pmb_pack->pmhd->pcond != nullptr) {
+      dtp = std::min(dtp, (cfl_no)*(pmb_pack->pmhd->pcond->dtnew) );
+    }
+    // source terms timestep
+    if (pmb_pack->pmhd->psrc != nullptr) {
+      dtp = std::min(dtp, (cfl_no)*(pmb_pack->pmhd->psrc->dtnew) );
+    }
+    // #347 opt-in burn time-step limit: dt_frac is the control, no CFL factor
+    if (pmb_pack->pmhd->phed != nullptr && pmb_pack->pmhd->phed->burn.dt_frac > 0.0) {
+      dtp = std::min(dtp, pmb_pack->pmhd->phed->dtnew);
+    }
+  }
+  // z4c timestep
+  if (pmb_pack->pz4c != nullptr) {
+    dtp = std::min(dtp, (cfl_no)*(pmb_pack->pz4c->dtnew) );
+  }
+  // Radiation timestep
+  if (pmb_pack->prad != nullptr) {
+    dtp = std::min(dtp, (cfl_no)*(pmb_pack->prad->dtnew) );
+  }
+  // Particles timestep
+  if (pmb_pack->ppart != nullptr) {
+    dtp = std::min(dtp, (pmb_pack->ppart->dtnew) );
+  }
+
+#if MPI_PARALLEL_ENABLED
+  // get minimum dt over all MPI ranks
+  MPI_Allreduce(MPI_IN_PLACE, &dtp, 1, MPI_ATHENA_REAL, MPI_MIN, MPI_COMM_WORLD);
+#endif
+  return dtp;
+}
+
+//----------------------------------------------------------------------------------------
 // \fn Mesh::NewTimeStep()
 
 void Mesh::NewTimeStep(const Real tlim) {
+  SetNewTimeStep(tlim, PhysicsTimeStep());
+}
+
+//----------------------------------------------------------------------------------------
+// \fn Mesh::SetNewTimeStep()
+//! \brief New dt from the physics limit dt_phys (PhysicsTimeStep): at most 2x the old dt,
+//! at most dt_max, and the last step stops at tlim exactly.  min() is exact, so this
+//! gives the same dt bit for bit as taking the minimum over the modules and 2*dt at once.
+
+void Mesh::SetNewTimeStep(const Real tlim, const Real dt_phys) {
+  ncycle_newdt = ncycle;   // #447 (restart step record)
   // save old timestep
   dtold = dt;
   if (dt == std::numeric_limits<float>::max()) {
     dtold = 0.;
   }
-
-  // cycle over all MeshBlocks on this rank and find minimum dt
-  // Requires at least ONE of the physics modules to be defined.
   // limit increase in timestep to 2x old value
   dt = 2.0*dt;
-
-  // Hydro timestep
-  if (pmb_pack->phydro != nullptr) {
-    dt = std::min(dt, (cfl_no)*(pmb_pack->phydro->dtnew) );
-    // viscosity timestep
-    if (pmb_pack->phydro->pvisc != nullptr) {
-      dt = std::min(dt, (cfl_no)*(pmb_pack->phydro->pvisc->dtnew) );
-    }
-    // thermal conduction timestep
-    if (pmb_pack->phydro->pcond != nullptr) {
-      dt = std::min(dt, (cfl_no)*(pmb_pack->phydro->pcond->dtnew) );
-    }
-    // source terms timestep
-    if (pmb_pack->phydro->psrc != nullptr) {
-      dt = std::min(dt, (cfl_no)*(pmb_pack->phydro->psrc->dtnew) );
-    }
-  }
-  // MHD timestep
-  if (pmb_pack->pmhd != nullptr) {
-    dt = std::min(dt, (cfl_no)*(pmb_pack->pmhd->dtnew) );
-    // viscosity timestep
-    if (pmb_pack->pmhd->pvisc != nullptr) {
-      dt = std::min(dt, (cfl_no)*(pmb_pack->pmhd->pvisc->dtnew) );
-    }
-    // resistivity timestep
-    if (pmb_pack->pmhd->presist != nullptr) {
-      dt = std::min(dt, (cfl_no)*(pmb_pack->pmhd->presist->dtnew) );
-    }
-    // thermal conduction timestep
-    if (pmb_pack->pmhd->pcond != nullptr) {
-      dt = std::min(dt, (cfl_no)*(pmb_pack->pmhd->pcond->dtnew) );
-    }
-    // source terms timestep
-    if (pmb_pack->pmhd->psrc != nullptr) {
-      dt = std::min(dt, (cfl_no)*(pmb_pack->pmhd->psrc->dtnew) );
-    }
-    // #347 opt-in burn time-step limit: dt_frac is the control, no CFL factor
-    if (pmb_pack->pmhd->phed != nullptr && pmb_pack->pmhd->phed->burn.dt_frac > 0.0) {
-      dt = std::min(dt, pmb_pack->pmhd->phed->dtnew);
-    }
-  }
-  // z4c timestep
-  if (pmb_pack->pz4c != nullptr) {
-    dt = std::min(dt, (cfl_no)*(pmb_pack->pz4c->dtnew) );
-  }
-  // Radiation timestep
-  if (pmb_pack->prad != nullptr) {
-    dt = std::min(dt, (cfl_no)*(pmb_pack->prad->dtnew) );
-  }
-  // Particles timestep
-  if (pmb_pack->ppart != nullptr) {
-    dt = std::min(dt, (pmb_pack->ppart->dtnew) );
-  }
-
-#if MPI_PARALLEL_ENABLED
-  // get minimum dt over all MPI ranks
-  MPI_Allreduce(MPI_IN_PLACE, &dt, 1, MPI_ATHENA_REAL, MPI_MIN, MPI_COMM_WORLD);
-#endif
+  dt = std::min(dt, dt_phys);
 
   // optional fixed timestep ceiling (<time>/dt_max).  Disabled by default (0), so every
   // existing run is byte-identical.  Used by driven setups whose initial state is nearly

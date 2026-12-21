@@ -38,6 +38,7 @@
 #include <cmath>
 #include <iostream>
 #include <string>
+#include <vector>
 
 #include "athena.hpp"
 #include "globals.hpp"
@@ -78,7 +79,9 @@ void CoupledLinerBCs(Mesh *pm) {
   // pm->time is constant across integrator stages and advances once per cycle, so the
   // strict ">" guard advances the circuit exactly once per MHD step (and never on the
   // pre-loop ghost fill at t=0, where pm->time == circ_t_ == 0).
-  if (pm->time > circ_t_) {
+  // #447: not on the ghost fill of a restart (Driver::Initialize): the restored circuit
+  // takes its next step at the next step's first BC call, as in the uninterrupted run
+  if (!pm->pgen->restart_ghost_fill && pm->time > circ_t_) {
     Real flux = circuit::PoloidalFluxGlobal(pm);          // Phi at the current MHD state
     Real v_load = faraday_.Update(flux, pm->time);        // (Phi - Phi_prev)/(t - t_prev)
     circuit_.SetLossResistance(r_loss_);
@@ -108,6 +111,16 @@ void CoupledLinerBCs(Mesh *pm) {
 
   // (2) face-centred B: driven B_phi from the circuit current + outflow B_r, B_z.
   circuit::ApplyDriveBphiBC(pm, circuit_.Current(), circuit_.mu0, false);
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn CoupledLinerRestartRecord
+//! \brief #447: the circuit ODE + Faraday monitor state (global, the same on every
+//!  rank), written into restart files and restored in UserProblem(pin, true).
+void CoupledLinerRestartRecord(Mesh *pm, std::vector<Real> &rec) {
+  rec = {1.0, circ_t_, circuit_.Current(), circuit_.CapVoltage(), v_load_last_,
+         faraday_.flux(), faraday_.time(), faraday_.voltage(),
+         faraday_.initialized() ? 1.0 : 0.0};
 }
 
 //----------------------------------------------------------------------------------------
@@ -176,6 +189,26 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   faraday_.Reset();
   circ_t_ = 0.0;
   v_load_last_ = 0.0;
+
+  // #447: a restart restores the circuit state from the restart file.  A file without
+  // it (written before #447) would restart the circuit from rest at t = 0 and step it
+  // over [0, t] at once: refuse.
+  user_rst_func = CoupledLinerRestartRecord;
+  if (restart) {
+    const std::vector<Real> &rec = user_rst_data;
+    if (!user_rst_found || rec.size() != 9 || rec[0] != 1.0) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                << std::endl << "coupled_liner: the restart file has no circuit state "
+                << "record (written before #447); continuing would restart the circuit "
+                << "from rest.  Restart from a file written by this version."
+                << std::endl;
+      exit(EXIT_FAILURE);
+    }
+    circ_t_ = rec[1];
+    circuit_.Reset(rec[2], rec[3]);
+    v_load_last_ = rec[4];
+    faraday_.Restore(rec[5], rec[6], rec[7], rec[8] != 0.0);
+  }
 
   if (restart) return;
 

@@ -165,6 +165,7 @@ MeshRefinement::~MeshRefinement() {
 //! \brief Simple driver function for adaptive mesh refinement
 
 void MeshRefinement::AdaptiveMeshRefinement(Driver *pdriver, ParameterInput *pin) {
+  pmy_mesh->ncycle_amr_check = pmy_mesh->ncycle;   // #447 (restart step record)
   // first check refinement criteria
   CheckForRefinement(pmy_mesh->pmb_pack);
 

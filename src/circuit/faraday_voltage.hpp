@@ -146,6 +146,14 @@ class FaradayVoltage {
     voltage_ = 0.0;
     initialized_ = false;
   }
+  //! \brief #447: set the full state (a restart restores what flux(), time(), voltage()
+  //!        and initialized() returned when the restart file was written).
+  void Restore(Real flux_prev, Real time_prev, Real voltage, bool initialized) {
+    flux_prev_ = flux_prev;
+    time_prev_ = time_prev;
+    voltage_ = voltage;
+    initialized_ = initialized;
+  }
 
  private:
   Real flux_prev_ = 0.0;   //!< last flux sample
