@@ -29,6 +29,7 @@
 #include "opacity/multigroup_opacity.hpp"
 #include "opacity/ionmix_opacity_reader.hpp"
 #include "radiation_fld/local_grey_opacity.hpp"
+#include "driver/implicit_diffusion.hpp"
 #include "radiation_fld/fld_grey_operator.hpp"
 #include "radiation_fld/fld_multigroup_operator.hpp"
 #include "radiation_fld/multigroup_coupling.hpp"
@@ -354,6 +355,36 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
     Real fld_up  = pin->GetOrAddReal("mhd","fld_upwind", 1.0);
     pfld_op = new FLDGreyOperator(ppack, pin, erad, fld_c, fld_chi, fld_nl, fld_es,
                                   fld_ef, fld_up);
+    // #330 stage 4: opt-in backward-Euler grey FLD (ADR-0001 addendum).  Defaults: tol
+    // 1e-8 of S = max|E| (raised to the round-off floor when below it, Diagonal),
+    // Picard (at most 20 passes, stop at a change <= max(picard_tol, 20 tol_eff) S; an
+    // unconverged step is kept and counted: fld_implicit_picard_fail = accept), multigrid
+    // preconditioner, limited quadratic coarse/fine closure.  Off => nothing is built and
+    // no key is added (DoesParameterExist), so default runs are unchanged.
+    if (pin->DoesParameterExist("mhd","fld_implicit") &&
+        pin->GetBoolean("mhd","fld_implicit")) {
+      const Real itol = pin->GetOrAddReal("mhd","fld_implicit_tol",1.0e-8);
+      const int inp = pin->GetOrAddInteger("mhd","fld_implicit_npicard",20);
+      pfld_imp = new parabolic::ImplicitDiffusionSolver(ppack, pin, itol,
+          pin->GetOrAddInteger("mhd","fld_implicit_maxit",500), inp,
+          // npicard = 1 is the one-pass linearly implicit step: no Picard stop
+          pin->GetOrAddReal("mhd","fld_implicit_picard_tol",(inp > 1) ? 20.0*itol : 0.0),
+          pin->GetOrAddString("mhd","fld_implicit_precond","mg"),
+          pin->GetOrAddInteger("mhd","fld_implicit_mg_nu",2),
+          pin->GetOrAddString("mhd","fld_implicit_cf_interp","quadratic"));
+      // Picard not converged after npicard passes: "accept" keeps the last pass (a
+      // lagged-K backward-Euler step, counted) or "fatal" stops the run
+      const std::string pf = pin->GetOrAddString("mhd","fld_implicit_picard_fail",
+                                                 "accept");
+      if (pf != "accept" && pf != "fatal") {
+        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                  << std::endl << "<mhd> fld_implicit_picard_fail must be accept or fatal"
+                  << std::endl;
+        std::exit(EXIT_FAILURE);
+      }
+      pfld_imp->set_picard_accept(pf == "accept");
+      fld_implicit_report = pin->GetOrAddInteger("mhd","fld_implicit_report",0);
+    }
     // #204: per-cell chi(rho,Te) lookup replacing the frozen reference-state constant
     // (which treated the tenuous vacuum gap at solid-liner opacity).  Requires the
     // tabulated_3t closure for the per-cell Te inversion -- warn + ignore otherwise
@@ -1452,6 +1483,21 @@ MHD::~MHD() {
   if (porb_u != nullptr) {delete porb_u;}
   delete pbval_b;
   delete pbval_u;
+  if (pfld_imp != nullptr) {
+    // #330 stage 4: run summary of the implicit grey FLD (the counters are global: every
+    // decision behind them comes from a global reduction)
+    if (global_variable::my_rank == 0) {
+      const auto &s = *pfld_imp;
+      std::cout << "fld_implicit summary: advance_calls=" << fld_implicit_steps
+                << " iterations=" << s.total_iterations()
+                << " picard_unconverged=" << s.picard_unconverged()
+                << " max_final_picard_change=" << s.max_unconverged_dpicard()
+                << " at_cycle_time=" << fld_implicit_tmax_unconv
+                << " halvings=" << s.halvings << " tol_raised=" << s.tol_raised()
+                << " max_tol_eff=" << s.max_tol_eff() << std::endl;
+    }
+    delete pfld_imp;
+  }
   if (pfld_op != nullptr) {delete pfld_op;}
   if (pmg_op != nullptr) {delete pmg_op;}
   if (pacond_op != nullptr) {delete pacond_op;}

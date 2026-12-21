@@ -25,6 +25,7 @@
 // forward declarations
 namespace parabolic {
 class CompositeParabolicOperator;
+class ImplicitDiffusionSolver;
 class ParabolicIntegrator;
 class ParabolicOperator;
 }
@@ -177,6 +178,15 @@ class MHD {
   bool fld_operator_split = false;
   DvceArray5D<Real> erad;
   FLDGreyOperator *pfld_op = nullptr;
+  // #330: opt-in backward-Euler grey FLD (`<mhd> fld_implicit`, default false): when set,
+  // erad is advanced by parabolic::ImplicitSplitStep (Krylov + multigrid, Picard) in
+  // place of the RKL2 super-step, in the Lie and the Strang slots alike
+  parabolic::ImplicitDiffusionSolver *pfld_imp = nullptr;
+  void AdvanceFLD(Driver *pdrive, Real dt);   // RKL2 or implicit, one call site
+  int fld_implicit_report = 0;   // > 0: rank 0 prints solver counters every N steps
+  int64_t fld_implicit_steps = 0;   // AdvanceFLD calls (2 per cycle with Strang)
+  // pmesh->time (t^n of the cycle) of the call with the largest unconverged Picard change
+  Real fld_implicit_tmax_unconv = -1.0;
 
   // #204: per-cell grey extinction chi(rho,Te) in place of the frozen SI-calibrated
   // constant.  `<mhd> fld_opacity_local=true` (requires eos=tabulated_3t) reads the

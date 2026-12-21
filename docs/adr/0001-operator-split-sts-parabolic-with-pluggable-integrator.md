@@ -446,3 +446,101 @@ plus one `MPI_Allreduce`, so every rank takes the same iterations. Preconditione
    - `A` and `M^-1` bitwise identical on 1, 3 and 4 MPI ranks; GPU (A100).
 4. Wiring (`fld_implicit`), the Marshak and multigroup-front oracles, and radiation-on B1 to
    stagnation on the A100, compared with the explicit path over 0-52 ns.
+
+**Stage 4: wiring, defaults and policies (#330).**
+- **Wiring.** `<mhd> fld_implicit = true` (default false; nothing is built when off, so default
+  runs are byte-identical) builds one `ImplicitDiffusionSolver` on the grey operator.
+  `MHD::AdvanceFLD` is the one call site: the Lie FLD task, the `erad` Strang halves and the unit
+  pgens call it, and it runs `parabolic::ImplicitSplitStep` in place of the RKL2 super-step. The
+  matter coupling stays as it is (operator split, Strang-wrapped).
+- **Parameters and defaults** (`<mhd>`):
+  - `fld_implicit_tol` 1e-8;
+  - `fld_implicit_maxit` 500;
+  - `fld_implicit_npicard` 20;
+  - `fld_implicit_picard_tol` 20 tol;
+  - `fld_implicit_picard_fail` `accept`;
+  - `fld_implicit_precond` `mg`;
+  - `fld_implicit_mg_nu` 2;
+  - `fld_implicit_cf_interp` `quadratic`;
+  - `fld_implicit_report` 0 (> 0: rank 0 prints the solver counters every N steps).
+- **Tolerance policy.** The stopping test uses the true residual of the scaled system
+  `W^-1 A x = W^-1 b`. Computed in floating point, its error in row `i` is at most
+  `gamma_{n+1} (|W^-1 b|_i + (|W^-1 A||x|)_i)` (Higham 2002, sec. 3.5; `n <= 15` stencil terms,
+  unit round-off `u = eps/2`, so `gamma_16 <= 8.1 eps`). Here `kappa_row = max_i (2 d_i/W_i - 1)`
+  is the row Gershgorin bound of `W^-1 A`. Since `b = A x*`, both terms are at most
+  `kappa_row S`, so the residual cannot be resolved below about `2 gamma_16 kappa_row S`, roughly
+  `16 eps kappa_row S`. A tolerance below that level is not reachable and the solve stalls; this
+  was measured on the first B1 step at tol 1e-8 with `kappa_row = 1.3e6`. So the tolerance in
+  force is `tol_eff = max(tol, 64 eps (kappa_row + 1))`, evaluated at every setup: the
+  `16 eps` level times a safety factor 4. The factor 4 is a heuristic margin, chosen once and not
+  tuned to a test: the rounding of the iterates and the gap between the recursive and the true
+  residual (Greenbaum 1997, SIAM J. Matrix Anal. Appl. 18, 535) are not bounded by a constant.
+  On a composite mesh with the quadratic closure, `d` comes from the two-point preconditioner
+  rows, so there `kappa_row` bounds the preconditioner matrix and is only an approximation for
+  the operator. The solves where the floor raised the tolerance are counted (`tol_raised`). When an
+  attempt is redone at `dt/2`, its `tol_raised`, `max_tol_eff` and limiter re-solve counts are
+  dropped; its iterations stay in the total, which measures the work done.
+  The Picard stop is `max(picard_tol, 20 tol_eff)`, as in stage 1. `kappa_row` is at most the
+  global `kappa` of stage 1 and is much smaller in (r,z), where the cell volumes differ.
+  - Measured on B1 (288x4x128, A100): `kappa_row` up to 1.3e6, so `tol_eff` reaches 1.87e-8 in
+    the early steps.
+- **Non-convergence.**
+  - **Linear solve.** If a linear solve does not reach `tol_eff` in `maxit` iterations, the step
+    is redone as two steps of `dt/2`. This recurses at most 10 times (`ImplicitSplitStep`), as
+    the #255 guard does for RKL2; beyond that the run stops. The halvings are counted. A Picard
+    failure under `fatal` stops the run at once, because halving does not help it (below).
+  - **The scheme is linearly implicit.** The implicit grey FLD step is the lagged-coefficient
+    backward-Euler step of Turner & Stone 2001 and Howell & Greenough 2003. Picard passes are an
+    accuracy improvement on that step. Picard convergence is not guaranteed while the Larsen
+    limiter is saturated.
+  - **Picard, and why it is not always run to convergence.** Each pass is itself a linearly
+    implicit (lagged-K) backward-Euler step: conservative in flux form, first order, and with the
+    M-matrix properties. With `accept`, a step that has not converged after `npicard` passes keeps
+    its last pass and is counted (`picard_unconverged`, with the largest remaining change).
+    Converged Picard was first made fatal, then made to halve `dt` on failure. That did not work
+    on B1:
+    - Where the Larsen limiter saturates (free streaming), the lagged iteration contracts slowly.
+      On the first B1 step (`dt = 0.077 ns`, `kappa_row = 1.3e6`) the change falls by about 0.6
+      per pass, from 1.4e-2 to 3.0e-7 in 20 passes.
+    - Halving `dt` does not speed it up while `dt` stays far above `dt_exp`. At `dt/1024` the
+      change after 20 passes was still 6.8e-7.
+    - After the first steps, Picard converges in 2 to 4 passes (B1).
+
+    So `accept` is the default (approved by the owner on 2026-12-18) and `fatal` is the strict
+    option. A Newton-Krylov or Anderson-accelerated iteration is the follow-up (#446) if B1 needs
+    tighter nonlinear convergence.
+  - **Run summary.** Every run prints a summary line at the end (rank 0):
+    - `advance_calls`: the `AdvanceFLD` calls, 2 per cycle with Strang;
+    - the iterations;
+    - the number of unconverged Picard steps and the largest final Picard change;
+    - `at_cycle_time`: `t^n` of the cycle in which that largest change occurred;
+    - the halvings and the solves with a raised tolerance.
+
+    All of these come from globally reduced values.
+  - **Test of an accepted step.** `test_unit_fld_implicit_cpu.py` (j) runs 3 passes where
+    convergence needs 43 to 55. The unconverged steps are counted. The insulated front still
+    conserves `sum V E` within the pgen's round-off bound and passes its positivity checks.
+    Against the RKL2 reference, the accepted step's L1 error must not exceed that of the
+    published one-pass lagged step at the same `dt`. This is a regression ordering check, not a
+    proven bound. Measured: 1.92e-2 accepted, 5.62e-2 lagged (a 2.9x margin), and 1.56e-2 with
+    converged Picard.
+- **Bottom solve.** The bottom solve of the multigrid V-cycle now uses an envelope Cholesky factor
+  after a reverse Cuthill-McKee ordering (George & Liu 1981, ch. 4), in place of the dense
+  factor:
+  - cost: `sum_i w_i^2` instead of `N^3/3`;
+  - on B1 (2304 bottom unknowns) the whole implicit step became 9x faster (3 ns of B1: 84 s to
+    9 s);
+  - it is still computed from the gathered matrix on every rank, so `M^-1` stays bitwise
+    independent of the decomposition.
+- **Tests.**
+  - `test_verify_fld_implicit_marshak_{cpu,mpicpu}`: the erfc Marshak wave through the MHD
+    wiring at `dt = 170 dt_exp`, first order in `dt`; static SMR; dynamic AMR with the solver
+    rebuilt after each regrid (conservation asserted to 5e-9, measured 1.2e-14); 1 vs 4 ranks
+    within `n 2 (2 tol + picard_tol) S / contrast`. That bound assumes Picard contracts by at
+    most 1/2 per pass, so its Picard part is a regression tolerance. The tests assert no
+    halvings, converged Picard and `tol_raised = 0`.
+  - With the option off, nothing is built and the key is not added to the parameter dump, so
+    default runs are unchanged.
+  - The multigroup-front oracle (`test_verify_multigroup_front_mol_cpu`) belongs to the
+    multigroup port (#442), because the implicit backend is grey only.
+  - Follow-up #443: build the SMR composite halo of the multigrid once per mesh generation.

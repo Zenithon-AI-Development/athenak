@@ -39,8 +39,9 @@
 //            the per-step bound below (binds the Dirichlet right-hand side).
 //
 //  Per-step bound used by every binding check (see implicit_diffusion.hpp): the committed
-//  field is within 2 tol S of the exact BE solution (S = max(|u^n|, |g|)), plus
-//  round-off.
+//  field is within 2 tol_eff S of the exact BE solution (S = max(|u^n|, |g|)), plus
+//  round-off; tol_eff = max(tol, 64 eps (kappa_row + 1)) is the tolerance in force
+//  (#330 stage 4, Diagonal), read after every step.
 //  Round-off (Higham 2002, Accuracy and Stability of Numerical Algorithms, lemma 3.1,
 //  gamma_n = n eps/(1 - n eps)), per cell and scaled by W = V/dt, with |x| <= S and
 //  |A||x|/W <= (2 diag - W)/W S <= kappa S:
@@ -219,13 +220,17 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
                        (cf_interp == "quadratic" || cf_interp == "quadratic_unlimited");
   parabolic::ImplicitDiffusionSolver solver(pmbp, pin, tol, maxit, npicard, picard_tol,
                                             precond, mg_nu, cf_interp);
+  // #330 stage 4: keep an unconverged Picard step (counted) instead of stopping
+  solver.set_picard_accept(pin->GetOrAddBoolean("problem", "picard_accept", false));
   // accumulated per-step bound (header comment), updated after every step
   Real sum_bound = 0.0, kmax = 1.0;
   auto step = [&](FLDGreyOperator &op, DvceArray5D<Real> &u, Real dt) {
     solver.Step(op, u, dt);
     kmax = std::max(kmax, solver.last_kappa_bound());
-    sum_bound += (2.0*tol + 64.0*eps_m*(solver.last_kappa_bound() + 1.0))
-                 *solver.last_scale();
+    // step_tol_eff: the largest tolerance in force over the step's Picard passes (tol,
+    // raised to the solver's round-off floor)
+    const Real k1 = solver.last_kappa_bound() + 1.0;
+    sum_bound += (2.0*solver.step_tol_eff() + 64.0*eps_m*k1)*solver.last_scale();
   };
 
   if (battery == "mode" || battery == "rz") {
@@ -452,7 +457,10 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
           << "emin " << emin << "\nemax " << emaxv << "\nlo0 " << lo0 << "\nhi0 " << hi0
           << "\nmp_bound " << mbound << "\ncons " << cons << "\ncons_bound " << cbound
           << "\nkappa_bound " << kmax << "\niters " << solver.total_iterations()
-          << "\npicard_passes " << solver.last_picard_passes() << "\nslack_lo "
+          << "\npicard_passes " << solver.last_picard_passes()
+          << "\npicard_unconverged " << solver.picard_unconverged()
+          << "\nmax_unconverged_dpicard " << solver.max_unconverged_dpicard()
+          << "\nslack_lo "
           << slack_lo << "\nslack_hi " << slack_hi << "\nfloor_injected "
           << inj/en0 << "\nefloor " << efloor << "\nfloor_at "
           << (nfloor > 0 ? floor_at.str() : std::string("none"))
@@ -540,7 +548,8 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
       out << "l1_ref_halfstep " << l1ref << "\n";
       out << "battery explicit\nnsteps " << nsteps << "\ndt_over_dtexp " << dt/dt_exp
           << "\nnref " << nref << "\nl1_vs_rkl2 " << l1rel << "\niters "
-          << solver.total_iterations() << "\nmax_picard_passes " << maxpass << "\n";
+          << solver.total_iterations() << "\nmax_picard_passes " << maxpass
+          << "\npicard_unconverged " << solver.picard_unconverged() << "\n";
       test.CheckTrue(std::isfinite(l1rel), "explicit comparison finite");
     }
   } else if (battery == "operator") {

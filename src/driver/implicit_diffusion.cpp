@@ -70,6 +70,7 @@ ImplicitDiffusionSolver::ImplicitDiffusionSolver(MeshBlockPack *pp, ParameterInp
               << "or (picard_tol >= 20 tol and npicard >= 2)" << std::endl;
     std::exit(EXIT_FAILURE);
   }
+  tol_eff_ = tol_;
   if (cf_interp != "two_point" && cf_interp != "quadratic" &&
       cf_interp != "quadratic_unlimited") {
     std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
@@ -548,7 +549,7 @@ void ImplicitDiffusionSolver::MarkLimitedGhosts(const DvceArray5D<Real> &u) {
   KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
     x(m,0,k,j,i) = ua(m,iv,k,j,i);
   });
-  cf_noise_ = tol_*MaxAbs(x_);
+  cf_noise_ = tol_*MaxAbs(x_);   // tol_, not tol_eff_: set before this pass's Diagonal
   if (cf_keep_) {
     // a later Picard pass: the marks of this step only tighten (no ghost returns to
     // quadratic within the step), so the passes cannot alternate between mark sets
@@ -602,7 +603,7 @@ int64_t ImplicitDiffusionSolver::CountSwitched() {
 
 int64_t ImplicitDiffusionSolver::TightenLimitedGhosts() {
   const int64_t before = CountSwitched();
-  cf_noise_ = tol_*scale_;
+  cf_noise_ = tol_eff_*scale_;   // after this solve's Diagonal: the level it reached
   cf_mode_ = 2;
   FillGhosts(x_, false);
   cf_mode_ = 0;
@@ -759,11 +760,11 @@ void ImplicitDiffusionSolver::Diagonal(Real dt) {
   const int nx2 = indcs.nx2, nx3 = indcs.nx3;
   const int nmkji = (pmy_pack->nmb_thispack)*nx3*nx2*nx1;
   const int nkji = nx3*nx2*nx1, nji = nx2*nx1;
-  Real lmax = 0.0, lmin = std::numeric_limits<Real>::max();
+  Real lmax = 0.0, lmin = std::numeric_limits<Real>::max(), krow = 0.0;
   const Real big = std::numeric_limits<Real>::infinity();
   const Real fin = std::numeric_limits<Real>::max();
   Kokkos::parallel_reduce("imp_gersh", Kokkos::RangePolicy<>(DevExeSpace(), 0, nmkji),
-  KOKKOS_LAMBDA(const int &idx, Real &mx, Real &mn) {
+  KOKKOS_LAMBDA(const int &idx, Real &mx, Real &mn, Real &kr) {
     int m = idx/nkji;
     int k = (idx - m*nkji)/nji;
     int j = (idx - m*nkji - k*nji)/nx1;
@@ -775,12 +776,40 @@ void ImplicitDiffusionSolver::Diagonal(Real dt) {
         !(vv <= fin)) { hi = big; }
     mx = (hi > mx) ? hi : mx;
     mn = (vv < mn) ? vv : mn;
-  }, Kokkos::Max<Real>(lmax), Kokkos::Min<Real>(lmin));
+    const Real q = hi/vv;   // row Gershgorin bound of W^-1 A (+inf if not finite)
+    kr = (q > kr || !(q <= fin)) ? ((q <= fin) ? q : big) : kr;
+  }, Kokkos::Max<Real>(lmax), Kokkos::Min<Real>(lmin), Kokkos::Max<Real>(krow));
 #if MPI_PARALLEL_ENABLED
   MPI_Allreduce(MPI_IN_PLACE, &lmax, 1, MPI_ATHENA_REAL, MPI_MAX, MPI_COMM_WORLD);
   MPI_Allreduce(MPI_IN_PLACE, &lmin, 1, MPI_ATHENA_REAL, MPI_MIN, MPI_COMM_WORLD);
+  MPI_Allreduce(MPI_IN_PLACE, &krow, 1, MPI_ATHENA_REAL, MPI_MAX, MPI_COMM_WORLD);
 #endif
   kappa_bound_ = lmax/lmin;
+  kappa_row_ = krow;
+  // tolerance policy (#330 stage 4): the stopping test is on the true residual of the
+  // scaled system W^-1 A x = W^-1 b.  Computed in floating point, its error in row i is
+  // at most gamma_{n+1} (|W^-1 b|_i + (|W^-1 A| |x|)_i) (Higham 2002, sec. 3.5; n <= 15
+  // stencil terms, u = eps/2, so gamma_16 <= 8.1 eps).  With b = A x* both terms are at
+  // most kappa_row S, kappa_row = max_i (2 d_i/W_i - 1) the row Gershgorin bound of
+  // W^-1 A, so the residual cannot be resolved below 2 gamma_16 kappa_row S, about
+  // 16 eps kappa_row S; a stopping tolerance below that level is not reachable and the
+  // solve stalls (measured: the B1 first step stalls at tol 1e-8 when kappa_row is
+  // 1.3e6).  The tolerance in force is therefore raised to kFloor eps (kappa_row + 1)
+  // with kFloor = 64: the 16 eps rounding level times a safety factor 4.  The factor 4
+  // is a heuristic margin (the iterates' own rounding and the recursive/true residual
+  // gap, Greenbaum 1997, SIAM J. Matrix Anal. Appl. 18, 535, are not bounded by a
+  // constant), chosen once and not tuned to a test.  On a composite mesh with the
+  // quadratic closure, d comes from the two-point preconditioner rows (kpre_), so there
+  // kappa_row bounds the preconditioner matrix and is an approximation for the operator.
+  // Counted and reported (tol_raised).
+  constexpr Real kFloor = 64.0;
+  const Real floor = kFloor*std::numeric_limits<Real>::epsilon()*(kappa_row_ + 1.0);
+  tol_eff_ = std::max(tol_, floor);
+  step_tol_eff_ = std::max(step_tol_eff_, tol_eff_);
+  if (tol_eff_ > tol_) {
+    ++tol_raised_;
+    max_tol_eff_ = std::max(max_tol_eff_, tol_eff_);
+  }
 }
 
 //----------------------------------------------------------------------------------------
@@ -894,7 +923,7 @@ int ImplicitDiffusionSolver::SolvePCG(Real dt, Real scale, Real &relres) {
     relres = 0.0;
     return 0;
   }
-  const Real target = tol_*scale;
+  const Real target = tol_eff_*scale;
   int it = 0;
   for (int restart = 0; restart <= kRestart; ++restart) {
     MatVec(x_, ap_, dt);
@@ -990,7 +1019,7 @@ int ImplicitDiffusionSolver::SolveBiCGStab(Real dt, Real scale, Real &relres,
     relres = 0.0;
     return 0;
   }
-  const Real target = tol_*scale;
+  const Real target = tol_eff_*scale;
   int it = 0;
   for (int restart = 0; restart <= kRestart; ++restart) {
     MatVec(x_, v, dt);
@@ -1137,7 +1166,7 @@ void ImplicitDiffusionSolver::Linearise(ParabolicOperator &op, DvceArray5D<Real>
   }
 }
 
-void ImplicitDiffusionSolver::Step(ParabolicOperator &op, DvceArray5D<Real> u, Real dt) {
+bool ImplicitDiffusionSolver::Step(ParabolicOperator &op, DvceArray5D<Real> u, Real dt) {
   // a regrid since the last step: rebuild before any view below is captured
   auto *pmr = pmy_pack->pmesh->pmr;
   if (pmr != nullptr && pmr->mesh_generation != mesh_gen_) { Allocate(); }
@@ -1157,6 +1186,13 @@ void ImplicitDiffusionSolver::Step(ParabolicOperator &op, DvceArray5D<Real> u, R
     Kokkos::realloc(ulag_, u.extent_int(0), u.extent_int(1), u.extent_int(2),
                     u.extent_int(3), u.extent_int(4));
   }
+  // the solver counters of an attempt that soft-fails are restored (it is redone as two
+  // dt/2 steps); total_iters_ keeps counting, as it measures the work done
+  saved_tol_raised_ = tol_raised_;
+  saved_max_tol_eff_ = max_tol_eff_;
+  saved_cf_resolves_ = cf_resolves_;
+  saved_cf_unsettled_ = cf_unsettled_;
+  step_tol_eff_ = 0.0;
   op.ApplyBoundary(u);
   Kokkos::deep_copy(ulag_, u);
   last_iters_ = 0;
@@ -1205,12 +1241,13 @@ void ImplicitDiffusionSolver::Step(ParabolicOperator &op, DvceArray5D<Real> u, R
     last_iters_ += its;
     total_iters_ += its;
     last_relres_ = relres;
-    if (!(relres <= tol_)) {
+    if (!(relres <= tol_eff_)) {
+      if (soft_fail_) { RestoreCounters(); return false; }   // caller halves dt
       if (global_variable::my_rank == 0) {
         std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
                   << std::endl << "implicit diffusion " << (quad_cf_ ? "BiCGStab" : "PCG")
                   << " did not converge: scaled "
-                  << "residual " << relres << " > tol " << tol_ << " after " << its
+                  << "residual " << relres << " > tol " << tol_eff_ << " after " << its
                   << " iterations (maxit " << maxit_ << "; Gershgorin kappa <= "
                   << kappa_bound_ << "; the round-off floor is ~ eps kappa, so tol must "
                   << "be well above it: raise tol or shorten dt)" << std::endl;
@@ -1234,13 +1271,14 @@ void ImplicitDiffusionSolver::Step(ParabolicOperator &op, DvceArray5D<Real> u, R
         last_iters_ += its2;
         total_iters_ += its2;
         last_relres_ = rr;
-        if (!(rr <= tol_)) {
+        if (!(rr <= tol_eff_)) {
+          if (soft_fail_) { RestoreCounters(); return false; }
           if (global_variable::my_rank == 0) {
             std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
                       << std::endl << "implicit diffusion BiCGStab did not "
                       << "converge after the coarse/fine limiter re-solve: scaled "
                       << "residual " << rr
-                      << " > tol " << tol_ << std::endl;
+                      << " > tol " << tol_eff_ << std::endl;
           }
           std::exit(EXIT_FAILURE);
         }
@@ -1263,18 +1301,29 @@ void ImplicitDiffusionSolver::Step(ParabolicOperator &op, DvceArray5D<Real> u, R
         z(m,0,k,j,i) = x(m,0,k,j,i) - ul(m,iv,k,j,i);
       });
       last_dpicard_ = (last_scale_ > 0.0) ? MaxAbs(z_)/last_scale_ : 0.0;
-      if (picard_tol_ > 0.0 && last_dpicard_ <= picard_tol_) { ++pass; break; }
+      if (picard_tol_ > 0.0 && last_dpicard_ <= PicardTolerance()) { ++pass; break; }
     }
   }
   last_passes_ = pass;
-  if (picard_tol_ > 0.0 && npicard_ > 1 && !(last_dpicard_ <= picard_tol_)) {
-    if (global_variable::my_rank == 0) {
-      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
-                << std::endl << "implicit diffusion Picard iteration did not converge: "
-                << "change " << last_dpicard_ << " > picard_tol " << picard_tol_
-                << " after " << npicard_ << " passes" << std::endl;
+  if (picard_tol_ > 0.0 && npicard_ > 1 && !(last_dpicard_ <= PicardTolerance())) {
+    if (picard_accept_) {
+      // every pass is itself a linearly implicit (lagged-K) backward-Euler step, first
+      // order and conservative in flux form, so the last pass is a valid step: keep it,
+      // and count it (the lagged iteration contracts slowly where the flux limiter
+      // saturates; halving dt does not speed it up, measured on MagLIF B1)
+      ++picard_unconverged_;
+      max_unconverged_dpicard_ = std::max(max_unconverged_dpicard_, last_dpicard_);
+    } else {
+      // fatal: stop at once (halving dt does not make the lagged iteration converge
+      // where the limiter saturates, so the soft-fail/halving path is not used here)
+      if (global_variable::my_rank == 0) {
+        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                  << std::endl << "implicit diffusion Picard iteration did not converge: "
+                  << "change " << last_dpicard_ << " > picard_tol " << PicardTolerance()
+                  << " after " << npicard_ << " passes" << std::endl;
+      }
+      std::exit(EXIT_FAILURE);
     }
-    std::exit(EXIT_FAILURE);
   }
   // conservative flux-form commit: u^{n+1} = u^n - dt FluxDiv(F(x)), inhomogeneous ghosts
   FillGhosts(x_, false);
@@ -1287,6 +1336,7 @@ void ImplicitDiffusionSolver::Step(ParabolicOperator &op, DvceArray5D<Real> u, R
     u(m,iv,k,j,i) -= dt*r(m,0,k,j,i);
   });
   op.PostSuperstepProject(u);
+  return true;
 }
 
 
@@ -1431,6 +1481,29 @@ void ImplicitDiffusionSolver::SetupMG(Real dt) {
     mb(m,k,j,i) = b;
   });
   pmg_->Setup();
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn ImplicitSplitStep
+//! \brief See implicit_diffusion.hpp.
+
+void ImplicitSplitStep(ImplicitDiffusionSolver &solver, ParabolicOperator &op,
+                       DvceArray5D<Real> u, Real dt, int depth) {
+  constexpr int kMaxHalvings = 10;   // 1024 substeps
+  solver.set_soft_fail(depth < kMaxHalvings);
+  const bool ok = solver.Step(op, u, dt);
+  solver.set_soft_fail(false);
+  if (ok) return;
+  if (solver.halvings == 0 && global_variable::my_rank == 0) {
+    std::cout << "### WARNING in " << __FILE__ << " at line " << __LINE__ << std::endl
+              << "implicit diffusion: a step did not converge (scaled residual "
+              << solver.last_relres() << ", tol " << solver.tol_eff()
+              << ", Picard change " << solver.last_picard_change() << "); redone as two "
+              << "half steps (further halvings are counted, not printed)" << std::endl;
+  }
+  ++solver.halvings;
+  ImplicitSplitStep(solver, op, u, 0.5*dt, depth + 1);
+  ImplicitSplitStep(solver, op, u, 0.5*dt, depth + 1);
 }
 
 }  // namespace parabolic

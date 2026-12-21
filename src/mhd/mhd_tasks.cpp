@@ -29,6 +29,7 @@
 #include "shearing_box/shearing_box.hpp"
 #include "shearing_box/orbital_advection.hpp"
 #include "driver/driver.hpp"
+#include "driver/implicit_diffusion.hpp"
 #include "driver/parabolic_integrator.hpp"
 #include "diffusion/operator_si_calibration.hpp"
 #include "radiation_fld/grey_opacity_mean.hpp"
@@ -253,9 +254,43 @@ TaskStatus MHD::OperatorSplitFLD(Driver *pdrive, int stage) {
   if (pfld_op == nullptr) { return TaskStatus::complete; }
   // #204: refresh the per-cell chi(rho,Te) from the live state once per super-step.
   if (fld_opacity_local) { RefreshFldLocalChi(); }
-  parabolic::OperatorSplitStep(pdrive->pparabolic, *pfld_op, erad,
-                               pmy_pack->pmesh->dt);
+  AdvanceFLD(pdrive, pmy_pack->pmesh->dt);
   return TaskStatus::complete;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn void MHD::AdvanceFLD
+//! \brief Advance erad over dt: the RKL2 super-step (default) or, with `<mhd>
+//! fld_implicit` (#330 stage 4), one backward-Euler step (ImplicitSplitStep).  The one
+//! call site of the Lie task, the Strang halves and the unit pgens.
+
+void MHD::AdvanceFLD(Driver *pdrive, Real dt) {
+  if (pfld_imp != nullptr) {
+    const Real dmax0 = pfld_imp->max_unconverged_dpicard();
+    parabolic::ImplicitSplitStep(*pfld_imp, *pfld_op, erad, dt);
+    if (pfld_imp->max_unconverged_dpicard() > dmax0) {
+      fld_implicit_tmax_unconv = pmy_pack->pmesh->time;
+    }
+    ++fld_implicit_steps;
+    if (fld_implicit_report > 0 && fld_implicit_steps % fld_implicit_report == 0) {
+      // the floor energy is this rank's sum (one rank in the GPU runs it is read from)
+      const auto &s = *pfld_imp;
+      if (global_variable::my_rank == 0) {
+        std::cout << "fld_implicit: steps=" << fld_implicit_steps << " time="
+                  << pmy_pack->pmesh->time << " dt=" << dt << " iters_total="
+                  << s.total_iterations() << " last_iters=" << s.last_iterations()
+                  << " last_passes=" << s.last_picard_passes() << " last_dpicard="
+                  << s.last_picard_change() << " kappa_row=" << s.kappa_row()
+                  << " tol_eff=" << s.tol_eff() << " tol_raised=" << s.tol_raised()
+                  << " halvings=" << s.halvings << " picard_unconverged="
+                  << s.picard_unconverged() << " max_unconv_dpicard="
+                  << s.max_unconverged_dpicard() << " floor_energy_rank0="
+                  << pfld_op->injected_energy() << std::endl;
+      }
+    }
+  } else {
+    parabolic::OperatorSplitStep(pdrive->pparabolic, *pfld_op, erad, dt);
+  }
 }
 
 //----------------------------------------------------------------------------------------
@@ -584,6 +619,12 @@ TaskStatus MHD::StrangParabolicHalf(Driver *pdrive, int stage) {
       // #204: refresh the per-cell grey chi(rho,Te) from the live state once per
       // Strang half super-step (the erad composite wraps pfld_op).
       if (strang_field_ids[n] == SF_ERAD && fld_opacity_local) { RefreshFldLocalChi(); }
+      // #330: the implicit grey FLD replaces this composite's RKL2 half (the erad
+      // composite holds pfld_op alone)
+      if (strang_field_ids[n] == SF_ERAD && pfld_imp != nullptr) {
+        AdvanceFLD(pdrive, half_dt);
+        continue;
+      }
       // #217: refresh the per-cell multigroup chi_g(rho,Te) once per Strang half.
       if (strang_field_ids[n] == SF_ERADMG && mgfld_opacity_local) {
         RefreshMgfldLocalChi();

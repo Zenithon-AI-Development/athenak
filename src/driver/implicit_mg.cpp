@@ -611,11 +611,75 @@ void ImplicitMG::BottomFactor() {
           }
     }
   }
-  // in-place Cholesky, lower triangle (Golub & Van Loan 2013, alg. 4.2.1)
-  for (int j = 0; j < N; ++j) {
-    Real s = A(j, j);
-    for (int k = 0; k < j; ++k) s -= A(j, k)*A(j, k);
-    if (!(s > 0.0)) {   // same matrix on every rank: every rank stops here
+  // Envelope (profile) Cholesky after a reverse Cuthill-McKee ordering (George & Liu
+  // 1981, Computer Solution of Large Sparse Positive Definite Systems, ch. 4): the fill
+  // of the factor stays inside the envelope of the reordered matrix (thm 4.1.1), which
+  // for these grid graphs is O(N^(1/2)) (2D) wide, so the factor costs sum_i w_i^2
+  // instead of N^3/3 and the solves sum_i w_i instead of N^2.  The ordering and the
+  // factor depend only on the gathered matrix, which is the same on every rank, so M^-1
+  // stays independent of the decomposition.
+  std::vector<std::vector<int>> adj(N);
+  for (int a = 0; a < N; ++a) {
+    for (int b = 0; b < N; ++b) {
+      if (b != a && A(a, b) != 0.0) adj[a].push_back(b);
+    }
+  }
+  perm_.assign(N, -1);              // new -> old
+  std::vector<int> inew(N, -1);     // old -> new
+  {
+    std::vector<int> order;
+    order.reserve(N);
+    std::vector<char> seen(N, 0);
+    std::vector<int> bydeg(N);
+    for (int a = 0; a < N; ++a) bydeg[a] = a;
+    std::stable_sort(bydeg.begin(), bydeg.end(), [&](int x, int y) {
+      return adj[x].size() < adj[y].size(); });
+    for (int s0 : bydeg) {          // one BFS per connected component, min-degree start
+      if (seen[s0]) continue;
+      size_t head = order.size();
+      order.push_back(s0);
+      seen[s0] = 1;
+      while (head < order.size()) {
+        const int v = order[head++];
+        std::vector<int> nb;
+        for (int w : adj[v]) {
+          if (!seen[w]) { nb.push_back(w); seen[w] = 1; }
+        }
+        std::stable_sort(nb.begin(), nb.end(), [&](int x, int y) {
+          return adj[x].size() < adj[y].size() || (adj[x].size() == adj[y].size() &&
+                                                    x < y); });
+        for (int w : nb) order.push_back(w);
+      }
+    }
+    for (int q = 0; q < N; ++q) {   // reverse
+      perm_[q] = order[N - 1 - q];
+      inew[perm_[q]] = q;
+    }
+  }
+  efirst_.assign(N, 0);
+  eptr_.assign(N + 1, 0);
+  for (int q = 0; q < N; ++q) {
+    int f = q;
+    for (int w : adj[perm_[q]]) f = std::min(f, inew[w]);
+    efirst_[q] = f;
+    eptr_[q + 1] = eptr_[q] + static_cast<size_t>(q - f + 1);
+  }
+  env_.assign(eptr_[N], 0.0);
+  auto E = [&](int q, int k) -> Real & { return env_[eptr_[q] + (k - efirst_[q])]; };
+  for (int q = 0; q < N; ++q) {
+    for (int k = efirst_[q]; k <= q; ++k) E(q, k) = A(perm_[q], perm_[k]);
+  }
+  // row-oriented Cholesky inside the envelope (Golub & Van Loan 2013, alg. 4.2.1)
+  for (int q = 0; q < N; ++q) {
+    const int fq = efirst_[q];
+    for (int k = fq; k < q; ++k) {
+      Real t = E(q, k);
+      for (int m = std::max(fq, efirst_[k]); m < k; ++m) t -= E(q, m)*E(k, m);
+      E(q, k) = t/E(k, k);
+    }
+    Real d = E(q, q);
+    for (int m = fq; m < q; ++m) d -= E(q, m)*E(q, m);
+    if (!(d > 0.0)) {   // same matrix on every rank: every rank stops here
       if (global_variable::my_rank == 0) {
         std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
                   << std::endl << "multigrid bottom matrix is not positive definite"
@@ -623,14 +687,9 @@ void ImplicitMG::BottomFactor() {
       }
       std::exit(EXIT_FAILURE);
     }
-    const Real ljj = std::sqrt(s);
-    A(j, j) = ljj;
-    for (int i = j + 1; i < N; ++i) {
-      Real t = A(i, j);
-      for (int k = 0; k < j; ++k) t -= A(i, k)*A(j, k);
-      A(i, j) = t/ljj;
-    }
+    E(q, q) = std::sqrt(d);
   }
+  std::vector<Real>().swap(chol_);   // the dense assembly is no longer needed
 }
 
 void ImplicitMG::BottomSolve() {
@@ -651,17 +710,23 @@ void ImplicitMG::BottomSolve() {
 #else
   b = loc;
 #endif
-  const Real *A = chol_.data();
-  for (int i = 0; i < N; ++i) {           // L y = b
-    Real s = b[i];
-    for (int k = 0; k < i; ++k) s -= A[static_cast<size_t>(i)*N + k]*b[k];
-    b[i] = s/A[static_cast<size_t>(i)*N + i];
+  std::vector<Real> y(N);
+  for (int q = 0; q < N; ++q) y[q] = b[perm_[q]];
+  for (int q = 0; q < N; ++q) {           // L y = P b
+    const Real *row = &env_[eptr_[q]];
+    const int fq = efirst_[q];
+    Real s = y[q];
+    for (int k = fq; k < q; ++k) s -= row[k - fq]*y[k];
+    y[q] = s/row[q - fq];
   }
-  for (int i = N - 1; i >= 0; --i) {      // L^T x = y
-    Real s = b[i];
-    for (int k = i + 1; k < N; ++k) s -= A[static_cast<size_t>(k)*N + i]*b[k];
-    b[i] = s/A[static_cast<size_t>(i)*N + i];
+  for (int q = N - 1; q >= 0; --q) {      // L^T z = y (column sweep over the rows)
+    const Real *row = &env_[eptr_[q]];
+    const int fq = efirst_[q];
+    y[q] /= row[q - fq];
+    const Real zq = y[q];
+    for (int k = fq; k < q; ++k) y[k] -= row[k - fq]*zq;
   }
+  for (int q = 0; q < N; ++q) b[perm_[q]] = y[q];
   auto hx = Kokkos::create_mirror_view(L.x);
   Kokkos::deep_copy(hx, 0.0);
   const int g0 = pmy_pack->pmesh->gids_eachrank[global_variable::my_rank];
