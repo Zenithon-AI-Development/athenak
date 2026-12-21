@@ -85,7 +85,8 @@ def make_deck(rundir, tag, stack):
     text = text.replace(anchor, anchor + "\n" + STACKS[stack], 1)
     path = os.path.join(rundir, f"deref451_{tag}.athinput")
     with open(path, "w") as f:
-        f.write(text + "\n<output9>\nfile_type = rst\ndcycle = 100000000\n")
+        f.write(text + "\n<output9>\nfile_type = rst\ndcycle = 100000000\n"
+                "single_file_per_rank = false\n")
     return path
 
 
