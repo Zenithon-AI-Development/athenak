@@ -140,7 +140,7 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
       t_fill_ = pmy_mesh_->time - pmy_mesh_->dt;
       if (global_variable::my_rank == 0) {
         std::cout << "### WARNING: driven_pinch: the restart file has no ghost fill "
-                  << "time (written before #447); refilled at time - dt, so the restart "
+                  << "time (written before #447); taken as time - dt, so the restart "
                   << "may not reproduce the original run bit for bit" << std::endl;
       }
     }

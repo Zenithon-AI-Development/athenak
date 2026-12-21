@@ -652,10 +652,9 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
       t_fill_ = pmy_mesh_->time - pmy_mesh_->dt;
       if (global_variable::my_rank == 0) {
         std::cout << "### WARNING: maglif: the restart file has no maglif state record "
-                  << "(written before #447, or with another record layout); the "
-                  << "boundary ghosts are refilled at "
-                  << "time - dt, so the restart may not reproduce the original run bit "
-                  << "for bit (#447)" << std::endl;
+                  << "(written before #447, or with another record layout); its last "
+                  << "ghost-fill time is taken as time - dt, so the restart may not reproduce the "
+                  << "original run bit for bit (#447)" << std::endl;
       }
     } else {
       if (rec[1] != static_cast<Real>(MagLIFModeId())) {
