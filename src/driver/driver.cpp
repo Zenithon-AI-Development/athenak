@@ -20,6 +20,7 @@
 #include "outputs/outputs.hpp"
 #include "hydro/hydro.hpp"
 #include "mhd/mhd.hpp"
+#include "eos/eos.hpp"
 #include "diffusion/aniso_conduction_operator.hpp"
 #include "z4c/z4c.hpp"
 #include "dyn_grmhd/dyn_grmhd.hpp"
@@ -321,8 +322,14 @@ void Driver::Initialize(Mesh *pmesh, ParameterInput *pin, Outputs *pout, bool re
   //---- Step 1.  Set conserved variables in ghost zones for all physics
   // #447: on a restart, tell a time-dependent user BC that this fill restores the ghosts
   // the uninterrupted run had at the dump (see ProblemGenerator::restart_ghost_fill)
+  // #449: hydro/MHD restarts keep the ghost zones the file holds (no refill, see
+  // RestoreGhostsAndPrimitives); packages that still refill them get the flag.
   pmesh->pgen->restart_ghost_fill = res_flag;
-  InitBoundaryValuesAndPrimitives(pmesh);
+  if (res_flag) {
+    RestoreGhostsAndPrimitives(pmesh);
+  } else {
+    InitBoundaryValuesAndPrimitives(pmesh);
+  }
   pmesh->pgen->restart_ghost_fill = false;
 
   // #447: where in its step the uninterrupted run wrote the restart file (step record).
@@ -340,13 +347,6 @@ void Driver::Initialize(Mesh *pmesh, ParameterInput *pin, Outputs *pout, bool re
     const int nchange = pmesh->pmr->nmb_created + pmesh->pmr->nmb_deleted;
     pmesh->pmr->AdaptiveMeshRefinement(this, pin);
     rst_mesh_changed = (pmesh->pmr->nmb_created + pmesh->pmr->nmb_deleted != nchange);
-  }
-  if (res_flag && pmesh->adaptive && global_variable::my_rank == 0) {
-    std::cout << "### WARNING: restart of an AMR run: the mesh, the AMR cycle counters "
-              << "and the post-dump AMR check are restored (#447), but ghost cells at "
-              << "coarse/fine faces are refilled differently from the uninterrupted run, "
-              << "so the restarted run is not the original one bit for bit (#449)"
-              << std::endl;
   }
 
   //---- Step 1b.  #395: warn if two-temperature anisotropic conduction (tabulated EOS)
@@ -643,6 +643,114 @@ Real Driver::UpdateWallClock() {
   MPI_Bcast(&tnow, 1, MPI_DOUBLE, 0, MPI_COMM_WORLD);
 #endif
   return tnow;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn Driver::RestoreGhostsAndPrimitives()
+//! \brief #449: the restart counterpart of InitBoundaryValuesAndPrimitives for hydro and
+//! MHD.  The restart file holds every cell of u0 and b0, ghost zones included, as the
+//! uninterrupted run had them at the dump, so they are kept, not refilled.  A refill is
+//! not the same operation on a multilevel mesh: in the step, a coarse MeshBlock sends
+//! the fine one the cells of its own ghost zones that the prolongation stencil needs,
+//! and those hold the values of the previous stage (the exchange of the stage runs
+//! before its ghosts are refilled), so the prolonged fine ghosts of the uninterrupted run
+//! depend on data the file does not hold.  The ghosts are stored per MeshBlock, so this
+//! holds for a restart on any number of ranks.
+//! Here only what the file does not hold is rebuilt: the coarse arrays (RestrictU/
+//! RestrictB of the restored state, and for MHD on a multilevel mesh the boundary
+//! exchange, whose RecvB writes the coarse_b0 face shared with a coarser neighbour that
+//! a derefinement right after the restart reads; u0 and b0 are put back as the file
+//! holds them) and the primitives (ConsToPrim over all cells).  The primitive
+//! internal energy is taken from the file when it holds it (rst_prim_energy): with an
+//! energy or temperature floor, ConsToPrim of the floored u0 does not return the
+//! floored w0(IEN) exactly (EquationOfState::RestartStoresPrimEnergy).
+//! Packages whose files do not cover this (z4c, dynamical GR, radiation) keep the full
+//! InitBoundaryValuesAndPrimitives (with a WARNING on a multilevel mesh).  The SR/GR
+//! EOS rewrite all of u0 from w0 when a floor or ceiling fires, so ConsToPrim is not
+//! idempotent there either; RestartStoresPrimEnergy is false for them and their floored
+//! cells can still differ at round-off after a restart (as before #449).
+
+void Driver::RestoreGhostsAndPrimitives(Mesh *pm) {
+  MeshBlockPack *pmbp = pm->pmb_pack;
+  if (pmbp->pz4c != nullptr || pmbp->pdyngr != nullptr || pmbp->prad != nullptr) {
+    if (pm->multilevel && global_variable::my_rank == 0) {
+      std::cout << "### WARNING: restart with z4c, dynamical GR or radiation: the ghost "
+                << "zones are refilled and w0 is recomputed (#449 covers hydro and MHD "
+                << "only), so on a multilevel mesh the restarted run is not the original "
+                << "one bit for bit" << std::endl;
+    }
+    InitBoundaryValuesAndPrimitives(pm);
+    return;
+  }
+  hydro::Hydro *phydro = pmbp->phydro;
+  mhd::MHD *pmhd = pmbp->pmhd;
+  // w0(IEN) read from the file, kept over the recomputed one
+  auto keep_eint = [pm](DvceArray5D<Real> &w0, DvceArray5D<Real> &saved, bool save) {
+    if (!pm->rst_prim_energy) return;
+    auto w_e = Kokkos::subview(w0, Kokkos::ALL, static_cast<int>(IEN), Kokkos::ALL,
+                               Kokkos::ALL, Kokkos::ALL);
+    if (save) {
+      Kokkos::realloc(saved, w0.extent_int(0), 1, w0.extent_int(2), w0.extent_int(3),
+                      w0.extent_int(4));
+      Kokkos::deep_copy(Kokkos::subview(saved, Kokkos::ALL, 0, Kokkos::ALL, Kokkos::ALL,
+                                        Kokkos::ALL), w_e);
+    } else {
+      Kokkos::deep_copy(w_e, Kokkos::subview(saved, Kokkos::ALL, 0, Kokkos::ALL,
+                                             Kokkos::ALL, Kokkos::ALL));
+    }
+  };
+  DvceArray5D<Real> saved("rst_w0_eint", 1, 1, 1, 1, 1);
+  if (phydro != nullptr) {
+    const bool e = phydro->peos->RestartStoresPrimEnergy();
+    (void) phydro->RestrictU(this, 0);
+    if (e) { keep_eint(phydro->w0, saved, true); }
+    (void) phydro->ConToPrim(this, 0);
+    if (e) { keep_eint(phydro->w0, saved, false); }
+  }
+  if (pmhd != nullptr) {
+    const bool e = pmhd->peos->RestartStoresPrimEnergy();
+    (void) pmhd->RestrictU(this, 0);
+    (void) pmhd->RestrictB(this, 0);
+    if (pm->multilevel) {
+      // The face of coarse_b0 shared with a coarser neighbour holds that neighbour's
+      // copy (RecvB writes it in every stage), which a derefinement right after the
+      // restart copies into the parent; RestrictB of the fine faces agrees with it only
+      // to round-off.  Redo the exchange to rebuild it, then put back u0 and b0 as the
+      // file holds them (the exchange also writes their ghost zones and, from a finer
+      // neighbour, the shared active faces).
+      auto copy_of = [](const DvceArray5D<Real> &a) {
+        DvceArray5D<Real> c(Kokkos::view_alloc(Kokkos::WithoutInitializing, "rst_copy"),
+                            a.layout());
+        Kokkos::deep_copy(c, a);
+        return c;
+      };
+      auto copy_of4 = [](const DvceArray4D<Real> &a) {
+        DvceArray4D<Real> c(Kokkos::view_alloc(Kokkos::WithoutInitializing, "rst_copy"),
+                            a.layout());
+        Kokkos::deep_copy(c, a);
+        return c;
+      };
+      auto u_file = copy_of(pmhd->u0);
+      auto b1_file = copy_of4(pmhd->b0.x1f);
+      auto b2_file = copy_of4(pmhd->b0.x2f);
+      auto b3_file = copy_of4(pmhd->b0.x3f);
+      (void) pmhd->InitRecv(this, -1);  // stage < 0 suppresses InitFluxRecv
+      (void) pmhd->SendU(this, 0);
+      (void) pmhd->SendB(this, 0);
+      (void) pmhd->ClearSend(this, -1);
+      (void) pmhd->ClearRecv(this, -1);
+      (void) pmhd->RecvU(this, 0);
+      (void) pmhd->RecvB(this, 0);
+      Kokkos::deep_copy(pmhd->u0, u_file);
+      Kokkos::deep_copy(pmhd->b0.x1f, b1_file);
+      Kokkos::deep_copy(pmhd->b0.x2f, b2_file);
+      Kokkos::deep_copy(pmhd->b0.x3f, b3_file);
+    }
+    if (e) { keep_eint(pmhd->w0, saved, true); }
+    (void) pmhd->ConToPrim(this, 0);
+    if (e) { keep_eint(pmhd->w0, saved, false); }
+  }
+  return;
 }
 
 //----------------------------------------------------------------------------------------

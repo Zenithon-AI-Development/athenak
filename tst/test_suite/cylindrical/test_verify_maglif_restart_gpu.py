@@ -41,6 +41,19 @@ def test_smr_mode_a(rundir):
     mr.round_trip(rundir, [], mr.SMR_DECK, "smr_gpu", [], mr.SMR_CYCLES)
 
 
+def test_amr_mode_a(rundir):
+    mr.round_trip(rundir, [], mr.AMR_DECK, "amr_gpu", [], mr.AMR_CYCLES)
+
+
+def test_amr_post_dump_derefine(rundir):
+    mr.round_trip(rundir, [], mr.AMR_DECK, "amr_deref_gpu", [], mr.AMR_DEREF_CYCLES)
+
+
+def test_amr_strang_post_dump_derefine(rundir):
+    mr.round_trip(rundir, [], mr.strang_amr_deck(rundir), "amr_strang_gpu", [],
+                  mr.AMR_STRANG_CYCLES)
+
+
 def test_strang_mode_a(rundir):
     mr.round_trip(rundir, [], mr.STRANG_DECK, "strang_gpu", ["output1/dt=1000"],
                   mr.STRANG_CYCLES)

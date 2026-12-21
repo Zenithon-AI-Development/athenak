@@ -17,6 +17,20 @@ that dump and runs to N+K again (maglif_restart.round_trip):
   * Strang: the coupled-stack smoke deck (Strang-split parabolic block): the time-step
     limit was computed before the Strang second halves changed u0, so the restart takes
     it from the file (the step record) instead of recomputing it from the restored u0.
+  * AMR (#449): the (r,z) AMR liner deck (2 levels, adaptive), dumped at cycle 100 and
+    at cycle 801 (the AMR check right after that dump derefines; checked by a
+    zero-cycle restart).  Before #449 the
+    restart refilled the ghost zones: at coarse/fine faces the uninterrupted run's
+    prolonged ghosts used the coarse neighbour's ghosts of the previous stage, so 16
+    energy ghosts differed by up to 7.5e-5 (relative) right after the restart; and a
+    second ConsToPrim of pressure-floored cells gave w0(IEN) 1.5000000000431e-6 instead
+    of the floor 1.5e-6; and the derefinement right after the dump took the coarse_b0
+    faces shared with a coarser neighbour, which the uninterrupted run holds as that
+    neighbour's copy (RecvB) and a restart rebuilt by RestrictB (round-off apart).  The
+    file now keeps the ghosts and stores w0(IEN), and the restart redoes the boundary
+    exchange for the coarse arrays.  A third leg
+    adds the Strang matter-radiation stack (post-dump derefinement of blocks the second
+    halves changed after the last restriction, #451).
   * final dump: a run stopped by nlim at cycle N writes its last restart file after
     that step's NewTimeStep, so the file holds the NEXT dt; the restart keeps it (the
     step record) instead of recomputing it, and continues the uninterrupted run.
@@ -58,6 +72,28 @@ def test_smr_mode_a(rundir):
     mr.round_trip(rundir, [], mr.SMR_DECK, "smr", [], mr.SMR_CYCLES)
 
 
+def test_amr_mode_a(rundir):
+    """#449: the (r,z) AMR deck (coarse/fine ghosts, pressure-floored cells)."""
+    mr.round_trip(rundir, [], mr.AMR_DECK, "amr", [], mr.AMR_CYCLES)
+
+
+def test_amr_post_dump_derefine(rundir):
+    """#449: the AMR check right after the dump derefines MeshBlocks."""
+    mr.round_trip(rundir, [], mr.AMR_DECK, "amr_deref", [], mr.AMR_DEREF_CYCLES)
+    _, deleted = mr.post_dump_regrid(rundir, [], "amr_deref", mr.AMR_DEREF_CYCLES[0])
+    assert deleted > 0, "the AMR check right after the dump derefined nothing"
+
+
+def test_amr_strang_post_dump_derefine(rundir):
+    """#449 + #451: AMR with the Strang matter-radiation stack; the post-dump AMR check
+    derefines blocks whose u0 the Strang second halves changed after the last
+    restriction (the uninterrupted run restricts the current state since #451)."""
+    mr.round_trip(rundir, [], mr.strang_amr_deck(rundir), "amr_strang", [],
+                  mr.AMR_STRANG_CYCLES)
+    _, deleted = mr.post_dump_regrid(rundir, [], "amr_strang", mr.AMR_STRANG_CYCLES[0])
+    assert deleted > 0, "the AMR check right after the dump derefined nothing"
+
+
 def test_strang_mode_a(rundir):
     mr.round_trip(rundir, [], mr.STRANG_DECK, "strang", ["output1/dt=1000"],
                   mr.STRANG_CYCLES)
@@ -76,6 +112,7 @@ def test_legacy_files(rundir):
     equality), mode C stops with a FATAL (its circuit state is lost)."""
     ok, out = mr.legacy_restart(rundir, [], "main_circ_driven")
     assert ok and mr.LEGACY_PGEN_WARNING in out and "cycle=60" in out, out[-3000:]
+    assert mr.LEGACY_W0_WARNING in out, out[-3000:]   # #449: no stored w0(IEN)
     ok, out = mr.legacy_restart(rundir, [], "main_circ_coupled_circuit")
     assert (not ok) and mr.LEGACY_PGEN_FATAL in out, out[-3000:]
     ok, out = mr.legacy_restart(rundir, [], "main_amr")

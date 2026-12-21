@@ -294,6 +294,8 @@ class BaseTypeOutput {
   // operator-split radiation energy of the MHD package (#287): grey FLD `erad` and
   // multigroup FLD `erad_mg`; written to restarts only when that operator is on.
   HostArray5D<Real> outarray_erad, outarray_eradmg;
+  // #449: w0(IEN) of the EOS whose floors ConsToPrim cannot recompute (restarts only)
+  HostArray5D<Real> outarray_weint;
   HostFaceFld4D<Real> outfield;  // FC output field on host
   std::vector<int> noutmbs;   // with MPI, number of output MBs across all ranks
   int noutmbs_min;            // with MPI, minimum number of output MBs across all ranks

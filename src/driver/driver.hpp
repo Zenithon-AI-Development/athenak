@@ -58,6 +58,7 @@ class Driver {
   void Execute(Mesh *pmesh, ParameterInput *pin, Outputs *pout);
   void Finalize(Mesh *pmesh, ParameterInput *pin, Outputs *pout);
   void InitBoundaryValuesAndPrimitives(Mesh *pm);
+  void RestoreGhostsAndPrimitives(Mesh *pm);
 
  private:
   Kokkos::Timer run_time_;      // generalized timer for cpu/gpu/etc
