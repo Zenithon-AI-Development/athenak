@@ -4,9 +4,10 @@ Backward-Euler grey FLD (``<mhd> fld_implicit``) through the production MHD wiri
 
 ``MHD::AdvanceFLD`` advances the radiation energy ``erad`` either by the RKL2 super-step
 (default) or, with ``mhd/fld_implicit = true``, by ``parabolic::ImplicitSplitStep``:
-a backward-Euler step solved by Krylov + multigrid with converged Picard (at most 20
-passes, stop at a change <= max(picard_tol, 20 tol) S) and the round-off tolerance
-floor.  The pgens below call exactly that branch on the solver MHD built.
+a backward-Euler step solved by Krylov + multigrid with Picard (at most 20 passes, stop
+at a change <= max(picard_tol, 20 tol_eff) S) and the round-off tolerance floor; the runs
+here must converge Picard, without halvings and with tol_raised = 0.  The pgens below
+call exactly that branch on the solver MHD built.
 
 (a) Analytic Marshak wave (src/pgen/unit_tests/fld_marshak_multiblock_test.cpp, four
     MeshBlocks): the pgen's own checks (L-inf < 5e-2 and L1 < 1e-2 of the contrast against
@@ -86,29 +87,41 @@ def run(run_dir, deck, args, mpi_ranks=0):
     return vals
 
 
+def check_counters(v):
+    """The implicit runs here must solve at the requested tolerance, without halving and
+    with converged Picard: the stated solver bounds assume exactly that."""
+    assert v.get("total_iters", 0) > 0, "the implicit step did not run"
+    assert v["halvings"] == 0, "a step needed halving"
+    assert v["picard_unconverged"] == 0, "Picard did not converge"
+    assert v["tol_raised"] == 0, "the round-off floor raised the tolerance"
+
+
 def marshak_implicit(run_dir, mpi_ranks=0):
-    """(a) and (b); returns the uniform-mesh L1 errors for n_super 20, 40, 80."""
-    l1 = []
+    """(a) and (b); returns the uniform-mesh L1 errors for n_super 20, 40, 80 and each
+    run's Picard stopping tolerance."""
+    l1, ptol = [], []
     for n in (20, 40, 80):
         v = run(run_dir, DECK_UNI, IMPLICIT + [f"problem/n_super={n}"], mpi_ranks)
-        assert v.get("total_iters", 0) > 0, "the implicit step did not run"
-        assert v["halvings"] == 0, "a step needed halving on the Marshak wave"
-        assert v["picard_unconverged"] == 0, "Picard did not converge on the wave"
+        check_counters(v)
         assert v["dt_over_dtexp"] > 20.0, "the test step is not beyond the explicit limit"
         l1.append(v["l1/contrast"])
+        ptol.append(v["picard_tol"])
     for a, b in zip(l1, l1[1:]):
         p = math.log2(a/b)
         print(f"Marshak L1 {a:.4e} -> {b:.4e}: order {p:.2f}")
         assert 0.5 <= p <= 1.5, f"backward-Euler order {p:.2f} is not first"
     v = run(run_dir, DECK_SMR, IMPLICIT, mpi_ranks)
-    assert v["multilevel"] == 1 and v["total_iters"] > 0
-    return l1
+    assert v["multilevel"] == 1
+    check_counters(v)
+    return l1, ptol
 
 
 def regrid_implicit(run_dir, mpi_ranks=0):
     """(c)"""
     v = run(run_dir, DECK_REGRID, IMPLICIT, mpi_ranks)
     assert v["peak_nmb"] > v["root_nmb"] and v["total_iters"] > 0
+    assert v["halvings"] == 0 and v["picard_unconverged"] == 0
+    assert v["tol_raised"] == 0, "the round-off floor raised the tolerance"
     return v
 
 

@@ -198,7 +198,8 @@ void GreyResbRegridFinalize(ParameterInput *pin, Mesh *pm) {
     if (pimp != nullptr) {
       std::cout << "### implicit: total_iters=" << pimp->total_iterations()
                 << " halvings=" << pimp->halvings << " tol_raised="
-                << pimp->tol_raised() << std::endl;
+                << pimp->tol_raised() << " picard_unconverged="
+                << pimp->picard_unconverged() << std::endl;
     }
   }
   test.Finish();

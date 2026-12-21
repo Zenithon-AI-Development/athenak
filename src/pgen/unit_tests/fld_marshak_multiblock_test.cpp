@@ -283,7 +283,9 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
                 << " picard_passes_last=" << pimp->last_picard_passes()
                 << " halvings=" << pimp->halvings << " picard_unconverged="
                 << pimp->picard_unconverged() << " tol_raised="
-                << pimp->tol_raised() << " kappa_row=" << pimp->kappa_row()
+                << pimp->tol_raised() << " max_tol_eff=" << pimp->max_tol_eff()
+                << " picard_tol=" << pimp->PicardTolerance()
+                << " kappa_row=" << pimp->kappa_row()
                 << " dt_over_dtexp=" << (dt_super/dt_exp) << std::endl;
     }
   }
