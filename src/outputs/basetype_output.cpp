@@ -35,31 +35,20 @@
 #endif
 
 //----------------------------------------------------------------------------------------
-// BaseTypeOutput base class constructor
-// Creates vector of output variable data
+//! \fn CheckOutputVariable()
+//! \brief Stops with a FATAL error unless vname is a valid output variable whose physics
+//! has been constructed.  Applied to <output> variable and to a pdf's variable_2 (#435).
 
-BaseTypeOutput::BaseTypeOutput(ParameterInput *pin, Mesh *pm, OutputParameters opar) :
-    derived_var("derived-var",1,1,1,1,1),
-    outarray("cc_outvar",1,1,1,1,1),
-    outfield("fc_outvar",1,1,1,1),
-    out_params(opar) {
-  // exit for history, restart, or event log files
-  if (out_params.file_type.compare("hst") == 0 ||
-      out_params.file_type.compare("rst") == 0 ||
-      out_params.file_type.compare("log") == 0 ||
-      out_params.file_type.compare("trk") == 0) {return;}
-
-  // initialize vector containing number of output MBs per rank
-  noutmbs.assign(global_variable::nranks, 0);
-
+static void CheckOutputVariable(const std::string &vname, const std::string &block_name,
+                                Mesh *pm) {
   // check for valid choice of variables
   int ivar = -1;
   for (int i=0; i<(NOUTPUT_CHOICES); ++i) {
-    if (out_params.variable.compare(var_choice[i]) == 0) {ivar = i;}
+    if (vname.compare(var_choice[i]) == 0) {ivar = i;}
   }
   if (ivar < 0) {
     std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
-       << "Variable '" << out_params.variable << "' in block '" << out_params.block_name
+       << "Variable '" << vname << "' in block '" << block_name
        << "' in input file is not a valid choice" << std::endl;
     std::exit(EXIT_FAILURE);
   }
@@ -69,21 +58,23 @@ BaseTypeOutput::BaseTypeOutput(ParameterInput *pin, Mesh *pm, OutputParameters o
   if ((ivar<16) && (pm->pmb_pack->phydro == nullptr)) {
     std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
        << "Output of Hydro variable requested in <output> block '"
-       << out_params.block_name << "' but no Hydro object has been constructed."
+       << block_name << "' but no Hydro object has been constructed."
        << std::endl << "Input file is likely missing a <hydro> block" << std::endl;
     exit(EXIT_FAILURE);
   }
-  if ((ivar>=16) && (ivar<50) && (pm->pmb_pack->pmhd == nullptr)) {
+  // (hydro_sgs, index 47, sits in this range but reads Hydro: checked below, #435)
+  if ((ivar>=16) && (ivar<50) && (vname.compare("hydro_sgs") != 0) &&
+      (pm->pmb_pack->pmhd == nullptr)) {
     std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
        << "Output of MHD variable requested in <output> block '"
-       << out_params.block_name << "' but no MHD object has been constructed."
+       << block_name << "' but no MHD object has been constructed."
        << std::endl << "Input file is likely missing a <mhd> block" << std::endl;
     exit(EXIT_FAILURE);
   }
   if ((ivar==38) && (pm->pmb_pack->pdyngr == nullptr)) {
     std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
        << "Output of DynMHD variable requested in <output> block '"
-       << out_params.block_name << "' but no DynMHD object has been constructed."
+       << block_name << "' but no DynMHD object has been constructed."
        << std::endl << "Input file is likely missing a <adm> or <z4c>, and/or <mhd> block"
        << std::endl;
     exit(EXIT_FAILURE);
@@ -91,14 +82,14 @@ BaseTypeOutput::BaseTypeOutput(ParameterInput *pin, Mesh *pm, OutputParameters o
   if ((ivar==50) && (pm->pmb_pack->pturb == nullptr)) {
     std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
        << "Output of Force variable requested in <output> block '"
-       << out_params.block_name << "' but no Force object has been constructed."
+       << block_name << "' but no Force object has been constructed."
        << std::endl << "Input file is likely missing a <forcing> block" << std::endl;
     exit(EXIT_FAILURE);
   }
   if (ivar==51 && (pm->pmb_pack->prad == nullptr)) {
     std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
        << "Output of Radiation moments requested in <output> block '"
-       << out_params.block_name << "' but no Radiation object has been constructed."
+       << block_name << "' but no Radiation object has been constructed."
        << std::endl << "Input file is likely missing a <radiation> block" << std::endl;
     exit(EXIT_FAILURE);
   }
@@ -107,7 +98,7 @@ BaseTypeOutput::BaseTypeOutput(ParameterInput *pin, Mesh *pm, OutputParameters o
        (pm->pmb_pack->phydro == nullptr && pm->pmb_pack->pmhd == nullptr))) {
     std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
        << "Output of Fluid Frame Radiation moments requested in <output> block '"
-       << out_params.block_name << "' but either Radiation object has not been "
+       << block_name << "' but either Radiation object has not been "
        << " constructed, or corresponding Hydro or MHD object missing" << std::endl;
     exit(EXIT_FAILURE);
   }
@@ -115,7 +106,7 @@ BaseTypeOutput::BaseTypeOutput(ParameterInput *pin, Mesh *pm, OutputParameters o
       (pm->pmb_pack->prad == nullptr || pm->pmb_pack->phydro == nullptr)) {
     std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
        << "Output of Radiation Hydro variables requested in <output> block '"
-       << out_params.block_name << "' but Radiation and/or Hydro object not constructed."
+       << block_name << "' but Radiation and/or Hydro object not constructed."
        << std::endl << "Input file is likely missing corresponding block" << std::endl;
     exit(EXIT_FAILURE);
   }
@@ -123,50 +114,103 @@ BaseTypeOutput::BaseTypeOutput(ParameterInput *pin, Mesh *pm, OutputParameters o
       (pm->pmb_pack->prad == nullptr || pm->pmb_pack->pmhd == nullptr)) {
     std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
        << "Output of Radiation MHD variables requested in <output> block '"
-       << out_params.block_name << "' but Radiation and/or MHD object not constructed."
+       << block_name << "' but Radiation and/or MHD object not constructed."
        << std::endl << "Input file is likely missing corresponding block" << std::endl;
     exit(EXIT_FAILURE);
   }
   if ((ivar>=88) && (ivar<106) && (pm->pmb_pack->padm == nullptr)) {
     std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
        << "Output of ADM variable requested in <output> block '"
-       << out_params.block_name << "' but ADM object not constructed."
+       << block_name << "' but ADM object not constructed."
        << std::endl << "Input file is likely missing corresponding block" << std::endl;
     exit(EXIT_FAILURE);
   }
   if ((ivar>=106) && (ivar<129) && (pm->pmb_pack->pz4c == nullptr)) {
     std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
        << "Output of Z4c variable requested in <output> block '"
-       << out_params.block_name << "' but Z4c object not constructed."
+       << block_name << "' but Z4c object not constructed."
        << std::endl << "Input file is likely missing corresponding block" << std::endl;
     exit(EXIT_FAILURE);
   }
   if ((ivar>=129) && (ivar<132) && (pm->pmb_pack->pz4c == nullptr)) {
     std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
        << "Output of weyl variable requested in <output> block '"
-       << out_params.block_name << "' but weyl object not constructed."
+       << block_name << "' but weyl object not constructed."
        << std::endl << "Input file is likely missing corresponding block" << std::endl;
     exit(EXIT_FAILURE);
   }
   if ((ivar>=132) && (ivar<140) && (pm->pmb_pack->pz4c == nullptr)) {
     std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
        << "Output of constraint variables request in <output> block '"
-       << out_params.block_name << "' but Z4c object not constructed."
+       << block_name << "' but Z4c object not constructed."
        << std::endl << "Input file is likely missing corresponding block" << std::endl;
     exit(EXIT_FAILURE);
   }
   if ((ivar>=140) && (ivar<151) && (pm->pmb_pack->ptmunu == nullptr)) {
     std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
        << "Output of Tmunu variable requested in <output> block '"
-       << out_params.block_name << "' but no Tmunu object has been constructed."
+       << block_name << "' but no Tmunu object has been constructed."
        << std::endl << "Input file is likely missing a <adm> block" << std::endl;
   }
   if ((ivar>=151) && (ivar<153) && (pm->pmb_pack->ppart == nullptr)) {
     std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
        << "Output of particles requested in <output> block '"
-       << out_params.block_name << "' but particle object not constructed."
+       << block_name << "' but particle object not constructed."
        << std::endl << "Input file is likely missing corresponding block" << std::endl;
     exit(EXIT_FAILURE);
+  }
+
+  // #435: the sub-grid-scale (SGS) moments read the total energy u0(IEN), which exists
+  // only with an energy equation (nhydro/nmhd = 5); with eos = isothermal IEN is the
+  // first passive scalar, or past the end of u0 when nscalars = 0.  hydro_sgs reads the
+  // Hydro state although its index lies in the MHD range above (it reached a null
+  // phydro in an MHD-only run and was refused in a Hydro-only one).
+  if (vname.compare("hydro_sgs") == 0 &&
+      (pm->pmb_pack->phydro == nullptr || pm->pmb_pack->phydro->nhydro < 5)) {
+    std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
+       << "Output of 'hydro_sgs' requested in <output> block '" << block_name
+       << "' needs a <hydro> block with an energy equation (eos = ideal): it reads the"
+       << " Hydro total energy u0(IEN) (#435)." << std::endl;
+    exit(EXIT_FAILURE);
+  }
+  if (vname.compare("mhd_sgs") == 0 && pm->pmb_pack->pmhd->nmhd < 5) {
+    std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
+       << "Output of 'mhd_sgs' requested in <output> block '" << block_name
+       << "' needs an MHD energy equation (eos = ideal or tabulated_3t): it reads the"
+       << " MHD total energy u0(IEN) (#435)." << std::endl;
+    exit(EXIT_FAILURE);
+  }
+}
+
+//----------------------------------------------------------------------------------------
+// BaseTypeOutput base class constructor
+// Creates vector of output variable data
+
+// (#435: the unused ParameterInput is unnamed and the initializers follow the member
+// declaration order in outputs.hpp, which clears the -Wunused-parameter and -Wreorder
+// warnings this constructor gave on main)
+BaseTypeOutput::BaseTypeOutput(ParameterInput * /*pin*/, Mesh *pm,
+                               OutputParameters opar) :
+    out_params(opar),
+    derived_var("derived-var",1,1,1,1,1),
+    outarray("cc_outvar",1,1,1,1,1),
+    outfield("fc_outvar",1,1,1,1) {
+  // exit for history, restart, or event log files
+  if (out_params.file_type.compare("hst") == 0 ||
+      out_params.file_type.compare("rst") == 0 ||
+      out_params.file_type.compare("log") == 0 ||
+      out_params.file_type.compare("trk") == 0) {return;}
+
+  // initialize vector containing number of output MBs per rank
+  noutmbs.assign(global_variable::nranks, 0);
+
+  // check for valid choice of variables and that their physics is constructed.  #435:
+  // a 2-D pdf's variable_2 (used when nbin2 > 1, as loaded below) goes through the same
+  // checks; it was not validated, so a name with no output branch (e.g. the removed
+  // 'temperature') loaded no field and the 2-D pdf read past the loaded variables.
+  CheckOutputVariable(out_params.variable, out_params.block_name, pm);
+  if (out_params.file_type.compare("pdf") == 0 && out_params.nbin2 > 1) {
+    CheckOutputVariable(out_params.variable_2, out_params.block_name, pm);
   }
 
   // Now load STL vector of output variables

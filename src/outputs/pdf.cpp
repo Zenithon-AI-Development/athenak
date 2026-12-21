@@ -47,7 +47,19 @@
 // Constructor: also calls BaseTypeOutput base class constructor
 // this is not right yet
 PDFOutput::PDFOutput(ParameterInput *pin, Mesh *pm, OutputParameters op) :
-  BaseTypeOutput(pin, pm, op) , pdf_data(op.nbin2 == 0 ? 1 : 2, op.nbin, op.nbin2) {
+  BaseTypeOutput(pin, pm, op) , pdf_data(op.nbin2 > 1 ? 2 : 1, op.nbin, op.nbin2) {
+  // #435: the pdf is 2-D exactly when BaseTypeOutput loaded variable_2 (nbin2 > 1; it was
+  // 2-D for nbin2 = 1 too, with one loaded variable, so the kernel read outvars(1) out of
+  // range), and each pdf variable must load exactly one field (a group such as mhd_w_bcc
+  // or a multi-component derived variable would bin its second component as variable_2)
+  if (outvars.size() != static_cast<std::size_t>(pdf_data.pdf_dimension)) {
+    std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
+              << "PDF output block '" << op.block_name << "' loads " << outvars.size()
+              << " fields for a " << pdf_data.pdf_dimension << "-D pdf: variable"
+              << (pdf_data.pdf_dimension == 2 ? " and variable_2 must each" : " must")
+              << " name a single field (#435)" << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
   // create directories for outputs
   // create a new directory for each pdf
   std::string dir_name;
@@ -169,7 +181,11 @@ void PDFOutput::LoadOutputData(Mesh *pm) {
   // know beforehand which needs to be computed
   if (out_params.contains_derived) {
     ComputeDerivedVariable(out_params.variable, pm);
-    ComputeDerivedVariable(out_params.variable_2, pm);
+    // #435: only a 2-D pdf uses variable_2; computing an unused derived variable_2
+    // overwrote the derived slot of variable (one slot, i_derived wraps)
+    if (pdf_data.pdf_dimension == 2) {
+      ComputeDerivedVariable(out_params.variable_2, pm);
+    }
   }
 
   // Pointer for initial determination

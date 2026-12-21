@@ -1175,6 +1175,24 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
     }
   }
 
+  // #435: ism_cooling and rel_cooling take the gas temperature from the ideal-gas law,
+  // T = (gamma-1) e/rho (srcterms.cpp, srcterms_newdt.cpp), and remove the cooling from
+  // the total energy only.  With an EOS that is not ideal (tabulated_3t) that is not the
+  // material temperature (the table gives T_e(rho,e_ele), T_i(rho,e_ion)), gamma is not
+  // the material's, and the electron energy (scalar 0) would not see the loss, so the
+  // optically thin ISM / relativistic cooling laws are not defined there: refuse them.
+  // (An EOS without an energy equation is refused by the #414 check below.)
+  if (psrc != nullptr && (psrc->ism_cooling || psrc->rel_cooling) &&
+      nmhd == 5 && !(peos->eos_data.is_ideal)) {
+    std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+              << std::endl << "<mhd_srcterms> "
+              << (psrc->ism_cooling ? "ism_cooling" : "rel_cooling") << " uses the"
+              << " ideal-gas temperature (gamma-1)e/rho, which is not the temperature of"
+              << " <mhd> eos = " << eqn_of_state << ". Use eos = ideal (#435)."
+              << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
+
   // #414: the operators below write (or read) the total energy u0(IEN).  Without an
   // energy equation (eos = isothermal, nmhd = 4) IEN = 4 is the first passive scalar, or
   // past the end of u0 when nscalars = 0, so they would corrupt a scalar or memory:
