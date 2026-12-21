@@ -502,8 +502,8 @@ void MeshRefinement::RedistAndRefineMeshBlocks(ParameterInput *pin, int nnew, in
   Mesh* pm = pmy_mesh;
   ++mesh_generation;
   // Keep the multigroup-radiation coarse companion current before ANY pack/derefine reads
-  // it (#111/[A4]).  Hydro/MHD coarse_u0 is kept current each step by the RestrictU task,
-  // but erad_mg's coarse scratch is only refreshed mid-substage by the operator, so it is
+  // it (#111/[A4]).  (Hydro/MHD coarse_u0/coarse_b0: see the #451 block below.)
+  // erad_mg's coarse scratch is only refreshed mid-substage by the operator, so it is
   // stale at AMR time; restrict the CURRENT field here (on the old mesh) so both the
   // MPI fine->coarse pack and the same-rank de-refinement are conservative.
   if (pm->pmb_pack->pmhd != nullptr && pm->pmb_pack->pmhd->pmg_op != nullptr) {
@@ -518,21 +518,28 @@ void MeshRefinement::RedistAndRefineMeshBlocks(ParameterInput *pin, int nnew, in
   if (pm->pmb_pack->pmhd != nullptr && pm->pmb_pack->pmhd->presb_op != nullptr) {
     RestrictCC(pm->pmb_pack->pmhd->bphi, pm->pmb_pack->pmhd->presb_op->coarse());
   }
-  // ... and the same for the hydro/MHD conserved state itself (#451).  The RestrictU /
-  // RestrictB tasks fill coarse_u0/coarse_b0 inside the last stage, but u0 (and b0)
-  // change after them in the same step: ConsToPrim writes the density/energy floors back
-  // into u0, and the after-side operator-split tasks (Strang second halves, HED sources)
-  // update u0/b0.  A parent made from those coarse arrays (same-rank DerefineCCSameRank/
-  // FCSameRank, or the MPI pack of PackAMRBuffers) dropped that part of the step, so the
-  // derefinement was not conservative.  Restrict the CURRENT u0/b0 here.  Where nothing
-  // changed u0/b0 after the last restriction this writes the same values (fresh runs
-  // without floors or split operators are unchanged bit for bit).
+  // ... and the same for the hydro/MHD state itself (#451).  The RestrictU / RestrictB
+  // tasks fill coarse_u0/coarse_b0 inside the last stage, but u0 (and b0) change after
+  // them in the same step: ConsToPrim writes the density/energy floors back into u0, and
+  // the after-side operator-split tasks (Strang second halves, HED sources) update u0;
+  // the Strang resb half writes B_phi back into b0 when resb_couple_b0 is on.  A parent
+  // made from those coarse arrays (same-rank DerefineCC/FCSameRank, or the MPI pack of
+  // PackAMRBuffersCC/FC) dropped that part of the step, so the derefinement was not
+  // conservative.  Restrict the CURRENT state here.
+  // u0: the RecvU task writes only coarse ghost cells, so where nothing changed u0 after
+  // the last RestrictU this rewrites the same values (bitwise).  b0: the RecvB task also
+  // writes the coarse face shared with a coarser neighbour, where the neighbour's copy
+  // and the restriction of the fine faces agree only to round-off; so b0 is restricted
+  // only when an after-side task can change it (else the old faces are kept, bitwise).
   if (pm->pmb_pack->phydro != nullptr) {
     RestrictCC(pm->pmb_pack->phydro->u0, pm->pmb_pack->phydro->coarse_u0);
   }
   if (pm->pmb_pack->pmhd != nullptr) {
-    RestrictCC(pm->pmb_pack->pmhd->u0, pm->pmb_pack->pmhd->coarse_u0);
-    RestrictFC(pm->pmb_pack->pmhd->b0, pm->pmb_pack->pmhd->coarse_b0);
+    mhd::MHD *pmhd = pm->pmb_pack->pmhd;
+    RestrictCC(pmhd->u0, pmhd->coarse_u0);
+    if (pmhd->strang_split && pmhd->presb_op != nullptr && pmhd->resb_couple_b0) {
+      RestrictFC(pmhd->b0, pmhd->coarse_b0);
+    }
   }
   int old_nmb = pm->nmb_total;
   int new_nmb = old_nmb + nnew - ndel;

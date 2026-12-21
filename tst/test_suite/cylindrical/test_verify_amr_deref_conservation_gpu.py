@@ -1,11 +1,11 @@
 """
 AMR derefinement is conservative (#451), GPU.
 
-The GPU companion of test_verify_amr_deref_conservation_cpu (Strang leg): the
+The GPU companion of test_verify_amr_deref_conservation_cpu (Strang and resb legs): the
 restriction at the top of RedistAndRefineMeshBlocks runs as a device kernel.
 
-Oracle: Layer 1 -- analytic (an exact identity) (conservative coarsening, Berger & Colella 1989;
-round-off gate from Higham 2002, eq. 4.4), see amr_deref_conservation.
+Oracle: Layer 1 -- analytic.  Exact identity: conservative coarsening (Berger & Colella
+1989), round-off gate from Higham 2002, eq. 4.4, see amr_deref_conservation.
 """
 
 import pytest
@@ -20,4 +20,8 @@ def rundir():
 
 
 def test_strang_split_deck(rundir):
-    dc.assert_conservative(rundir, [], "strang_gpu", True, 1100, 2)
+    dc.assert_conservative(rundir, [], "strang_gpu", "strang", 1100, 2)
+
+
+def test_resb_coupled_deck(rundir):
+    dc.assert_conservative(rundir, [], "resb_gpu", "resb", 1200, 2)
