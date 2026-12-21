@@ -322,7 +322,11 @@ void Driver::Initialize(Mesh *pmesh, ParameterInput *pin, Outputs *pout, bool re
   // #447: on a restart, tell a time-dependent user BC that this fill restores the ghosts
   // the uninterrupted run had at the dump (see ProblemGenerator::restart_ghost_fill)
   pmesh->pgen->restart_ghost_fill = res_flag;
-  InitBoundaryValuesAndPrimitives(pmesh);
+  if (res_flag) {
+    RestoreGhostsAndPrimitives(pmesh);
+  } else {
+    InitBoundaryValuesAndPrimitives(pmesh);
+  }
   pmesh->pgen->restart_ghost_fill = false;
 
   // #447: where in its step the uninterrupted run wrote the restart file (step record).
@@ -643,6 +647,30 @@ Real Driver::UpdateWallClock() {
   MPI_Bcast(&tnow, 1, MPI_DOUBLE, 0, MPI_COMM_WORLD);
 #endif
   return tnow;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn Driver::RestoreGhostsAndPrimitives()
+//! \brief #449: restart counterpart of InitBoundaryValuesAndPrimitives for hydro and MHD.
+
+void Driver::RestoreGhostsAndPrimitives(Mesh *pm) {
+  hydro::Hydro *phydro = pm->pmb_pack->phydro;
+  mhd::MHD *pmhd = pm->pmb_pack->pmhd;
+  if (pm->pmb_pack->pz4c != nullptr || pm->pmb_pack->pdyngr != nullptr ||
+      pm->pmb_pack->prad != nullptr) {
+    InitBoundaryValuesAndPrimitives(pm);
+    return;
+  }
+  if (phydro != nullptr) {
+    (void) phydro->RestrictU(this, 0);
+    (void) phydro->ConToPrim(this, 0);
+  }
+  if (pmhd != nullptr) {
+    (void) pmhd->RestrictU(this, 0);
+    (void) pmhd->RestrictB(this, 0);
+    (void) pmhd->ConToPrim(this, 0);
+  }
+  return;
 }
 
 //----------------------------------------------------------------------------------------
