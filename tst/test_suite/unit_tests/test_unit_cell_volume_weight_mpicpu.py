@@ -30,7 +30,7 @@ def test_run_mpi():
              f"PROBLEM=unit_tests/{base.NAME}", "-B", build_dir]), "CMake (MPI)"
         os.chdir(run_dir)
         assert testutils.run_command(["make", "-j", f"{os.cpu_count()}"]), "MPI build"
-        for leg in ("hydro_cyl", "mhd_rz_amr", "mhd_rz", "mhd_rz_iso", "hydro_cart"):
+        for leg in base.ALL_LEGS:
             deck = base.LEGS[leg]["deck"]
             base.clear(run_dir, deck)
             assert testutils.run_command(

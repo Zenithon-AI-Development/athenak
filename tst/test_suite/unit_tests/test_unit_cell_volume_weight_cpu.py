@@ -17,6 +17,11 @@ mass-weighted, density bins [0,1) [1,2) [2,3)) bin the same t = 0 state.  Legs:
     |du| (#423: the MHD L-infty read the_array[IEN+n] for the B components, which with
     no energy column skips B1, so L-infty came out max(drho, dm3, dbz)/N = 0.25/N, not
     dbr/N = 0.5/N).
+  * MHD (r,z) with eos = tabulated_3t (IONMIX Al table, nscalars = 1) and an energy
+    offset de = 0.75, the largest |du|, plus dbr = 0.5 (#445: OutputErrors chose the
+    energy column and the B offset from is_ideal, which is false for tabulated_3t
+    although it has an energy equation (nmhd = 5); the E error was dropped, B1..B3 sat
+    in slots 4..6 under shifted header names, and L-infty was dbr/N, not de/N).
 
 r_s lies on a cell face inside a MeshBlock (r_s = 0.75 in the annulus, 0.25 in the
 cylinder; 2 MeshBlocks along r), so the checks see how the volume is spread over the
@@ -28,7 +33,7 @@ phi direction).
 
 Oracle: Layer 1 -- analytic.  With V(a,b) = 1/2 (b^2 - a^2) dphi Lz (Cartesian:
 (b - a) Ly Lz), the exact values are
-  d_L1 = drho V(r1,r_s)/V(r1,r2),  M3_L1 = dm3,  B1_L1 = dbr,
+  d_L1 = drho V(r1,r_s)/V(r1,r2),  M3_L1 = dm3,  E_L1 = de,  B1_L1 = dbr,
   B3_L1 = dbz V(r1,r_s)/V(r1,r2),
   other L1 columns 0,  RMS-L1 = sqrt(sum L1^2),
   L-infty = max |du| / N (N cells; its pre-#405 definition max |du| dx1 dx2 dx3 / (Lx1 Lx2
@@ -71,7 +76,17 @@ LEGS = {
     "mhd_rz_iso": dict(deck=MHD_RZ, mhd=True, cyl=True, r1=0.0, r2=1.0, nx1=32,
                        lphi=2.0 * np.pi, nx2=1, lz=2.0, nx3=8, r_s=0.25, iso=True,
                        dbr=0.5),
+    # #445: tabulated 3T EOS (is_ideal = false, but nmhd = 5): the energy column must be
+    # present and hold de; B in slots 5..7.  de is the largest |du|, so L-infty = de/N.
+    "mhd_rz_tab3t": dict(deck=MHD_RZ, mhd=True, cyl=True, r1=0.0, r2=1.0, nx1=32,
+                         lphi=2.0 * np.pi, nx2=1, lz=2.0, nx3=8, r_s=0.25, tab3t=True,
+                         dbr=0.5, de=0.75),
 }
+# legs every runner (CPU, MPI, GPU) executes
+ALL_LEGS = ("hydro_cyl", "mhd_rz_amr", "mhd_rz", "mhd_rz_iso", "mhd_rz_tab3t",
+            "hydro_cart")
+EOS_TABLE = os.path.join("inputs", "ionmix", "al-imx-004.cn4")
+
 RHO_IN, RHO_OUT, DRHO, DM3, DBZ = 2.0, 0.5, 0.25, 0.125, 0.0625
 
 
@@ -86,6 +101,10 @@ def leg_args(leg):
     args = [] if p["cyl"] else ["coord/system=cartesian"]
     if p.get("iso"):
         args += ["mhd/eos=isothermal", f"problem/dbr={p['dbr']}"]
+    if p.get("tab3t"):
+        args += ["mhd/eos=tabulated_3t", "mhd/nscalars=1",
+                 f"mhd/eos_table={os.path.join(testutils._repo_root(), EOS_TABLE)}",
+                 f"problem/dbr={p['dbr']}", f"problem/de={p['de']}"]
     return args
 
 
@@ -103,20 +122,40 @@ def expected(leg):
     v_in = _vol(p, r1, r_s, p["lphi"], p["lz"])
     v_out = _vol(p, r_s, r2, p["lphi"], p["lz"])
     dbr = p.get("dbr", 0.0)
+    de = p.get("de", 0.0)
     if p["mhd"] and p.get("iso"):
         # isothermal: d M1 M2 M3 B1 B2 B3 (no energy column)
         l1 = [DRHO * v_in / vtot, 0.0, 0.0, DM3, dbr, 0.0, DBZ * v_in / vtot]
     elif p["mhd"]:
-        l1 = [DRHO * v_in / vtot, 0.0, 0.0, DM3, 0.0, dbr, 0.0, DBZ * v_in / vtot]
+        # ideal or tabulated_3t (both nmhd = 5): d M1 M2 M3 E B1 B2 B3
+        l1 = [DRHO * v_in / vtot, 0.0, 0.0, DM3, de, dbr, 0.0, DBZ * v_in / vtot]
     else:
         l1 = [DRHO * v_in / vtot, 0.0, 0.0, DM3, 0.0]
     # L-infty keeps its pre-#405 meaning: max |du| dx1*dx2*dx3 / (Lx1*Lx2*Lx3) = max|du|/N
     ncell = p["nx1"] * p["nx2"] * p["nx3"]
-    linf = max(DRHO, DM3, DBZ if p["mhd"] else 0.0, dbr) / ncell
+    linf = max(DRHO, DM3, DBZ if p["mhd"] else 0.0, dbr, de) / ncell
     rms = float(np.sqrt(np.sum(np.square(l1))))
     vol_pdf = np.array([0.0, v_out, 0.0, v_in, 0.0])
     mass_pdf = np.array([0.0, RHO_OUT * v_out, 0.0, RHO_IN * v_in, 0.0])
     return np.array(l1), rms, linf, vol_pdf, mass_pdf
+
+
+def expected_header(leg):
+    """Column names of the -errs.dat header: one name per written column (#445)."""
+    p = LEGS[leg]
+    names = ["d_L1", "M1_L1", "M2_L1", "M3_L1"]
+    if not p.get("iso"):
+        names.append("E_L1")
+    if p["mhd"]:
+        names += ["B1_L1", "B2_L1", "B3_L1"]
+    return ["Nx1", "Nx2", "Nx3", "Ncycle", "RMS-L1", "L-infty"] + names
+
+
+def read_header(path):
+    with open(path) as fh:
+        first = fh.readline()
+    assert first.startswith("#"), f"{path}: no header line"
+    return first[1:].split()
 
 
 def clear(run_dir, deck):
@@ -138,7 +177,10 @@ def check(run_dir, leg):
     """Compare the -errs.dat row and the pdf rows written in ``run_dir`` with ``leg``."""
     deck = LEGS[leg]["deck"]
     l1, rms, linf, vol_pdf, mass_pdf = expected(leg)
-    errs = np.loadtxt(os.path.join(run_dir, deck + "-errs.dat"), comments="#", ndmin=2)
+    errs_path = os.path.join(run_dir, deck + "-errs.dat")
+    assert read_header(errs_path) == expected_header(leg), (
+        f"{leg}: -errs.dat header {read_header(errs_path)}, want {expected_header(leg)}")
+    errs = np.loadtxt(errs_path, comments="#", ndmin=2)
     assert errs.shape[0] == 1, f"{leg}: expected one -errs.dat row, got {errs.shape[0]}"
     row = errs[0]
     got_l1 = row[6:]
@@ -180,6 +222,11 @@ def test_mhd_rz():
 def test_mhd_rz_isothermal():
     """Isothermal MHD: L-infty sees the B_r error (#423; it read IEN+n, past B1)."""
     _run_leg("mhd_rz_iso")
+
+
+def test_mhd_rz_tabulated_3t():
+    """tabulated_3t MHD: the E column is written, the B columns follow it (#445)."""
+    _run_leg("mhd_rz_tab3t")
 
 
 def test_hydro_cartesian():

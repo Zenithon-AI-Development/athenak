@@ -40,7 +40,7 @@ def test_run_gpu():
                                      "-B", build_dir]), "CMake (CUDA) configuration"
         os.chdir(run_dir)
         assert testutils.run_command(["make", "-j", f"{os.cpu_count()}"]), "CUDA build"
-        for leg in ("hydro_cyl", "mhd_rz_amr", "mhd_rz", "mhd_rz_iso", "hydro_cart"):
+        for leg in base.ALL_LEGS:
             deck = base.LEGS[leg]["deck"]
             base.clear(run_dir, deck)
             assert testutils.run_command(
