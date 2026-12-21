@@ -134,15 +134,17 @@ void RestartOutput::LoadOutputData(Mesh *pm) {
       if (wh) {
         Kokkos::deep_copy(Kokkos::subview(outarray_weint, Kokkos::ALL, n, Kokkos::ALL,
                                           Kokkos::ALL, Kokkos::ALL),
-                          Kokkos::subview(phydro->w0, std::make_pair(0,nmb), static_cast<int>(IEN),
-                                          Kokkos::ALL, Kokkos::ALL, Kokkos::ALL));
+                          Kokkos::subview(phydro->w0, std::make_pair(0,nmb),
+                                          static_cast<int>(IEN), Kokkos::ALL,
+                                          Kokkos::ALL, Kokkos::ALL));
         ++n;
       }
       if (wm) {
         Kokkos::deep_copy(Kokkos::subview(outarray_weint, Kokkos::ALL, n, Kokkos::ALL,
                                           Kokkos::ALL, Kokkos::ALL),
-                          Kokkos::subview(pmhd->w0, std::make_pair(0,nmb), static_cast<int>(IEN),
-                                          Kokkos::ALL, Kokkos::ALL, Kokkos::ALL));
+                          Kokkos::subview(pmhd->w0, std::make_pair(0,nmb),
+                                          static_cast<int>(IEN), Kokkos::ALL,
+                                          Kokkos::ALL, Kokkos::ALL));
       }
     }
   }

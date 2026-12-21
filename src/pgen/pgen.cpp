@@ -968,14 +968,16 @@ ProblemGenerator::ProblemGenerator(ParameterInput *pin, Mesh *pm, IOWrapper resf
     }
     int n = 0;
     if (weint_hyd) {
-      Kokkos::deep_copy(Kokkos::subview(phydro->w0, std::make_pair(0,nmb), static_cast<int>(IEN),
+      Kokkos::deep_copy(Kokkos::subview(phydro->w0, std::make_pair(0,nmb),
+                                        static_cast<int>(IEN),
                                         Kokkos::ALL, Kokkos::ALL, Kokkos::ALL),
                         Kokkos::subview(ccin, Kokkos::ALL, n, Kokkos::ALL, Kokkos::ALL,
                                         Kokkos::ALL));
       ++n;
     }
     if (weint_mhd) {
-      Kokkos::deep_copy(Kokkos::subview(pmhd->w0, std::make_pair(0,nmb), static_cast<int>(IEN),
+      Kokkos::deep_copy(Kokkos::subview(pmhd->w0, std::make_pair(0,nmb),
+                                        static_cast<int>(IEN),
                                         Kokkos::ALL, Kokkos::ALL, Kokkos::ALL),
                         Kokkos::subview(ccin, Kokkos::ALL, n, Kokkos::ALL, Kokkos::ALL,
                                         Kokkos::ALL));

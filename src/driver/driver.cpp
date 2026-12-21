@@ -322,6 +322,8 @@ void Driver::Initialize(Mesh *pmesh, ParameterInput *pin, Outputs *pout, bool re
   //---- Step 1.  Set conserved variables in ghost zones for all physics
   // #447: on a restart, tell a time-dependent user BC that this fill restores the ghosts
   // the uninterrupted run had at the dump (see ProblemGenerator::restart_ghost_fill)
+  // #449: hydro/MHD restarts keep the ghost zones the file holds (no refill, see
+  // RestoreGhostsAndPrimitives); packages that still refill them get the flag.
   pmesh->pgen->restart_ghost_fill = res_flag;
   if (res_flag) {
     RestoreGhostsAndPrimitives(pmesh);
@@ -345,13 +347,6 @@ void Driver::Initialize(Mesh *pmesh, ParameterInput *pin, Outputs *pout, bool re
     const int nchange = pmesh->pmr->nmb_created + pmesh->pmr->nmb_deleted;
     pmesh->pmr->AdaptiveMeshRefinement(this, pin);
     rst_mesh_changed = (pmesh->pmr->nmb_created + pmesh->pmr->nmb_deleted != nchange);
-  }
-  if (res_flag && pmesh->adaptive && global_variable::my_rank == 0) {
-    std::cout << "### WARNING: restart of an AMR run: the mesh, the AMR cycle counters "
-              << "and the post-dump AMR check are restored (#447), but ghost cells at "
-              << "coarse/fine faces are refilled differently from the uninterrupted run, "
-              << "so the restarted run is not the original one bit for bit (#449)"
-              << std::endl;
   }
 
   //---- Step 1b.  #395: warn if two-temperature anisotropic conduction (tabulated EOS)
@@ -661,9 +656,10 @@ Real Driver::UpdateWallClock() {
 //! before its ghosts are refilled), so the prolonged fine ghosts of the uninterrupted run
 //! depend on data the file does not hold.  The ghosts are stored per MeshBlock, so this
 //! holds for a restart on any number of ranks.
-//! Here only what the file does not hold is rebuilt: the restricted coarse arrays used
-//! by a (de)refinement before the next step (RestrictU/RestrictB, as the tasks of the
-//! last stage made them) and the primitives (ConsToPrim over all cells).  The primitive
+//! Here only what the file does not hold is rebuilt: the coarse arrays (RestrictU/
+//! RestrictB of the restored state; the next stage restricts again before it reads
+//! them, and a regrid restricts the current state first, #451) and the primitives
+//! (ConsToPrim over all cells).  The primitive
 //! internal energy is taken from the file when it holds it (rst_prim_energy): with an
 //! energy or temperature floor, ConsToPrim of the floored u0 does not return the
 //! floored w0(IEN) exactly (EquationOfState::RestartStoresPrimEnergy).
@@ -681,8 +677,8 @@ void Driver::RestoreGhostsAndPrimitives(Mesh *pm) {
   // w0(IEN) read from the file, kept over the recomputed one
   auto keep_eint = [pm](DvceArray5D<Real> &w0, DvceArray5D<Real> &saved, bool save) {
     if (!pm->rst_prim_energy) return;
-    auto w_e = Kokkos::subview(w0, Kokkos::ALL, static_cast<int>(IEN), Kokkos::ALL, Kokkos::ALL,
-                               Kokkos::ALL);
+    auto w_e = Kokkos::subview(w0, Kokkos::ALL, static_cast<int>(IEN), Kokkos::ALL,
+                               Kokkos::ALL, Kokkos::ALL);
     if (save) {
       Kokkos::realloc(saved, w0.extent_int(0), 1, w0.extent_int(2), w0.extent_int(3),
                       w0.extent_int(4));
