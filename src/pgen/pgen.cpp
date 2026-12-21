@@ -11,6 +11,7 @@
 #include <iostream>
 #include <string>
 #include <utility>
+#include <vector>
 #include <algorithm>
 #include <cstdio>
 
@@ -19,6 +20,7 @@
 #include "globals.hpp"
 #include "parameter_input.hpp"
 #include "mesh/mesh.hpp"
+#include "mesh/mesh_refinement.hpp"
 #include "eos/eos.hpp"
 #include "hydro/hydro.hpp"
 #include "mhd/mhd.hpp"
@@ -32,6 +34,16 @@
 #include "srcterms/turb_driver.hpp"
 #include "pgen.hpp"
 
+namespace {
+// #447: a broken record is found on the reading rank only, while the other ranks wait in
+// MPI_Bcast; abort the whole job instead of leaving them hanging
+[[noreturn]] void AbortBrokenRestartRecord() {
+#if MPI_PARALLEL_ENABLED
+  MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
+#endif
+  exit(EXIT_FAILURE);
+}
+}  // namespace
 
 //----------------------------------------------------------------------------------------
 // default constructor, calls pgen function.
@@ -242,6 +254,124 @@ ProblemGenerator::ProblemGenerator(ParameterInput *pin, Mesh *pm, IOWrapper resf
     }
     phed->SetRestartTallies(&rec[2],
                             global_variable::my_rank == 0 || single_file_per_rank);
+  }
+
+  // #447: the problem generator's record (magic number, count, values), written after
+  // the HED record by a pgen that enrolls user_rst_func.  Like the HED record it is
+  // optional: without the magic number the file position is restored and
+  // user_rst_found stays false; UserProblem(pin, true) decides whether it can go on.
+  {
+    Real hdr[2] = {0.0, 0.0};
+    int found = 0, nval = 0;
+    if (global_variable::my_rank == 0 || single_file_per_rank) {
+      IOWrapperSizeT pos = resfile.GetPosition(single_file_per_rank);
+      if (resfile.Read_Reals(&hdr[0], 2, single_file_per_rank) == 2 &&
+          hdr[0] == kUserRestartMagic) {
+        nval = static_cast<int>(hdr[1]);
+        if (nval < 0 || static_cast<Real>(nval) != hdr[1]) {
+          std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                    << std::endl << "problem generator record in restart file has a "
+                    << "bad count (" << hdr[1] << "), restart file is broken."
+                    << std::endl;
+          AbortBrokenRestartRecord();
+        }
+        found = 1;
+      } else {
+        resfile.Seek(pos, single_file_per_rank);
+      }
+    }
+#if MPI_PARALLEL_ENABLED
+    if (!single_file_per_rank) {
+      MPI_Bcast(&found, 1, MPI_INT, 0, MPI_COMM_WORLD);
+      MPI_Bcast(&nval, 1, MPI_INT, 0, MPI_COMM_WORLD);
+    }
+#endif
+    if (found) {
+      user_rst_data.assign(nval, 0.0);
+      if ((global_variable::my_rank == 0 || single_file_per_rank) && nval > 0) {
+        if (resfile.Read_Reals(user_rst_data.data(), nval, single_file_per_rank)
+            != static_cast<std::size_t>(nval)) {
+          std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                    << std::endl << "problem generator record in restart file is "
+                    << "short, restart file is broken." << std::endl;
+          AbortBrokenRestartRecord();
+        }
+      }
+#if MPI_PARALLEL_ENABLED
+      if (!single_file_per_rank && nval > 0) {
+        MPI_Bcast(user_rst_data.data(), nval*sizeof(Real), MPI_CHAR, 0, MPI_COMM_WORLD);
+      }
+#endif
+      user_rst_found = true;
+    }
+  }
+
+  // #447: the step record (restart.cpp), after the problem-generator record: magic,
+  // count, whether this cycle's NewTimeStep and AMR check are still to come (flags),
+  // PhysicsTimeStep and cfl_no at the dump, then (AMR runs) the per-MeshBlock cycles
+  // since the last (de)refinement.
+  // A file without it (written before #447) leaves rst_step_record false:
+  // Driver::Initialize then recomputes dt and skips the AMR check, as before.  A record
+  // whose AMR part does not match the refinement mode of the restarted run (adaptive on
+  // one side only) is used without it: the counters start from 0, with a WARNING.
+  {
+    constexpr int kFixed = 4;
+    Real hdr[2 + kFixed] = {0.0, 0.0, -1.0, -1.0, 0.0, 0.0};
+    int found = 0, ncyc_file = 0;
+    const bool amr = (pm->adaptive && pm->pmr != nullptr);
+    std::vector<Real> cyc(pm->nmb_total, 0.0);
+    if (global_variable::my_rank == 0 || single_file_per_rank) {
+      IOWrapperSizeT pos = resfile.GetPosition(single_file_per_rank);
+      if (resfile.Read_Reals(&hdr[0], 2, single_file_per_rank) == 2 &&
+          hdr[0] == Mesh::kStepRestartMagic) {
+        const int nval = static_cast<int>(hdr[1]);
+        ncyc_file = nval - kFixed;
+        if ((ncyc_file != 0 && ncyc_file != pm->nmb_total) ||
+            resfile.Read_Reals(&hdr[2], kFixed, single_file_per_rank) != kFixed ||
+            (ncyc_file > 0 &&
+             resfile.Read_Reals(cyc.data(), ncyc_file, single_file_per_rank)
+               != static_cast<std::size_t>(ncyc_file))) {
+          std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                    << std::endl << "step record in restart file has " << hdr[1]
+                    << " values (expected " << kFixed << " or " << kFixed + pm->nmb_total
+                    << "), restart file is broken." << std::endl;
+          AbortBrokenRestartRecord();
+        }
+        found = 1;
+      } else {
+        resfile.Seek(pos, single_file_per_rank);
+      }
+    }
+#if MPI_PARALLEL_ENABLED
+    if (!single_file_per_rank) {
+      MPI_Bcast(&found, 1, MPI_INT, 0, MPI_COMM_WORLD);
+      MPI_Bcast(&ncyc_file, 1, MPI_INT, 0, MPI_COMM_WORLD);
+      MPI_Bcast(&hdr[0], (2 + kFixed)*sizeof(Real), MPI_CHAR, 0, MPI_COMM_WORLD);
+      if (ncyc_file > 0) {
+        MPI_Bcast(cyc.data(), ncyc_file*sizeof(Real), MPI_CHAR, 0, MPI_COMM_WORLD);
+      }
+    }
+#endif
+    if (found) {
+      pm->rst_step_record = true;
+      pm->rst_newdt_pending = (hdr[2] != 0.0);
+      pm->rst_amr_check_pending = (hdr[3] != 0.0);
+      pm->rst_dt_phys = hdr[4];
+      pm->rst_cfl_no = hdr[5];
+      pm->ncycle_newdt = pm->ncycle - (pm->rst_newdt_pending ? 1 : 0);
+      pm->ncycle_amr_check = pm->ncycle - (pm->rst_amr_check_pending ? 1 : 0);
+    }
+    if (amr && found && ncyc_file > 0) {
+      for (int m=0; m<pm->nmb_total; ++m) {
+        pm->pmr->ncyc_since_ref(m) = static_cast<int>(cyc[m]);
+      }
+    } else if (amr && global_variable::my_rank == 0) {
+      std::cout << "### WARNING: restart file has no AMR cycle counters (written before "
+                << "#447, or by a run without adaptive refinement): the cycles since the "
+                << "last (de)refinement restart from 0 (no MeshBlock (de)refines for "
+                << "refinement_interval cycles), so the run is not the original one bit "
+                << "for bit." << std::endl;
+    }
   }
 
   // root process reads size of CC and FC data arrays from restart file

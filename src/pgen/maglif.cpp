@@ -64,6 +64,7 @@
 #include <iostream>
 #include <random>
 #include <string>
+#include <vector>
 
 #include "athena.hpp"
 #include "globals.hpp"
@@ -109,6 +110,16 @@ Real circ_t_ = 0.0;                  // circuit internal clock (tracks the MHD t
 Real v_load_last_ = 0.0;             // most recent load voltage fed to the circuit
 Real r_loss_ = 0.0;                  // loss resistor R_loss (constant; z3018 hook, B5)
 
+// #447: the drive time the outer-x1 ghosts were last filled at.  The BC runs at pm->time,
+// which is constant through a step, so at the end of a step the ghosts hold the drive at
+// that step's START time, and the next step's first stage reads them.  A restart must
+// refill them at this time, not at the restart time (see MagLIFBCs).
+Real t_fill_ = 0.0;
+// #447: restart record layout (MagLIFRestartRecord / UserProblem): version, mode id,
+// t_fill, circ_t, I, V_C, V_load, Faraday (flux, time, voltage, initialized).
+constexpr int kRstVersion = 1;
+constexpr int kRstSize = 11;
+
 // #192 outer-x1 inflow-guard state (set from <problem> at pgen time; read by MagLIFBCs).
 bool ox1_inflow_guard_ = false;
 Real ox1_vac_dn_ = 0.0;    // vacuum ghost density (code units)
@@ -137,7 +148,13 @@ void MagLIFBCs(Mesh *pm) {
   // pre-loop ghost fill, where pm->time == circ_t_).  Mode C first reduces the global
   // poloidal flux and differences it into the Faraday load voltage V_load = d(Phi)/dt
   // (the coupled feedback); mode B has no load feedback and skips the reduction.
-  if (circuit_mode_ && pm->time > circ_t_) {
+  // #447: on a restart, Driver::Initialize refills the ghosts the uninterrupted run held
+  // at the dump: the drive at t_fill_ (restored from the restart file), and the circuit
+  // is NOT advanced (its next step, over [circ_t_, pm->time], happens at the next step's
+  // first BC call, with the flux of the state at that point, as in the uninterrupted run)
+  const bool replay = pm->pgen->restart_ghost_fill;
+  const Real t_drive = replay ? t_fill_ : pm->time;
+  if (circuit_mode_ && !replay && pm->time > circ_t_) {
     Real v_load = 0.0;
     if (circuit_.mode == circuit::DriveMode::coupled_circuit) {
       Real flux = circuit::PoloidalFluxGlobal(pm);        // Phi at the current MHD state
@@ -171,9 +188,10 @@ void MagLIFBCs(Mesh *pm) {
   // (2) face-centred B: driven / nocurrent B_phi + outflow B_r, B_z (shared helper).
   // The boundary current is the prescribed waveform (mode A) or the circuit ODE's
   // integrated current (modes B/C, #236).
-  Real current = circuit_mode_ ? circuit_.Current() : drive_source_.Current(pm->time);
+  Real current = circuit_mode_ ? circuit_.Current() : drive_source_.Current(t_drive);
   Real mu0 = circuit_mode_ ? circuit_.mu0 : drive_source_.mu0;
   circuit::ApplyDriveBphiBC(pm, current, mu0, nocurrent_mode_);
+  t_fill_ = t_drive;
 
   // (3) #192 inflow guard (<problem> ox1_inflow_guard, default off): wherever the last
   // interior cell moves INWARD, replace the zero-gradient hydro ghosts of that column
@@ -208,6 +226,37 @@ void MagLIFBCs(Mesh *pm) {
       }
     });
   }
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn MagLIFModeId
+//! \brief #447: the current_mode as a number for the restart record.
+int MagLIFModeId() {
+  if (circuit_mode_) {
+    return (circuit_.mode == circuit::DriveMode::coupled_circuit) ? 3 : 2;
+  }
+  return nocurrent_mode_ ? 1 : 0;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn MagLIFRestartRecord
+//! \brief #447: the host state a restart needs to continue the uninterrupted run
+//! exactly (enrolled as user_rst_func, written into every restart file).  All of it is
+//! global (the circuit is advanced with the global flux), so every rank holds the same
+//! values.  Restored in UserProblem(pin, true).
+void MagLIFRestartRecord(Mesh *pm, std::vector<Real> &rec) {
+  rec.assign(kRstSize, 0.0);
+  rec[0]  = static_cast<Real>(kRstVersion);
+  rec[1]  = static_cast<Real>(MagLIFModeId());
+  rec[2]  = t_fill_;
+  rec[3]  = circ_t_;
+  rec[4]  = circuit_.Current();
+  rec[5]  = circuit_.CapVoltage();
+  rec[6]  = v_load_last_;
+  rec[7]  = faraday_.flux();
+  rec[8]  = faraday_.time();
+  rec[9]  = faraday_.voltage();
+  rec[10] = faraday_.initialized() ? 1.0 : 0.0;
 }
 }  // namespace
 
@@ -489,9 +538,8 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   // Mode A (driven / nocurrent) keeps the prescribed-current source; modes B/C (#236)
   // instead configure the voltage-driven lumped-element circuit (the coupled_liner
   // wiring promoted into this suite path).  Read before the restart return so a
-  // restarted run keeps the same drive; the circuit state itself restarts from rest at
-  // the restart time (ODE-state continuity across restarts is out of scope, as in
-  // coupled_liner).  Every mode-A deck takes the else branch below unchanged
+  // restarted run keeps the same drive; the circuit state itself is restored from the
+  // restart file below (#447).  Every mode-A deck takes the else branch below unchanged
   // (byte-identical reads in the same order).
   std::string mode = pin->GetOrAddString("problem", "current_mode", "driven");
   nocurrent_mode_ = (mode == "nocurrent");
@@ -531,7 +579,8 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
       std::string vfile = pin->GetOrAddString("problem", "voltage_file", "unset");
       circuit::ReadCurrentWaveform(vfile, circuit_.voltage_source);
     }
-    // Start the circuit (and its clock + flux monitor) from rest at the mesh time.
+    // Start the circuit (and its clock + flux monitor) from rest at the mesh time; a
+    // restart restores the saved state below (#447).
     circuit_.Reset(0.0, 0.0);
     faraday_.Reset();
     circ_t_ = pmy_mesh_->time;
@@ -545,6 +594,85 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     if (drive_source_.waveform == circuit::CurrentWaveform::tabulated) {
       std::string cfile = pin->GetOrAddString("problem", "current_file", "unset");
       circuit::ReadCurrentWaveform(cfile, drive_source_);
+    }
+    // ---- SI drive calibration (ADR-0010) ----
+    // When problem/current_si=true, convert the tabulated load trace from its faithful SI
+    // columns (time [ns], current [MA]) into code units via the factors fixed by <units>.
+    // Default false -> the trace is consumed in code units, so every pre-#174 tabulated
+    // input (and the analytic waveforms, whose i0/t_rise are code-unit) is unchanged.
+    // #447: done here, BEFORE the restart return, because the trace is re-read from the
+    // file on a restart too.  It used to sit after the return, so a restarted SI run
+    // drove the boundary with the raw MA numbers (x46 the current in the B1 units).
+    // Read without adding (DoesParameterExist), so the parameter dump in the outputs
+    // keeps its order: the GetOrAdd* of these keys stays where it was (below).
+    auto read_or = [pin](const std::string &blk, const std::string &key, Real dflt) {
+      return pin->DoesParameterExist(blk, key) ? pin->GetReal(blk, key) : dflt;
+    };
+    const bool cur_si = pin->DoesParameterExist("problem", "current_si") &&
+                        pin->GetBoolean("problem", "current_si");
+    if (cur_si && drive_source_.waveform == circuit::CurrentWaveform::tabulated) {
+      circuit::SiDriveUnits du = circuit::CalibrateSiDrive(
+          read_or("units", "length_cgs", 1.0), read_or("units", "density_cgs", 1.0),
+          read_or("units", "velocity_cgs", 1.0));
+      int ntab = static_cast<int>(drive_source_.t_tab.size());
+      for (int p = 0; p < ntab; ++p) {
+        drive_source_.t_tab[p] *= du.time_per_ns;
+        drive_source_.i_tab[p] *= du.current_per_ma;
+      }
+    }
+  }
+
+  // ---- #447: restart state ----
+  // Every restart file carries the record MagLIFRestartRecord fills: the time the
+  // outer ghosts were filled at (all modes) and the circuit ODE + Faraday monitor state
+  // (modes B/C).  A restart restores it, so the restarted run continues the
+  // uninterrupted one bit for bit.  A file without the record (written before #447):
+  //  * modes B/C: the circuit state is lost; continuing would restart the circuit from
+  //    rest at the restart time (a different, silently wrong run) -> FATAL;
+  //  * mode A: only the ghost time is lost; it is taken as time - dt (the start of the
+  //    step before the dump, to round-off, for a file written inside the step loop; a
+  //    file written by Finalize holds the next dt), so the run continues correctly but
+  //    is not guaranteed bitwise -> one WARNING.
+  user_rst_func = MagLIFRestartRecord;
+  t_fill_ = pmy_mesh_->time;
+  if (restart) {
+    const std::vector<Real> &rec = user_rst_data;
+    const bool have_rec = user_rst_found && static_cast<int>(rec.size()) == kRstSize &&
+                          rec[0] == static_cast<Real>(kRstVersion);
+    if (!have_rec && circuit_mode_) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                << std::endl << "maglif: the restart file has no maglif state record "
+                << "(written before #447, or by another problem generator), so the "
+                << "circuit state of problem/current_mode=" << mode << " is not known."
+                << "  Continuing would restart the circuit from rest; restart from a "
+                << "file written by this version." << std::endl;
+      exit(EXIT_FAILURE);
+    }
+    if (!have_rec) {
+      t_fill_ = pmy_mesh_->time - pmy_mesh_->dt;
+      if (global_variable::my_rank == 0) {
+        std::cout << "### WARNING: maglif: the restart file has no maglif state record "
+                  << "(written before #447, or with another record layout); the "
+                  << "boundary ghosts are refilled at "
+                  << "time - dt, so the restart may not reproduce the original run bit "
+                  << "for bit (#447)" << std::endl;
+      }
+    } else {
+      if (rec[1] != static_cast<Real>(MagLIFModeId())) {
+        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                  << std::endl << "maglif: problem/current_mode differs from the run "
+                  << "that wrote the restart file (mode id " << rec[1] << " in the "
+                  << "file, " << MagLIFModeId() << " now); a restart cannot change the "
+                  << "drive mode" << std::endl;
+        exit(EXIT_FAILURE);
+      }
+      t_fill_ = rec[2];
+      if (circuit_mode_) {
+        circ_t_ = rec[3];
+        circuit_.Reset(rec[4], rec[5]);
+        v_load_last_ = rec[6];
+        faraday_.Restore(rec[7], rec[8], rec[9], rec[10] != 0.0);
+      }
     }
   }
 
@@ -687,23 +815,9 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   Real u_rho = pin->GetOrAddReal("units", "density_cgs", 1.0);
   Real u_vel = pin->GetOrAddReal("units", "velocity_cgs", 1.0);
   Real u_prs = u_rho*u_vel*u_vel;                 // code pressure unit = rho*v^2
-
-  // ---- SI drive calibration (ADR-0010) ----
-  // When problem/current_si=true, convert the tabulated load trace from its faithful SI
-  // columns (time [ns], current [MA]) into code units via the factors fixed by <units>.
-  // Default false -> the trace is consumed in code units, so every pre-#174 tabulated
-  // input (and the analytic waveforms, whose i0/t_rise are code-unit) is unchanged.
-  // Converting here (after <units>, before i_init) means both the boundary drive and the
-  // IC-time current see the calibrated trace; mu0=1 is left untouched.
-  if (pin->GetOrAddBoolean("problem", "current_si", false) &&
-      drive_source_.waveform == circuit::CurrentWaveform::tabulated) {
-    circuit::SiDriveUnits du = circuit::CalibrateSiDrive(u_len, u_rho, u_vel);
-    int ntab = static_cast<int>(drive_source_.t_tab.size());
-    for (int p = 0; p < ntab; ++p) {
-      drive_source_.t_tab[p] *= du.time_per_ns;
-      drive_source_.i_tab[p] *= du.current_per_ma;
-    }
-  }
+  // (problem/current_si is applied above, before the restart return, #447; this read
+  // only keeps the key's place in the parameter dump unchanged)
+  (void) pin->GetOrAddBoolean("problem", "current_si", false);
 
   // ---- target geometry + state (<problem>; physical units, normalised by <units>) ----
   // r_rod > 0 selects the converging Richtmyer-Meshkov geometry (#119/[C2]): a dense

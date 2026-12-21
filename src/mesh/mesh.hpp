@@ -145,6 +145,17 @@ class Mesh {
   Real dt_max = 0.0;       // optional <time>/dt_max ceiling (0 = off); see NewTimeStep
   int ncycle;
   EventCounters ecounter;
+  // #447: the cycle at which NewTimeStep last set dt, and at which the AMR last checked
+  // the mesh (-1: never).  A restart file stores whether both are still to come at the
+  // dump (the step record, restart.cpp), so Driver::Initialize of the restarted run knows
+  // whether the file holds the dt of the step just taken (a dump inside the step loop:
+  // set the next dt, and check the AMR mesh as the uninterrupted run did after its
+  // outputs) or the next dt (a dump by Finalize: both done).  rst_* hold what was read.
+  int ncycle_newdt = -1, ncycle_amr_check = -1;
+  bool rst_step_record = false;
+  bool rst_newdt_pending = false, rst_amr_check_pending = false;
+  Real rst_dt_phys = 0.0, rst_cfl_no = 0.0;   // PhysicsTimeStep and cfl_no at the dump
+  static constexpr Real kStepRestartMagic = 447.4471;
 
   int nmb_packs_thisrank;                  // number of MBPacks on this rank
   MeshBlockPack* pmb_pack;                 // container for MeshBlocks on this rank
@@ -158,6 +169,8 @@ class Mesh {
   void PrintMeshDiagnostics();
   void WriteMeshStructure();
   void NewTimeStep(const Real tlim);
+  Real PhysicsTimeStep();                                  // #447; collective
+  void SetNewTimeStep(const Real tlim, const Real dt_phys);  // #447
   void AddCoordinatesAndPhysics(ParameterInput *pinput);
   BoundaryFlag GetBoundaryFlag(const std::string& input_string);
   std::string GetBoundaryString(BoundaryFlag input_flag);

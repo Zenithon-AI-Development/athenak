@@ -24,3 +24,22 @@ current. Build staged: A first (validate the pinch end-to-end), then C; B falls 
 
 **Rejected.** Hardwiring a single circuit model — the verification suite itself needs both prescribed-I
 and coupled-circuit, so the drive source must be pluggable.
+
+**Addendum (#447) — restarts.** The drive is host state outside the mesh arrays, so a restart
+must carry it. A problem generator enrolls `user_rst_func`; `restart.cpp` writes its record
+(magic number, count, values) after the HED record and the restart constructor reads it back
+before `UserProblem(pin, true)`. The maglif record holds the time the outer ghosts were last
+filled at (the BC runs at `pm->time`, so at the end of a step they hold the drive of that step's
+start) and, for modes B/C, the circuit ODE and Faraday monitor state. While `Driver::Initialize`
+fills the ghosts of a restarted run, `ProblemGenerator::restart_ghost_fill` is true: the BC
+refills them at the saved time and does not advance the circuit. A restart then continues the
+uninterrupted run bit for bit. A file without the record: modes B/C refuse (the circuit state is
+lost); mode A takes the ghost time as `time - dt` and warns. Every restart file also carries a
+step record (the cycles of the last `NewTimeStep` and AMR check, the physics time-step limit
+`Mesh::PhysicsTimeStep` and `cfl_number` at the dump, and the AMR cycle counters): a file
+written inside the step loop precedes that cycle's AMR check and `NewTimeStep`, which the
+restarted run then does, with the stored physics limit (the modules computed it before the
+operators that change u0 after the integrator, e.g. the Strang second halves, so it cannot be
+recomputed from the restored state); a file written by `Finalize` already holds the next dt,
+which the restart keeps. A changed `cfl_number`, or a mesh changed by the post-dump AMR check,
+falls back to recomputing dt. AMR restarts are still not bit-exact (coarse/fine ghosts, #449) and warn.

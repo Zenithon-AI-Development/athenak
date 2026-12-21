@@ -16,12 +16,14 @@
 #include <sstream>
 #include <string>
 #include <utility> // make_pair
+#include <vector>
 
 #include "athena.hpp"
 #include "coordinates/cell_locations.hpp"
 #include "geodesic-grid/geodesic_grid.hpp"
 #include "globals.hpp"
 #include "mesh/mesh.hpp"
+#include "mesh/mesh_refinement.hpp"
 #include "hydro/hydro.hpp"
 #include "mhd/mhd.hpp"
 #include "coordinates/adm.hpp"
@@ -30,6 +32,7 @@
 #include "radiation/radiation.hpp"
 #include "srcterms/hed_sources.hpp"
 #include "srcterms/turb_driver.hpp"
+#include "pgen/pgen.hpp"
 //#include "outputs.hpp"
 
 //----------------------------------------------------------------------------------------
@@ -215,7 +218,7 @@ void RestartOutput::WriteOutputFile(Mesh *pm, ParameterInput *pin) {
     out_params.last_time += out_params.dt;
   }
   pin->SetInteger(out_params.block_name, "file_number", out_params.file_number);
-  pin->SetReal(out_params.block_name, "last_time", out_params.last_time);
+  pin->SetRealExact(out_params.block_name, "last_time", out_params.last_time);
 
   // create string holding input parameters (copy of input file)
   std::stringstream ost;
@@ -274,6 +277,40 @@ void RestartOutput::WriteOutputFile(Mesh *pm, ParameterInput *pin) {
     hed_rec[1] = static_cast<Real>(hed::HEDSources::kNumRestartTallies);
     phed->GetRestartTallies(&hed_rec[2], !single_file_per_rank);
   }
+  // #447: the problem generator's record (host state identical on every rank): magic
+  // number, count, values.  Written after the HED record; absent if none is enrolled.
+  std::vector<Real> pgen_rec;
+  if (pm->pgen != nullptr && pm->pgen->user_rst_func != nullptr) {
+    std::vector<Real> vals;
+    (pm->pgen->user_rst_func)(pm, vals);
+    pgen_rec.push_back(ProblemGenerator::kUserRestartMagic);
+    pgen_rec.push_back(static_cast<Real>(vals.size()));
+    pgen_rec.insert(pgen_rec.end(), vals.begin(), vals.end());
+  }
+  // #447: the step record: magic number, count, whether this cycle's NewTimeStep and AMR
+  // check are still to come, PhysicsTimeStep and cfl_no, then (AMR only) each
+  // MeshBlock's cycles since its last (de)refinement (the same on every rank; a restart
+  // that zeroed them froze the mesh for refinement_interval cycles).  Written after the
+  // problem-generator record.
+  std::vector<Real> step_rec;
+  {
+    const bool amr = (pm->adaptive && pm->pmr != nullptr);
+    // the physics time-step limit is computed here, on every rank (collective)
+    const Real dt_phys = pm->PhysicsTimeStep();
+    step_rec.push_back(Mesh::kStepRestartMagic);
+    step_rec.push_back(static_cast<Real>(4 + (amr ? pm->nmb_total : 0)));
+    // 1 if this cycle's NewTimeStep / AMR check are still to come (a file written inside
+    // the step loop), 0 if done (as flags, exact in any precision)
+    step_rec.push_back(pm->ncycle_newdt < pm->ncycle ? 1.0 : 0.0);
+    step_rec.push_back(pm->ncycle_amr_check < pm->ncycle ? 1.0 : 0.0);
+    step_rec.push_back(dt_phys);
+    step_rec.push_back(pm->cfl_no);
+    if (amr) {
+      for (int m=0; m<pm->nmb_total; ++m) {
+        step_rec.push_back(static_cast<Real>(pm->pmr->ncyc_since_ref(m)));
+      }
+    }
+  }
   if (global_variable::my_rank == 0 || single_file_per_rank) {
     // store z4c information
     if (pz4c != nullptr) {
@@ -296,6 +333,14 @@ void RestartOutput::WriteOutputFile(Mesh *pm, ParameterInput *pin) {
     if (phed != nullptr) {
       resfile.Write_any_type(hed_rec, nhed*sizeof(Real), "byte", single_file_per_rank);
     }
+    // problem-generator record (#447)
+    if (!pgen_rec.empty()) {
+      resfile.Write_any_type(pgen_rec.data(), pgen_rec.size()*sizeof(Real), "byte",
+                             single_file_per_rank);
+    }
+    // step record (#447)
+    resfile.Write_any_type(step_rec.data(), step_rec.size()*sizeof(Real), "byte",
+                           single_file_per_rank);
   }
 
   //--- STEP 4.  All ranks write data over all MeshBlocks (5D arrays) in parallel
@@ -340,6 +385,8 @@ void RestartOutput::WriteOutputFile(Mesh *pm, ParameterInput *pin) {
   if (pz4c != nullptr) step3size += sizeof(Real);
   if (pturb != nullptr) step3size += sizeof(RNG_State);
   if (phed != nullptr) step3size += nhed*sizeof(Real);
+  step3size += pgen_rec.size()*sizeof(Real);
+  step3size += step_rec.size()*sizeof(Real);
 
   // write cell-centered variables in parallel
   IOWrapperSizeT offset_myrank = (step1size + step2size + step3size

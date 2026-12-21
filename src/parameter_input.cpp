@@ -39,6 +39,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -604,6 +605,37 @@ int ParameterInput::GetOrAddInteger(std::string block, std::string name, int def
   return ret;
 }
 
+namespace {
+//----------------------------------------------------------------------------------------
+//! \fn std::string RealToParamString(Real value)
+//! \brief #447: the text a Real is stored with in the ParameterInput, and so in the
+//! parameter dump of every output and restart file.  A restart rebuilds the
+//! ParameterInput from that dump and reads the value back with atof (GetReal), so the
+//! text must round-trip to the same Real.  The stream default (6 significant digits)
+//! does not: a default of 11604.518 came back as 11604.5, and a restarted run then
+//! differed from the uninterrupted one.  Use the shortest precision (6..max_digits10)
+//! that reads back exactly; a value that 6 digits already holds keeps its old text.
+//! Used for defaults (GetOrAddReal) and SetRealExact; SetReal keeps the 6-digit text.
+
+std::string RealToParamString(Real value) {
+  std::stringstream ss;
+  ss << value;
+  if (!(value == value) || static_cast<Real>(atof(ss.str().c_str())) == value) {
+    return ss.str();
+  }
+  for (int p = 7; p <= std::numeric_limits<Real>::max_digits10; ++p) {
+    std::stringstream sp;
+    sp.precision(p);
+    sp << value;
+    if (static_cast<Real>(atof(sp.str().c_str())) == value ||
+        p == std::numeric_limits<Real>::max_digits10) {
+      return sp.str();
+    }
+  }
+  return ss.str();
+}
+}  // namespace
+
 //----------------------------------------------------------------------------------------
 //! \fn Real ParameterInput::GetOrAddReal(std::string block, std::string name,
 //    Real def_value)
@@ -613,7 +645,6 @@ int ParameterInput::GetOrAddInteger(std::string block, std::string name, int def
 Real ParameterInput::GetOrAddReal(std::string block, std::string name, Real def_value) {
   InputBlock* pb;
   InputLine *pl;
-  std::stringstream ss_value;
   Real ret;
 
   Lock();
@@ -624,8 +655,8 @@ Real ParameterInput::GetOrAddReal(std::string block, std::string name, Real def_
     ret = static_cast<Real>(atof(val.c_str()));
   } else {
     pb = FindOrAddBlock(block);
-    ss_value << def_value;
-    AddParameter(pb, name, ss_value.str(), "# Default value added at run time");
+    AddParameter(pb, name, RealToParamString(def_value),
+                 "# Default value added at run time");
     ret = def_value;
   }
   Unlock();
@@ -721,6 +752,24 @@ Real ParameterInput::SetReal(std::string block, std::string name, Real value) {
   pb = FindOrAddBlock(block);
   ss_value << value;
   AddParameter(pb, name, ss_value.str(), "# Updated during run time");
+  Unlock();
+  return value;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn Real ParameterInput::SetRealExact(std::string block, std::string name, Real value)
+//! \brief #447: as SetReal, but stored with text that reads back exactly
+//! (RealToParamString).  For values that only a restart reads back (the outputs'
+//! last_time).  SetReal keeps the 6-digit text: problem generators set values with it
+//! (for example time/tlim in the linear-wave tests) that the same fresh run then reads
+//! back with GetReal, and their results are tied to that rounded value.
+
+Real ParameterInput::SetRealExact(std::string block, std::string name, Real value) {
+  InputBlock* pb;
+
+  Lock();
+  pb = FindOrAddBlock(block);
+  AddParameter(pb, name, RealToParamString(value), "# Updated during run time");
   Unlock();
   return value;
 }
