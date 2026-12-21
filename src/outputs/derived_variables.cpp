@@ -107,18 +107,12 @@ void BaseTypeOutput::ComputeDerivedVariable(std::string name, Mesh *pm) {
     }
   };
 
-  // temperature = pressure / density
-  if (name.compare("temperature") == 0) {
-    AllocDerived();
-    auto dv = derived_var;
-    auto &w0_ = (name.compare("hydro_wz") == 0)?
-      pm->pmb_pack->phydro->w0 : pm->pmb_pack->pmhd->w0;
-    par_for("temperature", DevExeSpace(), 0, (nmb-1), ks, ke, js, je, is, ie,
-    KOKKOS_LAMBDA(int m, int k, int j, int i) {
-      dv(m,i_dv,k,j,i) = (w0_(m,IEN,k,j,i+1) / w0_(m,IDN,k,j,i-1));
-    });
-    i_dv += 1; // increment derived variable index
-  }
+  // #435: the former 'temperature' branch was removed.  'temperature' is not an output
+  // variable choice (var_choice in outputs.hpp), so it was reachable only through an
+  // unvalidated pdf variable_2, where it overwrote the derived slot of variable and
+  // loaded no pdf field, and it computed w0(IEN,i+1)/w0(IDN,i-1) (neighbouring cells,
+  // e/rho rather than (gamma-1)e/rho, MHD state even for Hydro).  variable_2 is now
+  // validated.
 
   // z-component of vorticity.
   // Not computed in ghost zones since requires derivative
@@ -536,7 +530,9 @@ void BaseTypeOutput::ComputeDerivedVariable(std::string name, Mesh *pm) {
       Real mx = u0_(m,IVX,k,j,i);
       Real my = u0_(m,IVY,k,j,i);
       Real mz = u0_(m,IVZ,k,j,i);
-      Real eint = u0_(m,IEN,k,j,i); // eint = P/(gamma-1)
+      // total energy density E = u0(IEN) (needs an energy equation: checked at
+      // construction, #435); the name 'eint' is kept from upstream
+      Real eint = u0_(m,IEN,k,j,i);
       Real Bx = bcc(m,IBX,k,j,i);
       Real By = bcc(m,IBY,k,j,i);
       Real Bz = bcc(m,IBZ,k,j,i);
@@ -573,7 +569,7 @@ void BaseTypeOutput::ComputeDerivedVariable(std::string name, Mesh *pm) {
       dv(m,26,k,j,i) = mz*Bx/rho;
       dv(m,27,k,j,i) = mz*By/rho;
       dv(m,28,k,j,i) = mz*Bz/rho;
-      // rho * v_i * T = m_i * P / rho = m_i * P/rho / (gamma-1)
+      // v_i * E = m_i * E / rho
       dv(m,29,k,j,i) = mx*eint/rho;
       dv(m,30,k,j,i) = my*eint/rho;
       dv(m,31,k,j,i) = mz*eint/rho;
@@ -622,7 +618,9 @@ void BaseTypeOutput::ComputeDerivedVariable(std::string name, Mesh *pm) {
       Real mx = u0_(m,IVX,k,j,i);
       Real my = u0_(m,IVY,k,j,i);
       Real mz = u0_(m,IVZ,k,j,i);
-      Real eint = u0_(m,IEN,k,j,i); // eint = P/(gamma-1)
+      // total energy density E = u0(IEN) (needs an energy equation: checked at
+      // construction, #435); the name 'eint' is kept from upstream
+      Real eint = u0_(m,IEN,k,j,i);
       // state variables
       dv(m,0,k,j,i) = rho;
       dv(m,1,k,j,i) = mx;
@@ -636,7 +634,7 @@ void BaseTypeOutput::ComputeDerivedVariable(std::string name, Mesh *pm) {
       dv(m,8,k,j,i) = my*my/rho;
       dv(m,9,k,j,i) = my*mz/rho;
       dv(m,10,k,j,i) = mz*mz/rho;
-      // rho * v_i * T = m_i * P / rho = m_i * P/rho / (gamma-1)
+      // v_i * E = m_i * E / rho
       dv(m,11,k,j,i) = mx*eint/rho;
       dv(m,12,k,j,i) = my*eint/rho;
       dv(m,13,k,j,i) = mz*eint/rho;

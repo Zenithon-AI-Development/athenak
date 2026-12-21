@@ -55,6 +55,15 @@ SourceTerms::SourceTerms(std::string block, MeshBlockPack *pp, ParameterInput *p
   // (2) Optically thin ISM cooling
   if (ism_cooling) {
     hrate = pin->GetReal(block, "hrate");
+    // #435: the cooling curve is in CGS (T in K, Lambda in erg cm^3/s), so the code-unit
+    // conversions read pmy_pack->punit, which exists only with a <units> block (it was
+    // dereferenced as a null pointer on the first step).  rel_cooling is unit-free.
+    if (pmy_pack->punit == nullptr) {
+      std::cout << "### FATAL ERROR in "<< __FILE__ <<" at line " << __LINE__ << std::endl
+                << "<" << block << "> ism_cooling needs a <units> block (the ISM cooling"
+                << " function converts T, rho and Lambda to CGS) (#435)" << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
   }
 
   // (3) optically thin relativistic cooling
