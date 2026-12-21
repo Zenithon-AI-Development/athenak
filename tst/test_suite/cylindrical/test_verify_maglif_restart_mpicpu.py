@@ -63,3 +63,24 @@ def test_final_dump_np4(rundir):
     mr.final_dump_round_trip(rundir, NP4, mr.CIRCUIT_DECK, "circ_fin_np4",
                              mr.CIRCUIT_ARGS + ["problem/current_mode=coupled_circuit"],
                              mr.CIRCUIT_CYCLES)
+
+
+@pytest.mark.parametrize("launcher", [NP1, NP4], ids=["np1", "np4"])
+def test_amr_mode_a(rundir, launcher):
+    """#449: the (r,z) AMR deck, the post-dump AMR check derefines (cycle 800)."""
+    mr.round_trip(rundir, launcher, mr.AMR_DECK, f"amr_np{launcher[2]}", [],
+                  mr.AMR_DEREF_CYCLES)
+
+
+def test_amr_strang_np4(rundir):
+    """#449 + #451: AMR with the Strang matter-radiation stack on 4 ranks."""
+    mr.round_trip(rundir, NP4, mr.strang_amr_deck(rundir), "amr_strang_np4", [],
+                  mr.AMR_STRANG_CYCLES)
+
+
+def test_amr_rank_change(rundir):
+    """#449: a file written on 1 rank restarted on 4 ranks: the ghost zones are stored
+    per MeshBlock, so the restarted run continues the 1-rank run bit for bit (cycle
+    lines and final state; history sums over ranks are added in another order)."""
+    mr.round_trip(rundir, NP1, mr.AMR_DECK, "amr_np1to4", [], mr.AMR_DEREF_CYCLES,
+                  launcher_rest=NP4)

@@ -60,6 +60,34 @@ SMR_CYCLES = (60, 30)
 STRANG_DECK = os.path.join(REPO, "tst", "inputs", "maglif_smoke.athinput")
 STRANG_CYCLES = (40, 20)
 
+# The (r,z) AMR liner deck (2 levels, adaptive; mode A, constant current), #449.  A restart
+# keeps the ghost zones of the file (at coarse/fine faces the uninterrupted run's
+# prolonged ghosts depend on the coarse neighbour's ghosts of the previous stage, which a
+# refill cannot rebuild) and the floored w0(IEN) (the pressure floor fires in this deck).
+# Dumped at cycle 100 (no regrid for 60 cycles after) and at cycle 800 (the AMR check
+# right after the dump derefines 4 MeshBlocks into 1, twice).
+AMR_DECK = os.path.join(REPO, "tst", "inputs", "maglif_rz_amr.athinput")
+AMR_CYCLES = (100, 60)
+AMR_DEREF_CYCLES = (800, 40)
+
+
+def strang_amr_deck(rundir):
+    """The AMR deck with the Strang matter-radiation stack of maglif_smoke (#451): the
+    post-dump AMR check of cycle 737 derefines MeshBlocks whose u0 the Strang second
+    halves changed after the last restriction."""
+    import test_suite.cylindrical.amr_deref_conservation as dc
+    with open(AMR_DECK) as f:
+        text = f.read()
+    anchor = "pfloor      = 1.0e-6"
+    assert anchor in text
+    path = os.path.join(rundir, "rst449_amr_strang_src.athinput")
+    with open(path, "w") as f:
+        f.write(text.replace(anchor, anchor + "\n" + dc.STRANG_STACK, 1))
+    return path
+
+
+AMR_STRANG_CYCLES = (737, 30)
+
 # restart header after "<par_end>\n": nmb_total, root_level (int), RegionSize (9 Real),
 # mesh_indcs, mb_indcs (RegionIndcs: 19 int each), then time, dt, ...
 _HDR_SIZE = (10, 4 + 4, 9 * 8, 2 * 19 * 4)
@@ -163,14 +191,20 @@ def _hst_rows(path):
     return rows
 
 
-def round_trip(rundir, launcher, src_deck, tag, args, cycles, per_rank=0):
+def round_trip(rundir, launcher, src_deck, tag, args, cycles, per_rank=0,
+               launcher_rest=None):
     """Full run to N+K with a dump at N, restart from N to N+K; assert bitwise equal.
 
     launcher: the command prefix ([] or ["mpirun", "-np", "4"]).  per_rank: number of
     ranks writing one restart file each (single_file_per_rank), 0 for a shared file.
+    launcher_rest: the prefix of the restarted run when it differs (#449: a restart on
+    another number of ranks); the history rows are then not compared (their sums over
+    ranks are added in another order), the cycle lines and the final state are.
     Returns a dict of the numbers a caller may check further (n_rows: history rows
     compared).
     """
+    if launcher_rest is None:
+        launcher_rest = launcher
     n, k = cycles
     deck = _deck(src_deck, rundir, tag, n, per_rank > 0)
     ranks = list(range(per_rank)) if per_rank else [None]
@@ -185,7 +219,7 @@ def round_trip(rundir, launcher, src_deck, tag, args, cycles, per_rank=0):
     assert ok, f"[{tag}] uninterrupted run failed:\n{out_full[-3000:]}"
     dump = os.path.relpath(_rst_path(rundir, full, 1, ranks[0]), rundir)
     assert os.path.isfile(os.path.join(rundir, dump)), f"[{tag}] no dump at cycle {n}"
-    ok, out_rest = _run(rundir, launcher + ["./athena", "-r", dump] + common
+    ok, out_rest = _run(rundir, launcher_rest + ["./athena", "-r", dump] + common
                         + [f"job/basename={rest}"], f"{rest}.log")
     assert ok, f"[{tag}] restarted run failed:\n{out_rest[-3000:]}"
 
@@ -206,6 +240,8 @@ def round_trip(rundir, launcher, src_deck, tag, args, cycles, per_rank=0):
     # history rows after the restart (both runs write the same output times)
     rf = _hst_rows(os.path.join(rundir, f"{full}.user.hst"))
     rr = _hst_rows(os.path.join(rundir, f"{rest}.user.hst"))
+    if launcher_rest != launcher:
+        return {"n_rows": 0, "out_full": out_full, "out_rest": out_rest}
     for t, row in rr.items():
         assert rf.get(t) == row, f"[{tag}] history row at t={t}: {row} != {rf.get(t)}"
     return {"n_rows": len(rr), "out_full": out_full, "out_rest": out_rest}
@@ -243,6 +279,7 @@ LEGACY_DIR = os.path.join(REPO, "tst", "inputs", "rst447_legacy")
 LEGACY_PGEN_WARNING = "the restart file has no maglif state record"
 LEGACY_PGEN_FATAL = "is not known"
 LEGACY_AMR_WARNING = "restart file has no AMR cycle counters"
+LEGACY_W0_WARNING = "restart file has no primitive internal energy w0"
 
 
 def legacy_restart(rundir, launcher, name, extra_cycles=20):
