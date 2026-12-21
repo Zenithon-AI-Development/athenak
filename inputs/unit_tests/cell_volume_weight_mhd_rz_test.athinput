@@ -52,6 +52,10 @@ reconstruct = plm
 rsolver     = hlld
 gamma       = 1.6666666666666667
 iso_sound_speed = 1.0    # used only by the isothermal leg (mhd/eos=isothermal, #423)
+nscalars    = 0          # the tabulated_3t leg sets 1 (scalar 0 carries e_ele, #445)
+eos_table   = inputs/ionmix/al-imx-004.cn4   # tabulated_3t leg only (#445); the test
+                                             # passes the absolute path
+eos_mass_per_ion = 4.4804e-23   # Al ion mass [g] (26.98 u); tabulated_3t leg only
 
 <problem>
 r_s     = 0.25           # face between cells 7 and 8, inside the first MeshBlock
@@ -63,6 +67,7 @@ drho    = 0.25
 dm3     = 0.125
 dbz     = 0.0625         # |B_z0 - B_z1| for r < r_s
 dbr     = 0.0            # |B_r0 - B_r1| everywhere; the isothermal leg sets 0.5 (#423)
+de      = 0.0            # |E0 - E1| everywhere; the tabulated_3t leg sets 0.75 (#445)
 
 <output1>
 file_type     = pdf

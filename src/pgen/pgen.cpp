@@ -973,7 +973,9 @@ void ProblemGenerator::OutputErrors(ParameterInput *pin, Mesh *pm) {
   if (pmbp->phydro != nullptr) {
     nvars = pmbp->phydro->nhydro;
 
-    auto &is_ideal_ = pmbp->phydro->peos->eos_data.is_ideal;
+    // #445: the energy column exists whenever the fluid has an energy equation
+    // (nhydro = 5), independent of which EOS closes it
+    const bool has_energy_ = (pmbp->phydro->nhydro == 5);
     auto &u0_ = pmbp->phydro->u0;
     auto &u1_ = pmbp->phydro->u1;
 
@@ -1013,7 +1015,7 @@ void ProblemGenerator::OutputErrors(ParameterInput *pin, Mesh *pm) {
       max_err = fmax(max_err, wmax*evars.the_array[IM2]);
       evars.the_array[IM3] = vol*fabs(u0_(m,IM3,k,j,i) - u1_(m,IM3,k,j,i));
       max_err = fmax(max_err, wmax*evars.the_array[IM3]);
-      if (is_ideal_) {
+      if (has_energy_) {
         evars.the_array[IEN] = vol*fabs(u0_(m,IEN,k,j,i) - u1_(m,IEN,k,j,i));
         max_err = fmax(max_err, wmax*evars.the_array[IEN]);
       }
@@ -1037,14 +1039,11 @@ void ProblemGenerator::OutputErrors(ParameterInput *pin, Mesh *pm) {
   // compute errors for MHD  -------------------------------------------------------------
   if (pmbp->pmhd != nullptr) {
     nvars = pmbp->pmhd->nmhd + 3;  // include 3-compts of cell-centered B in errors
-    auto &is_ideal_ = pmbp->pmhd->peos->eos_data.is_ideal;
-
-    int bindx;
-    if (is_ideal_) {
-      bindx = 5;
-    } else {
-      bindx = 4;
-    }
+    // #445: the energy column (and so the B offset) follows the energy equation
+    // (nmhd = 5: ideal, tabulated_3t, ...; nmhd = 4: isothermal), not eos_data.is_ideal,
+    // which is false for tabulated_3t although it evolves the total energy
+    const bool has_energy_ = (pmbp->pmhd->nmhd == 5);
+    const int bindx = pmbp->pmhd->nmhd;
 
     auto &u0_ = pmbp->pmhd->u0;
     auto &u1_ = pmbp->pmhd->u1;
@@ -1087,7 +1086,7 @@ void ProblemGenerator::OutputErrors(ParameterInput *pin, Mesh *pm) {
       max_err = fmax(max_err, wmax*evars.the_array[IM2]);
       evars.the_array[IM3] = vol*fabs(u0_(m,IM3,k,j,i) - u1_(m,IM3,k,j,i));
       max_err = fmax(max_err, wmax*evars.the_array[IM3]);
-      if (is_ideal_) {
+      if (has_energy_) {
         evars.the_array[IEN] = vol*fabs(u0_(m,IEN,k,j,i) - u1_(m,IEN,k,j,i));
         max_err = fmax(max_err, wmax*evars.the_array[IEN]);
       }
@@ -1171,13 +1170,13 @@ void ProblemGenerator::OutputErrors(ParameterInput *pin, Mesh *pm) {
       std::fprintf(pfile, "# Nx1  Nx2  Nx3   Ncycle   RMS-L1       L-infty       ");
       if (pmbp->phydro != nullptr) {
         std::fprintf(pfile,"d_L1          M1_L1         M2_L1         M3_L1         ");
-        if (pmbp->phydro->peos->eos_data.is_ideal) {
+        if (pmbp->phydro->nhydro == 5) {
           std::fprintf(pfile,"E_L1          ");
         }
       }
       if (pmbp->pmhd != nullptr) {
         std::fprintf(pfile,"d_L1          M1_L1         M2_L1         M3_L1         ");
-        if (pmbp->pmhd->peos->eos_data.is_ideal) {
+        if (pmbp->pmhd->nmhd == 5) {
           std::fprintf(pfile,"E_L1          ");
         }
         std::fprintf(pfile,"B1_L1         B2_L1         B3_L1");

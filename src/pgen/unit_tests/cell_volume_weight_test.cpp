@@ -18,12 +18,15 @@
 //   u1 (the "reference" OutputErrors subtracts): u0 with
 //       rho -= drho      where r < r_s,
 //       M3  += dm3       everywhere,
+//       E   += de       everywhere (when there is an energy equation; #445),
 //       MHD: B_z += dbz  on both x3 faces of the cells with r < r_s,
 //            B_r += dbr  on every x1 face (so |dB_r| = dbr in every cell; #423).
-//   With an isothermal EOS there is no energy: E is not set and has no column.
-// So |u0 - u1| is drho [r < r_s], dm3 [all], dbr [all], dbz [r < r_s], 0 otherwise; with
-// V(a,b) = 1/2 (b^2 - a^2) dphi Lz the exact L1 norms are
-//   d_L1 = drho V(r1,r_s)/V(r1,r2),  M3_L1 = dm3,  B1_L1 = dbr,
+//   With an isothermal EOS there is no energy: E is not set and has no column.  The
+//   energy column exists whenever the fluid has an energy equation (nhydro/nmhd = 5),
+//   which includes eos = tabulated_3t (is_ideal = false, nmhd = 5; #445).
+// So |u0 - u1| is drho [r < r_s], dm3 [all], de [all], dbr [all], dbz [r < r_s], 0
+// otherwise; with V(a,b) = 1/2 (b^2 - a^2) dphi Lz the exact L1 norms are
+//   d_L1 = drho V(r1,r_s)/V(r1,r2),  M3_L1 = dm3,  E_L1 = de,  B1_L1 = dbr,
 //   B3_L1 = dbz V(r1,r_s)/V(r1,r2),
 // and every other column 0 (Cartesian: the same with V(a,b) = (b-a) Ly Lz).
 // r_s must lie on a cell face for these to be exact (the deck puts it there).
@@ -55,6 +58,7 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   const Real dm3     = pin->GetReal("problem", "dm3");
   const Real dbz     = pin->GetOrAddReal("problem", "dbz", 0.0);
   const Real dbr     = pin->GetOrAddReal("problem", "dbr", 0.0);
+  const Real de      = pin->GetOrAddReal("problem", "de", 0.0);
 
   const bool is_mhd = (pmbp->pmhd != nullptr);
   if (!is_mhd && pmbp->phydro == nullptr) {
@@ -62,8 +66,8 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
               << "cell_volume_weight_test needs a <hydro> or <mhd> block" << std::endl;
     exit(EXIT_FAILURE);
   }
-  const bool ideal = is_mhd ? pmbp->pmhd->peos->eos_data.is_ideal
-                            : pmbp->phydro->peos->eos_data.is_ideal;
+  // energy equation present: nmhd/nhydro = 5 (ideal and tabulated_3t; not isothermal)
+  const bool has_e = is_mhd ? (pmbp->pmhd->nmhd == 5) : (pmbp->phydro->nhydro == 5);
   auto u0 = is_mhd ? pmbp->pmhd->u0 : pmbp->phydro->u0;
   auto u1 = is_mhd ? pmbp->pmhd->u1 : pmbp->phydro->u1;
   Kokkos::deep_copy(u0, 0.0);
@@ -79,12 +83,12 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     Real r = CellCenterX(i - is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
     bool inner = (r < r_s);
     u0(m,IDN,k,j,i) = inner ? rho_in : rho_out;
-    if (ideal) u0(m,IEN,k,j,i) = e0 + 0.5*bz0*bz0;
+    if (has_e) u0(m,IEN,k,j,i) = e0 + 0.5*bz0*bz0;
     u1(m,IDN,k,j,i) = u0(m,IDN,k,j,i) - (inner ? drho : 0.0);
     u1(m,IM1,k,j,i) = 0.0;
     u1(m,IM2,k,j,i) = 0.0;
     u1(m,IM3,k,j,i) = dm3;
-    if (ideal) u1(m,IEN,k,j,i) = u0(m,IEN,k,j,i);
+    if (has_e) u1(m,IEN,k,j,i) = u0(m,IEN,k,j,i) + de;
   });
 
   if (is_mhd) {
