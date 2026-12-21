@@ -200,3 +200,65 @@ next to the axis (the `cyl_field_loop_rz_amr` swirl; MagLIF decks with B_z only 
 J_r B_z spins the plasma up). Decks with v_phi = 0 everywhere keep their interior
 values; their v_phi ghosts become -0.0 instead of +0.0. `reflect` is unchanged (only v_r
 odd).
+
+## Addendum (#409): physical BCs of the hydro/MHD state on the coarse level, and the fine BCs after the prolongation
+
+**Finding.** The (r,phi) AMR field-loop deck gave different results on 1 and 4 MPI ranks
+from its first de-refinement on. The cause was not cylindrical arithmetic. Two ghost
+fills at the corners where a physical face (here the outflow r faces) meets a
+coarse/fine face read values that nothing had written in this stage:
+
+1. The min-mod slope of the coarse cell next to a physical face reads the coarse ghost
+   across that face (`coarse_u0`, `coarse_b0`). Restriction and the neighbour exchange do
+   not fill it, and the #309 fix covered only the axis. After a regrid the coarse arrays
+   are reused memory, so the slope, and the prolonged fine ghosts, depended on which
+   block had used that memory before: on 1 and 4 ranks these differ.
+2. `ApplyPhysicalBCs` ran before `Prolongate` (also filed as #428). A fine ghost where the physical face meets
+   the coarse/fine face is a copy (or mirror) of the fine ghost next to it, which the
+   prolongation writes only afterwards; so the corner held a copy of the previous
+   stage's value, and right after a regrid a copy of reused memory.
+
+The corner ghosts feed the upwind EMF and the fluxes next to the corner. The 1-vs-4-rank
+difference one step after the first de-refinement was up to 1e-3 relative in those
+cells; it then spread. The Cartesian AMR decks in the suite are periodic and never had it.
+
+**Decision.** Use the Athena++ order (`BoundaryValues::ProlongateBoundaries`: physical
+BCs on the coarse level, then the prolongation, then the physical BCs on the fine level;
+Stone et al. 2020, ApJS 249, 4):
+
+- `Hydro::Prolongate` and `MHD::Prolongate` apply `HydroBCs` / `BFieldBCs` to the coarse
+  arrays (`coarse = true`: the same BC kernels with the coarse indices) after
+  `FillCoarseInBndry*` and before the prolongation;
+- after the prolongation they apply the fine physical BCs again (`ApplyPhysicalBCs`,
+  user BCs included).
+
+A user BC on the coarse level is applied as outflow (zero gradient): the user function
+only knows the fine arrays, and zero gradient is the generic first-order choice. Only the
+slope of the coarse cell next to that face uses it. Uniform grids and strictly periodic
+meshes are unchanged (byte-identical); multilevel runs with physical faces change in the
+cells near the corners where a coarse/fine face meets a physical face. The #309 axis
+parity is the axis case of rule 1 (`AxisParityCoarseCC/FC` still run inside the
+prolongation and give the same values).
+
+Consequences and limits:
+- The fine physical BCs, user BCs included, now run twice per stage on a multilevel mesh
+  with physical faces (four times with ion-neutral, where both modules call the user
+  function). The user BCs in the repository are idempotent within a step (the MagLIF and
+  coupled-liner circuit steps are guarded by `pm->time > circ_t_`; driven_pinch only
+  evaluates I(t)). A user BC that keeps state or draws random numbers must guard itself
+  the same way.
+- With `meshblock/nx1 < 2*nghost` (coarse block narrower than ng) the coarse reflect and
+  axis mirrors read past the opposite active edge, as they would on the fine level of a
+  block narrower than ng; such blocks are not used in practice.
+- The radiation intensity had the same two defects; it is fixed the same way in #441 (#432).
+
+**Tests.** `test_unit_state_coarse_bc_cpu.py` / `_mpicpu.py` (read-back of the coarse
+ghosts, the prolonged ghosts and the corner ghosts after the production refresh, MHD and
+Hydro, 2D and 3D) and `test_verify_amr_hist_max_mpicpu.py` (the (r,phi) AMR deck is now
+bit-identical on 1 and 4 ranks over the whole run, de-refinements included, with 17
+significant digits; and a Cartesian AMR deck with outflow faces, which on main differed
+on 1 and 4 ranks from history row 36). Not covered by a test: the other BC types on the
+coarse level (reflect, inflow, diode, vacuum, user), the (r,z) mode and
+`prolong_primitives`; they use the same kernels as the fine level with the coarse
+indices. The (r,z) field-loop deck (axis and reflect r faces, no de-refinement in its
+run) is bit-identical on 1 and 4 ranks both before and after the change.

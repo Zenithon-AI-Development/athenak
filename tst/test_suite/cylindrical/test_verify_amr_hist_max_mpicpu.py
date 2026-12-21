@@ -24,12 +24,18 @@ same solution bit for bit (see below):
      two ranks, which the test cannot see from the reduced column: the red evidence is
      the run before the fix (every compared row of the Cartesian case and 48 of 48 rows
      of the (r,phi) divb-gface column differ, docs/verification.md).
-Compared rows: the Cartesian run is bit-identical on 1 and 4 ranks over the whole run,
-so every row is compared.  The (r,phi) run is bit-identical up to its first
-DE-refinement and differs at round-off after it (the 4-rank run then restricts children
-that sit on other ranks; #409), so its rows are
-compared up to the row before the first drop of nmb.  The history is written every
-0.002 (about one step), so that row is the last step before the de-refinement.
+Compared rows: the runs are bit-identical on 1 and 4 ranks over the whole run, so every
+row is compared, and every history column except the SUM columns (mass: reduction-order
+round-off, gated to 1e-14) must be bit-identical, written with 17 significant digits.
+The (r,phi) case and a Cartesian case with outflow faces (#409) must de-refine at least
+once in the run.  Before #409 the (r,phi) run
+differed from the first de-refinement on (by 1e-3 relative in the cells next to the
+corners where its outflow r faces meet a coarse/fine face, then everywhere): the
+prolongation read a coarse ghost across the physical face that nothing wrote (after the
+regrid it held whatever the reused memory held, which depends on the rank layout), and
+the fine ghosts at those corners were copied before the prolongation wrote their source.
+The periodic Cartesian deck never had the problem; with outflow faces it differed on
+main from history row 36 (t = 0.072).
 
 Oracle: Layer 2 -- self-consistency.  The rank-count invariance of a maximum (max over
 the union of the ranks' cells = max over ranks of the per-rank maxima): the 4-rank
@@ -55,7 +61,7 @@ import athena_read
 NRANKS = 4
 MASS_RTOL = 1.0e-14
 
-# (pgen, run args, max columns, compare only up to the first de-refinement): the decks
+# (pgen, run args, max columns, the run must de-refine (#409)): the decks
 # and arguments of the serial tests test_verify_rphi_amr_shared_face_cpu (two levels,
 # shorter run, history about every step) and test_verify_amr_shared_face_cpu ("2d")
 CASES = {
@@ -65,13 +71,31 @@ CASES = {
              ["max-divb", "divb-gface"], True),
     "cart2d": ("amr_field_loop", cart.CASES["2d"]["args"],
                ["max-divb", "divb-gface", "divb-gedge"], False),
+    # #409: the Cartesian deck with outflow faces, history about every step (main
+    # differs on 1 and 4 ranks from row 36; the periodic deck never had the problem)
+    "cart2d_outflow": ("amr_field_loop", cart.CASES["2d"]["args"]
+                       + ["mesh/ix1_bc=outflow", "mesh/ox1_bc=outflow",
+                          "mesh/ix2_bc=outflow", "mesh/ox2_bc=outflow",
+                          "output1/dt=0.002"],
+                       ["max-divb", "divb-gface", "divb-gedge"], True),
 }
+# SUM columns: their last bits depend on the MPI reduction order (gated to MASS_RTOL)
+SUM_COLS = ("mass",)
 
 
 def _deck_and_args(name, run_dir, base):
     pgen, args = CASES[name][0], CASES[name][1]
     if pgen == "cyl_field_loop":
-        return rphi.make_deck(run_dir, base), list(args)
+        deck = rphi.make_deck(run_dir, base)
+        # #409: full precision, so that the comparison below is bit for bit (the deck's
+        # default history format has 6 significant digits)
+        with open(deck) as f:
+            text = f.read()
+        text = text.replace("user_hist_only = true",
+                            "user_hist_only = true\ndata_format = %.17e", 1)
+        with open(deck, "w") as f:
+            f.write(text)
+        return deck, list(args)
     return cart.INPUT, list(args)
 
 
@@ -89,20 +113,31 @@ def _run(name, nranks):
 
 @pytest.mark.parametrize("name", sorted(CASES))
 def test_amr_hist_max_mpi(name):
-    cols, upto_derefine = CASES[name][2], CASES[name][3]
+    cols, must_derefine = CASES[name][2], CASES[name][3]
     h1 = _run(name, 1)
     h4 = _run(name, NRANKS)
     n = len(h1["time"])
     assert n > 10 and len(h4["time"]) == n, (
         f"history lengths {n} (1 rank) and {len(h4['time'])} ({NRANKS} ranks)")
     nmb = np.asarray(h1["nmb"], dtype=float)
-    if upto_derefine:
-        drops = np.flatnonzero(np.diff(nmb) < 0)
-        assert len(drops) > 0, "the (r,phi) run never de-refined"
-        n = int(drops[0]) + 1   # rows 0 .. last row before the first de-refinement
+    drops = np.flatnonzero(np.diff(nmb) < 0)
+    if must_derefine:
+        assert len(drops) > 0, f"the {name} run never de-refined"
+        assert n - 1 - int(drops[0]) >= 20, "too few rows after the first de-refinement"
     assert n >= 20, f"only {n} rows to compare"
     assert nmb[:n].max() > nmb[0], "the mesh did not refine in the compared rows"
-    print(f"{name}: comparing {n} of {len(nmb)} rows (t <= {h1['time'][n-1]:.4f})")
+    print(f"{name}: comparing all {n} rows (t <= {h1['time'][n-1]:.4f}), "
+          f"{len(drops)} de-refinements")
+    # (0) #409: the whole history is bit-identical on 1 and 4 ranks
+    for c in h1:
+        if c in SUM_COLS:
+            continue
+        a1 = np.asarray(h1[c], dtype=float)
+        a4 = np.asarray(h4[c], dtype=float)
+        bad = np.flatnonzero(a4 != a1)
+        assert len(bad) == 0, (
+            f"history column {c} differs between 1 and {NRANKS} ranks on {len(bad)} "
+            f"rows, first at t={h1['time'][bad[0]]:.4f} (#409)")
     # (2) same mesh, same solution
     for c in ["time", "dt", "nmb"]:
         np.testing.assert_array_equal(h4[c][:n], h1[c][:n], err_msg=c)
