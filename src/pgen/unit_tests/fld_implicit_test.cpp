@@ -227,9 +227,10 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   auto step = [&](FLDGreyOperator &op, DvceArray5D<Real> &u, Real dt) {
     solver.Step(op, u, dt);
     kmax = std::max(kmax, solver.last_kappa_bound());
-    // tol_eff: the tolerance in force (tol, raised to the solver's round-off floor)
-    sum_bound += (2.0*solver.tol_eff() + 64.0*eps_m*(solver.last_kappa_bound() + 1.0))
-                 *solver.last_scale();
+    // step_tol_eff: the largest tolerance in force over the step's Picard passes (tol,
+    // raised to the solver's round-off floor)
+    const Real k1 = solver.last_kappa_bound() + 1.0;
+    sum_bound += (2.0*solver.step_tol_eff() + 64.0*eps_m*k1)*solver.last_scale();
   };
 
   if (battery == "mode" || battery == "rz") {

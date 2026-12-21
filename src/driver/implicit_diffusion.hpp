@@ -120,6 +120,8 @@ class ImplicitDiffusionSolver {
   // tolerance policy (#330 stage 4): the tolerance in force is max(tol, 64 eps
   // (kappa_row + 1)), kappa_row the row Gershgorin bound of W^-1 A (Diagonal)
   Real tol_eff() const { return tol_eff_; }
+  // largest tolerance in force over the Picard passes of the last Step
+  Real step_tol_eff() const { return step_tol_eff_; }
   Real kappa_row() const { return kappa_row_; }
   int64_t tol_raised() const { return tol_raised_; }      // solves with tol_eff > tol
   Real max_tol_eff() const { return max_tol_eff_; }
@@ -221,7 +223,11 @@ class ImplicitDiffusionSolver {
   void RestoreCounters() {
     tol_raised_ = saved_tol_raised_;
     max_tol_eff_ = saved_max_tol_eff_;
+    cf_resolves_ = saved_cf_resolves_;
+    cf_unsettled_ = saved_cf_unsettled_;
   }
+  int64_t saved_cf_resolves_ = 0, saved_cf_unsettled_ = 0;
+  Real step_tol_eff_ = 0.0;   // largest tol_eff over the solves of the last Step
   int ivar_;
   ImplicitBC bc_;
   // PCG vectors (nmb, 1, n3, n2, n1) with ghosts; kface = lagged conductances;

@@ -603,7 +603,7 @@ int64_t ImplicitDiffusionSolver::CountSwitched() {
 
 int64_t ImplicitDiffusionSolver::TightenLimitedGhosts() {
   const int64_t before = CountSwitched();
-  cf_noise_ = tol_*scale_;
+  cf_noise_ = tol_eff_*scale_;   // after this solve's Diagonal: the level it reached
   cf_mode_ = 2;
   FillGhosts(x_, false);
   cf_mode_ = 0;
@@ -805,6 +805,7 @@ void ImplicitDiffusionSolver::Diagonal(Real dt) {
   constexpr Real kFloor = 64.0;
   const Real floor = kFloor*std::numeric_limits<Real>::epsilon()*(kappa_row_ + 1.0);
   tol_eff_ = std::max(tol_, floor);
+  step_tol_eff_ = std::max(step_tol_eff_, tol_eff_);
   if (tol_eff_ > tol_) {
     ++tol_raised_;
     max_tol_eff_ = std::max(max_tol_eff_, tol_eff_);
@@ -1189,6 +1190,9 @@ bool ImplicitDiffusionSolver::Step(ParabolicOperator &op, DvceArray5D<Real> u, R
   // dt/2 steps); total_iters_ keeps counting, as it measures the work done
   saved_tol_raised_ = tol_raised_;
   saved_max_tol_eff_ = max_tol_eff_;
+  saved_cf_resolves_ = cf_resolves_;
+  saved_cf_unsettled_ = cf_unsettled_;
+  step_tol_eff_ = 0.0;
   op.ApplyBoundary(u);
   Kokkos::deep_copy(ulag_, u);
   last_iters_ = 0;

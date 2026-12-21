@@ -477,8 +477,9 @@ plus one `MPI_Allreduce`, so every rank takes the same iterations. Preconditione
   residual (Greenbaum 1997, SIAM J. Matrix Anal. Appl. 18, 535) are not bounded by a constant.
   On a composite mesh with the quadratic closure, `d` comes from the two-point preconditioner
   rows, so there `kappa_row` bounds the preconditioner matrix and is only an approximation for
-  the operator. The solves where the floor raised the tolerance are counted (`tol_raised`); the
-  counters of an attempt that is redone at `dt/2` are not kept.
+  the operator. The solves where the floor raised the tolerance are counted (`tol_raised`). When an
+  attempt is redone at `dt/2`, its `tol_raised`, `max_tol_eff` and limiter re-solve counts are
+  dropped; its iterations stay in the total, which measures the work done.
   The Picard stop is `max(picard_tol, 20 tol_eff)`, as in stage 1. `kappa_row` is at most the
   global `kappa` of stage 1 and is much smaller in (r,z), where the cell volumes differ.
   - Measured on B1 (288x4x128, A100): `kappa_row` up to 1.3e6, so `tol_eff` reaches 1.87e-8 in
