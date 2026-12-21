@@ -26,7 +26,17 @@
 //!   * none         -- unperturbed (clean bulk implosion);
 //!   * single_mode  -- one axial mode, dr(z)=A cos(2*pi*n (z-z0)/Lz + phi0);
 //!   * roughness    -- a band of modes [n_min,n_max] with deterministic random phases
-//!                     (a manufactured-surface-roughness spectrum, reproducible by seed).
+//!                     (a manufactured-surface-roughness spectrum, reproducible by seed);
+//!   * multi_mode   -- an explicit list of superposed axial modes (#331), read from the
+//!                     comma-separated keys pert_modes (mode numbers n_i over Lz),
+//!                     pert_amps (radial amplitudes, physical length) and pert_phases
+//!                     (radians, optional, default 0):
+//!                     dr(z)=sum_i A_i cos(2*pi*n_i (z-z0)/Lz + phi_i).
+//! pert_surface (#331) selects which liner interface carries a geometric seed: `both`
+//! (default, the rigid shift above) or `outer` (only r_liner moves; the inner wall stays
+//! smooth, so the wall thickness and areal mass vary with z).  `outer` is the machined
+//! Sinars target (Ellison et al. 2025, arXiv:2504.10760, Eq. 15: the sinusoid is imposed
+//! from the outer radius).  The rod (converging-RM) target ignores it.
 //! The geometric (axial) perturbation is only applied when z (x3) is resolved (a 3-D
 //! r-phi-z run); for a 1-D radial or 2-D r-phi study it is a no-op.  The TEMPERATURE mode
 //! instead leaves the geometry clean and seeds a random zone-by-zone temperature (Ellison
@@ -59,10 +69,12 @@
 //!
 //! USER pgen: build with -D PROBLEM=maglif (not part of the default suite binary).
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -861,6 +873,83 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   int  pert_nmin   = pin->GetOrAddInteger("problem", "pert_nmin", 1);
   int  pert_nmax   = pin->GetOrAddInteger("problem", "pert_nmax", 8);
   int  pert_seed   = pin->GetOrAddInteger("problem", "pert_seed", 12345);
+  // #331: which interface(s) a geometric seed displaces (default both = byte-identical).
+  // Read without GetOrAdd so a deck that omits the key keeps a byte-identical parameter
+  // block in its outputs.
+  std::string pert_surface = pin->DoesParameterExist("problem", "pert_surface") ?
+      pin->GetString("problem", "pert_surface") : std::string("both");
+  if (pert_surface != "both" && pert_surface != "outer") {
+    std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+              << std::endl << "unknown problem/pert_surface '" << pert_surface
+              << "' (expected both|outer)" << std::endl;
+    exit(EXIT_FAILURE);
+  }
+  const bool seed_outer_only = (pert_surface == "outer");
+  // #331 multi_mode: explicit superposed mode list (comma-separated keys).  Read only for
+  // perturbation=multi_mode, so every other deck is unchanged.
+  std::vector<Real> mm_k, mm_amp, mm_phase;
+  if (pert == "multi_mode") {
+    auto split = [](const std::string &str) {
+      std::vector<std::string> out;
+      std::string tok;
+      for (char c : str) {
+        if (c == ',') {
+          out.push_back(tok);
+          tok.clear();
+        } else if (c != ' ') {
+          tok += c;
+        }
+      }
+      out.push_back(tok);
+      return out;
+    };
+    auto fatal = [](const std::string &msg) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << std::endl
+                << "problem/perturbation=multi_mode: " << msg << std::endl;
+      exit(EXIT_FAILURE);
+    };
+    std::vector<std::string> sk = split(pin->GetString("problem", "pert_modes"));
+    std::vector<std::string> sa = split(pin->GetString("problem", "pert_amps"));
+    std::string sp_in = pin->DoesParameterExist("problem", "pert_phases") ?
+        pin->GetString("problem", "pert_phases") : std::string("");
+    std::vector<std::string> sp;
+    if (!sp_in.empty()) { sp = split(sp_in); }
+    if (sk.size() != sa.size()) { fatal("pert_modes and pert_amps differ in length"); }
+    if (!sp.empty() && sp.size() != sk.size()) {
+      fatal("pert_phases must be empty or match pert_modes in length");
+    }
+    for (std::size_t n = 0; n < sk.size(); ++n) {
+      std::size_t pos = 0;
+      int kn = 0;
+      Real an = 0.0, pn = 0.0;
+      try {
+        kn = std::stoi(sk[n], &pos);
+        if (pos != sk[n].size()) { fatal("pert_modes entry '" + sk[n] + "' bad"); }
+        an = static_cast<Real>(std::stod(sa[n], &pos));
+        if (pos != sa[n].size()) { fatal("pert_amps entry '" + sa[n] + "' bad"); }
+        if (!sp.empty()) {
+          pn = static_cast<Real>(std::stod(sp[n], &pos));
+          if (pos != sp[n].size()) { fatal("pert_phases entry '" + sp[n] + "' bad"); }
+        }
+      } catch (const std::exception &) {
+        fatal("could not parse entry " + std::to_string(n));
+      }
+      if (kn < 1) { fatal("pert_modes entries must be integers >= 1"); }
+      if (!std::isfinite(an) || !std::isfinite(pn)) { fatal("non-finite amp or phase"); }
+      mm_k.push_back(static_cast<Real>(kn));
+      mm_amp.push_back(an / u_len);
+      mm_phase.push_back(pn);
+    }
+    // the seed must not fold an interface through its neighbour: sum|A| bounds |dr(z)|
+    Real asum = 0.0;
+    for (Real a : mm_amp) { asum += std::abs(a); }
+    Real lim = seed_outer_only ? (r_liner - r_fuel) : std::min(r_fuel, r_liner - r_fuel);
+    if (r_rod > 0.0) { lim = std::min(r_rod, r_fuel - r_rod); }   // rod target: rod wall
+    if (asum >= lim) {
+      fatal("sum of |pert_amps| reaches the wall it displaces (" +
+            std::to_string(asum*u_len) + " >= " + std::to_string(lim*u_len) + " cm)");
+    }
+  }
 
   // Ellison Eq.16 temperature-seed parameters (perturbation=temperature; #161).  T0/Tmin/
   // dT are KELVIN and enter only through the dimensionless ratio T/T0, so they are NOT
@@ -886,13 +975,17 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
       nmodes = 1;
     } else if (pert == "roughness") {
       nmodes = (pert_nmax >= pert_nmin) ? (pert_nmax - pert_nmin + 1) : 0;
+    } else if (pert == "multi_mode") {
+      nmodes = static_cast<int>(mm_k.size());
     } else if (pert != "none" && pert != "temperature") {
       std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
                 << std::endl << "unknown problem/perturbation '" << pert
-                << "' (expected none|single_mode|roughness|temperature)" << std::endl;
+                << "' (expected none|single_mode|roughness|multi_mode|temperature)"
+                << std::endl;
       exit(EXIT_FAILURE);
     }
-  } else if (pert != "none" && pert != "temperature" && pert_amp != 0.0) {
+  } else if (pert != "none" && pert != "temperature" &&
+             (pert_amp != 0.0 || pert == "multi_mode")) {
     std::cout << "### WARNING: maglif problem/perturbation='" << pert << "' ignored: "
               << "axial direction x3 is not resolved (nx3=1); run a 3-D (r,phi,z) grid."
               << std::endl;
@@ -906,6 +999,12 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     mode_k.h_view(0)     = static_cast<Real>(pert_mode);
     mode_amp.h_view(0)   = pert_amp;
     mode_phase.h_view(0) = pert_phase;
+  } else if (nmodes > 0 && pert == "multi_mode") {   // #331: explicit list
+    for (int n = 0; n < nmodes; ++n) {
+      mode_k.h_view(n)     = mm_k[n];
+      mode_amp.h_view(n)   = mm_amp[n];
+      mode_phase.h_view(n) = mm_phase[n];
+    }
   } else if (nmodes > 0) {                 // roughness: deterministic random phases
     std::mt19937 rng(static_cast<unsigned>(pert_seed));
     std::uniform_real_distribution<Real> uni(0.0, kTwoPiM);
@@ -1020,9 +1119,10 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     }
     // Density by radial region.  In the converging-RM (rod) target the seed displaces the
     // on-axis ROD interface (r_rod+dr) and the liner interfaces stay clean; otherwise the
-    // seed rigidly displaces both liner interfaces (the original MRT/RM target).
+    // seed rigidly displaces both liner interfaces (the original MRT/RM target), or with
+    // pert_surface = outer (#331) only the outer one (smooth inner wall, Ellison Eq. 15).
     Real rr = rod_target ? (r_rod + dr) : 0.0;
-    Real rf = rod_target ? r_fuel : (r_fuel + dr);
+    Real rf = (rod_target || seed_outer_only) ? r_fuel : (r_fuel + dr);
     Real rl = rod_target ? r_liner : (r_liner + dr);
     Real dens;
     if (rod_target && x1v < rr) {
