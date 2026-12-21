@@ -13,6 +13,8 @@ that dump and runs to N+K again (maglif_restart.round_trip):
     drive modes.  Before #447 the restart refilled the boundary ghosts at the restart
     time (the uninterrupted run's ghosts hold the drive of the step before) and modes
     B/C restarted the circuit ODE from rest.
+  * B1 with the radiation-on stack and the implicit grey FLD (<mhd> fld_implicit, #330
+    stage 4): the solver keeps no state between steps, so the restart stays bitwise.
   * SMR: the (r,z) SMR liner deck (2 levels, mode A): coarse/fine ghosts refilled.
   * Strang: the coupled-stack smoke deck (Strang-split parabolic block): the time-step
     limit was computed before the Strang second halves changed u0, so the restart takes
@@ -46,6 +48,8 @@ runs carry: test_unit_maglif_si_calibration_cpu (SI drive), test_verify_maglif_c
 (modes B/C against the reference ODE), test_verify_driven_liner_cpu (mode A drive).
 """
 
+import os
+
 import pytest
 
 import test_suite.cylindrical.maglif_restart as mr
@@ -58,6 +62,29 @@ def rundir():
 
 def test_b1_si_mode_a(rundir):
     mr.round_trip(rundir, [], mr.B1_DECK, "b1", mr.B1_ARGS, mr.B1_CYCLES)
+
+
+# The radiation-on B1 stack (the args of test_verify_maglif_b1_coupled_radon_gpu) with the
+# implicit grey FLD (#330 stage 4).  The solver keeps no state between steps (tol_eff, the
+# multigrid setup and the coarse/fine marks are rebuilt every step; only diagnostic
+# counters carry over), so the restart must stay bitwise.  The deck copy carries the
+# fld_implicit key, which the command line cannot add.
+RADON_ARGS = ["mhd/strang_split=true", "mhd/resb_operator_split=true",
+              "mhd/acond_operator_split=true", "mhd/fld_operator_split=true",
+              "mhd/mrad_coupling=true", "mhd/fld_efloor=1.0e-10",
+              "problem/ox1_inflow_guard=true"]
+
+
+def test_b1_fld_implicit(rundir):
+    deck = os.path.join(rundir, "b1_fld_implicit.athinput")
+    with open(mr.B1_DECK) as f:
+        text = f.read()
+    assert text.count("<mhd>\n") == 1
+    with open(deck, "w") as f:
+        f.write(text.replace("<mhd>\n", "<mhd>\nfld_implicit = true\n"))
+    res = mr.round_trip(rundir, [], deck, "b1_imp", mr.B1_ARGS + RADON_ARGS,
+                        mr.B1_CYCLES)
+    assert "fld_implicit summary" in res["out_full"], "the implicit FLD did not run"
 
 
 @pytest.mark.parametrize("mode", mr.MODES)
