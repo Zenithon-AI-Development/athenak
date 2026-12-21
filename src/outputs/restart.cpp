@@ -26,6 +26,7 @@
 #include "mesh/mesh_refinement.hpp"
 #include "hydro/hydro.hpp"
 #include "mhd/mhd.hpp"
+#include "eos/eos.hpp"
 #include "coordinates/adm.hpp"
 #include "z4c/compact_object_tracker.hpp"
 #include "z4c/z4c.hpp"
@@ -120,6 +121,31 @@ void RestartOutput::LoadOutputData(Mesh *pm) {
                         Kokkos::ALL));
     }
   }
+  // #449: the primitive internal energy w0(IEN) of the EOS whose floors set it to a value
+  // ConsToPrim cannot recompute from u0 (EquationOfState::RestartStoresPrimEnergy):
+  // hydro first, then MHD.  Appended last, absent for every other EOS.
+  {
+    const bool wh = (phydro != nullptr) && phydro->peos->RestartStoresPrimEnergy();
+    const bool wm = (pmhd != nullptr) && pmhd->peos->RestartStoresPrimEnergy();
+    const int nweint = (wh ? 1 : 0) + (wm ? 1 : 0);
+    if (nweint > 0) {
+      Kokkos::realloc(outarray_weint, nmb, nweint, nout3, nout2, nout1);
+      int n = 0;
+      if (wh) {
+        Kokkos::deep_copy(Kokkos::subview(outarray_weint, Kokkos::ALL, n, Kokkos::ALL,
+                                          Kokkos::ALL, Kokkos::ALL),
+                          Kokkos::subview(phydro->w0, std::make_pair(0,nmb), static_cast<int>(IEN),
+                                          Kokkos::ALL, Kokkos::ALL, Kokkos::ALL));
+        ++n;
+      }
+      if (wm) {
+        Kokkos::deep_copy(Kokkos::subview(outarray_weint, Kokkos::ALL, n, Kokkos::ALL,
+                                          Kokkos::ALL, Kokkos::ALL),
+                          Kokkos::subview(pmhd->w0, std::make_pair(0,nmb), static_cast<int>(IEN),
+                                          Kokkos::ALL, Kokkos::ALL, Kokkos::ALL));
+      }
+    }
+  }
   if (prad != nullptr) {
     Kokkos::realloc(outarray_rad, nmb, nrad, nout3, nout2, nout1);
     Kokkos::deep_copy(outarray_rad, Kokkos::subview(prad->i0, std::make_pair(0,nmb),
@@ -176,6 +202,10 @@ void RestartOutput::WriteOutputFile(Mesh *pm, ParameterInput *pin) {
     if (pmhd->pfld_op != nullptr) { nerad = pmhd->erad.extent_int(1); }
     if (pmhd->pmg_op != nullptr) { neradmg = pmhd->erad_mg.extent_int(1); }
   }
+  // #449: w0(IEN) components (see LoadOutputData)
+  const int nweint =
+      ((phydro != nullptr && phydro->peos->RestartStoresPrimEnergy()) ? 1 : 0) +
+      ((pmhd != nullptr && pmhd->peos->RestartStoresPrimEnergy()) ? 1 : 0);
   if (prad != nullptr) {
     nrad = prad->prgeo->nangles;
   }
@@ -371,6 +401,7 @@ void RestartOutput::WriteOutputFile(Mesh *pm, ParameterInput *pin) {
   }
   data_size += nout1*nout2*nout3*nerad*sizeof(Real);     // mhd erad    (#287)
   data_size += nout1*nout2*nout3*neradmg*sizeof(Real);   // mhd erad_mg (#287)
+  data_size += nout1*nout2*nout3*nweint*sizeof(Real);    // w0(IEN)     (#449)
   if (global_variable::my_rank == 0 || single_file_per_rank) {
     resfile.Write_any_type(&(data_size), sizeof(IOWrapperSizeT), "byte",
                             single_file_per_rank);
@@ -774,6 +805,41 @@ void RestartOutput::WriteOutputFile(Mesh *pm, ParameterInput *pin) {
       }
     }
     offset_myrank += nout1*nout2*nout3*neradmg*sizeof(Real); // mhd erad_mg
+    myoffset = offset_myrank;
+  }
+
+  // #449: w0(IEN), appended after erad_mg (files of other EOS keep their layout)
+  if (nweint > 0) {
+    for (int m=0;  m<noutmbs_max; ++m) {
+      // every rank has a MB to write, so write collectively
+      if (m < noutmbs_min) {
+        auto mbptr = Kokkos::subview(outarray_weint, m, Kokkos::ALL, Kokkos::ALL,
+                                     Kokkos::ALL, Kokkos::ALL);
+        std::size_t mbcnt = mbptr.size();
+        if (resfile.Write_any_type_at_all(mbptr.data(),mbcnt,myoffset,"Real",
+                                          single_file_per_rank) != mbcnt) {
+          std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                    << std::endl << "w0 internal energy not written correctly"
+                    << " to rst file, restart file is broken." << std::endl;
+          exit(EXIT_FAILURE);
+        }
+        myoffset += data_size;
+      // some ranks are finished writing, so use non-collective write
+      } else if (m < pm->nmb_thisrank) {
+        auto mbptr = Kokkos::subview(outarray_weint, m, Kokkos::ALL, Kokkos::ALL,
+                                     Kokkos::ALL, Kokkos::ALL);
+        std::size_t mbcnt = mbptr.size();
+        if (resfile.Write_any_type_at(mbptr.data(), mbcnt, myoffset,"Real",
+                                      single_file_per_rank) != mbcnt) {
+          std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                    << std::endl << "w0 internal energy not written correctly"
+                    << " to rst file, restart file is broken." << std::endl;
+          exit(EXIT_FAILURE);
+        }
+        myoffset += data_size;
+      }
+    }
+    offset_myrank += nout1*nout2*nout3*nweint*sizeof(Real); // w0(IEN)
     myoffset = offset_myrank;
   }
 

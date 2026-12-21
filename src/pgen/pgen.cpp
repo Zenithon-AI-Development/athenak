@@ -142,6 +142,10 @@ ProblemGenerator::ProblemGenerator(ParameterInput *pin, Mesh *pm, IOWrapper resf
     if (pmhd->pfld_op != nullptr) { nerad = pmhd->erad.extent_int(1); }
     if (pmhd->pmg_op != nullptr) { neradmg = pmhd->erad_mg.extent_int(1); }
   }
+  // #449: w0(IEN) of the EOS whose floors ConsToPrim cannot recompute (hydro, then MHD)
+  const bool weint_hyd = (phydro != nullptr) && phydro->peos->RestartStoresPrimEnergy();
+  const bool weint_mhd = (pmhd != nullptr) && pmhd->peos->RestartStoresPrimEnergy();
+  int nweint = (weint_hyd ? 1 : 0) + (weint_mhd ? 1 : 0);
   if (prad != nullptr) {
     nrad = prad->prgeo->nangles;
   }
@@ -439,6 +443,23 @@ ProblemGenerator::ProblemGenerator(ParameterInput *pin, Mesh *pm, IOWrapper resf
               << "#287, or with fld/mgfld_operator_split off); it cannot resume a run "
               << "with the operator-split FLD radiation on." << std::endl;
     exit(EXIT_FAILURE);
+  }
+  // #449: w0(IEN) follows erad_mg.  A file without it (written before #449) still loads:
+  // w0 is recomputed from u0, as before, which differs at round-off in floored cells.
+  const IOWrapperSizeT weint_bytes = nout1*nout2*nout3*nweint*sizeof(Real);
+  if (nweint > 0) {
+    if (data_size == data_size_ + weint_bytes) {
+      data_size_ += weint_bytes;
+      pm->rst_prim_energy = true;
+    } else {
+      nweint = 0;
+      if (data_size == data_size_ && global_variable::my_rank == 0) {
+        std::cout << "### WARNING: restart file has no primitive internal energy w0 "
+                  << "(written before #449): w0 is recomputed from u0, so cells at the "
+                  << "energy or temperature floor can differ at round-off and the run is "
+                  << "not the original one bit for bit." << std::endl;
+      }
+    }
   }
   if (data_size_ != data_size) {
     std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
@@ -909,6 +930,57 @@ ProblemGenerator::ProblemGenerator(ParameterInput *pin, Mesh *pm, IOWrapper resf
     Kokkos::deep_copy(Kokkos::subview(pmhd->erad_mg, std::make_pair(0,nmb), Kokkos::ALL,
                       Kokkos::ALL, Kokkos::ALL, Kokkos::ALL), ccin);
     offset_myrank += nout1*nout2*nout3*neradmg*sizeof(Real);   // mhd erad_mg
+    myoffset = offset_myrank;
+  }
+
+  // #449: w0(IEN), restored into w0; Driver::Initialize keeps it over the w0(IEN) its
+  // ConsToPrim recomputes (Driver::RestoreGhostsAndPrimitives)
+  if (nweint > 0) {
+    Kokkos::realloc(ccin, nmb, nweint, nout3, nout2, nout1);
+    for (int m=0;  m<noutmbs_max; ++m) {
+      // every rank has a MB to read, so read collectively
+      if (m < noutmbs_min) {
+        auto mbptr = Kokkos::subview(ccin, m, Kokkos::ALL, Kokkos::ALL, Kokkos::ALL,
+                                     Kokkos::ALL);
+        std::size_t mbcnt = mbptr.size();
+        if (resfile.Read_Reals_at_all(mbptr.data(), mbcnt, myoffset,
+                                      single_file_per_rank) != mbcnt) {
+          std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                    << std::endl << "w0 internal energy not read correctly from rst "
+                    << "file, restart file is broken." << std::endl;
+          exit(EXIT_FAILURE);
+        }
+        myoffset += data_size;
+      // some ranks are finished reading, so use non-collective read
+      } else if (m < pm->nmb_thisrank) {
+        auto mbptr = Kokkos::subview(ccin, m, Kokkos::ALL, Kokkos::ALL, Kokkos::ALL,
+                                     Kokkos::ALL);
+        std::size_t mbcnt = mbptr.size();
+        if (resfile.Read_Reals_at(mbptr.data(), mbcnt, myoffset,
+                                      single_file_per_rank) != mbcnt) {
+          std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                    << std::endl << "w0 internal energy not read correctly from rst "
+                    << "file, restart file is broken." << std::endl;
+          exit(EXIT_FAILURE);
+        }
+        myoffset += data_size;
+      }
+    }
+    int n = 0;
+    if (weint_hyd) {
+      Kokkos::deep_copy(Kokkos::subview(phydro->w0, std::make_pair(0,nmb), static_cast<int>(IEN),
+                                        Kokkos::ALL, Kokkos::ALL, Kokkos::ALL),
+                        Kokkos::subview(ccin, Kokkos::ALL, n, Kokkos::ALL, Kokkos::ALL,
+                                        Kokkos::ALL));
+      ++n;
+    }
+    if (weint_mhd) {
+      Kokkos::deep_copy(Kokkos::subview(pmhd->w0, std::make_pair(0,nmb), static_cast<int>(IEN),
+                                        Kokkos::ALL, Kokkos::ALL, Kokkos::ALL),
+                        Kokkos::subview(ccin, Kokkos::ALL, n, Kokkos::ALL, Kokkos::ALL,
+                                        Kokkos::ALL));
+    }
+    offset_myrank += nout1*nout2*nout3*nweint*sizeof(Real);   // w0(IEN)
     myoffset = offset_myrank;
   }
 

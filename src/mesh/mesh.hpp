@@ -155,6 +155,7 @@ class Mesh {
   bool rst_step_record = false;
   bool rst_newdt_pending = false, rst_amr_check_pending = false;
   Real rst_dt_phys = 0.0, rst_cfl_no = 0.0;   // PhysicsTimeStep and cfl_no at the dump
+  bool rst_prim_energy = false;  // #449: w0(IEN) restored from the restart file
   static constexpr Real kStepRestartMagic = 447.4471;
 
   int nmb_packs_thisrank;                  // number of MBPacks on this rank

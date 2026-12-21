@@ -20,6 +20,7 @@
 #include "outputs/outputs.hpp"
 #include "hydro/hydro.hpp"
 #include "mhd/mhd.hpp"
+#include "eos/eos.hpp"
 #include "diffusion/aniso_conduction_operator.hpp"
 #include "z4c/z4c.hpp"
 #include "dyn_grmhd/dyn_grmhd.hpp"
@@ -651,24 +652,62 @@ Real Driver::UpdateWallClock() {
 
 //----------------------------------------------------------------------------------------
 //! \fn Driver::RestoreGhostsAndPrimitives()
-//! \brief #449: restart counterpart of InitBoundaryValuesAndPrimitives for hydro and MHD.
+//! \brief #449: the restart counterpart of InitBoundaryValuesAndPrimitives for hydro and
+//! MHD.  The restart file holds every cell of u0 and b0, ghost zones included, as the
+//! uninterrupted run had them at the dump, so they are kept, not refilled.  A refill is
+//! not the same operation on a multilevel mesh: in the step, a coarse MeshBlock sends
+//! the fine one the cells of its own ghost zones that the prolongation stencil needs,
+//! and those hold the values of the previous stage (the exchange of the stage runs
+//! before its ghosts are refilled), so the prolonged fine ghosts of the uninterrupted run
+//! depend on data the file does not hold.  The ghosts are stored per MeshBlock, so this
+//! holds for a restart on any number of ranks.
+//! Here only what the file does not hold is rebuilt: the restricted coarse arrays used
+//! by a (de)refinement before the next step (RestrictU/RestrictB, as the tasks of the
+//! last stage made them) and the primitives (ConsToPrim over all cells).  The primitive
+//! internal energy is taken from the file when it holds it (rst_prim_energy): with an
+//! energy or temperature floor, ConsToPrim of the floored u0 does not return the
+//! floored w0(IEN) exactly (EquationOfState::RestartStoresPrimEnergy).
+//! Packages whose files do not cover this (z4c, dynamical GR, radiation) keep the full
+//! InitBoundaryValuesAndPrimitives.
 
 void Driver::RestoreGhostsAndPrimitives(Mesh *pm) {
-  hydro::Hydro *phydro = pm->pmb_pack->phydro;
-  mhd::MHD *pmhd = pm->pmb_pack->pmhd;
-  if (pm->pmb_pack->pz4c != nullptr || pm->pmb_pack->pdyngr != nullptr ||
-      pm->pmb_pack->prad != nullptr) {
+  MeshBlockPack *pmbp = pm->pmb_pack;
+  if (pmbp->pz4c != nullptr || pmbp->pdyngr != nullptr || pmbp->prad != nullptr) {
     InitBoundaryValuesAndPrimitives(pm);
     return;
   }
+  hydro::Hydro *phydro = pmbp->phydro;
+  mhd::MHD *pmhd = pmbp->pmhd;
+  // w0(IEN) read from the file, kept over the recomputed one
+  auto keep_eint = [pm](DvceArray5D<Real> &w0, DvceArray5D<Real> &saved, bool save) {
+    if (!pm->rst_prim_energy) return;
+    auto w_e = Kokkos::subview(w0, Kokkos::ALL, static_cast<int>(IEN), Kokkos::ALL, Kokkos::ALL,
+                               Kokkos::ALL);
+    if (save) {
+      Kokkos::realloc(saved, w0.extent_int(0), 1, w0.extent_int(2), w0.extent_int(3),
+                      w0.extent_int(4));
+      Kokkos::deep_copy(Kokkos::subview(saved, Kokkos::ALL, 0, Kokkos::ALL, Kokkos::ALL,
+                                        Kokkos::ALL), w_e);
+    } else {
+      Kokkos::deep_copy(w_e, Kokkos::subview(saved, Kokkos::ALL, 0, Kokkos::ALL,
+                                             Kokkos::ALL, Kokkos::ALL));
+    }
+  };
+  DvceArray5D<Real> saved("rst_w0_eint", 1, 1, 1, 1, 1);
   if (phydro != nullptr) {
+    const bool e = phydro->peos->RestartStoresPrimEnergy();
     (void) phydro->RestrictU(this, 0);
+    if (e) { keep_eint(phydro->w0, saved, true); }
     (void) phydro->ConToPrim(this, 0);
+    if (e) { keep_eint(phydro->w0, saved, false); }
   }
   if (pmhd != nullptr) {
+    const bool e = pmhd->peos->RestartStoresPrimEnergy();
     (void) pmhd->RestrictU(this, 0);
     (void) pmhd->RestrictB(this, 0);
+    if (e) { keep_eint(pmhd->w0, saved, true); }
     (void) pmhd->ConToPrim(this, 0);
+    if (e) { keep_eint(pmhd->w0, saved, false); }
   }
   return;
 }

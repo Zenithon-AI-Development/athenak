@@ -261,6 +261,14 @@ class EquationOfState {
   virtual void PrimToCons(const DvceArray5D<Real> &prim, const DvceArray5D<Real> &bcc,
                           DvceArray5D<Real> &cons, const int il, const int iu,
                           const int jl, const int ju, const int kl, const int ku);
+
+  // #449: true when ConsToPrim sets the primitive internal energy w0(IEN) to a floor
+  // value that it cannot recompute from the conserved state it writes back.  The energy
+  // and temperature floors store u.e = e_floor + e_k + e_m; in floating point
+  // (u.e - e_k) - e_m is not e_floor, so a second ConsToPrim of the same u0 (a restart)
+  // gives another w0(IEN).  Restart files then also store w0(IEN).  Every other
+  // primitive these EOS produce is a function of the conserved state they leave.
+  virtual bool RestartStoresPrimEnergy() const { return false; }
 };
 
 //----------------------------------------------------------------------------------------
@@ -294,6 +302,7 @@ class IdealHydro : public EquationOfState {
   using EquationOfState::PrimToCons;
 
   IdealHydro(MeshBlockPack *pp, ParameterInput *pin);
+  bool RestartStoresPrimEnergy() const override { return true; }  // #449
   void ConsToPrim(DvceArray5D<Real> &cons, DvceArray5D<Real> &prim,
                   const bool only_testfloors,
                   const int il, const int iu, const int jl, const int ju,
@@ -375,6 +384,7 @@ class IdealMHD : public EquationOfState {
   using EquationOfState::PrimToCons;
 
   IdealMHD(MeshBlockPack *pp, ParameterInput *pin);
+  bool RestartStoresPrimEnergy() const override { return true; }  // #449
   void ConsToPrim(DvceArray5D<Real> &cons, const DvceFaceFld4D<Real> &b,
                   DvceArray5D<Real> &prim, DvceArray5D<Real> &bcc,
                   const bool only_testfloors,
