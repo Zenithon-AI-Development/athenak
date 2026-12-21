@@ -60,21 +60,22 @@ SMR_CYCLES = (60, 30)
 STRANG_DECK = os.path.join(REPO, "tst", "inputs", "maglif_smoke.athinput")
 STRANG_CYCLES = (40, 20)
 
-# The (r,z) AMR liner deck (2 levels, adaptive; mode A, constant current), #449.  A restart
-# keeps the ghost zones of the file (at coarse/fine faces the uninterrupted run's
+# The (r,z) AMR liner deck (2 levels, adaptive; mode A, constant current), #449.  A
+# restart keeps the ghost zones of the file (at coarse/fine faces the uninterrupted run's
 # prolonged ghosts depend on the coarse neighbour's ghosts of the previous stage, which a
 # refill cannot rebuild) and the floored w0(IEN) (the pressure floor fires in this deck).
-# Dumped at cycle 100 (no regrid for 60 cycles after) and at cycle 800 (the AMR check
-# right after the dump derefines 4 MeshBlocks into 1, twice).
+# Dumped at cycle 100 (no regrid for 60 cycles after) and at cycle 801 (the AMR check
+# right after the dump derefines two families of 4 MeshBlocks; the derefined parents
+# take the coarse_b0 faces shared with a coarser neighbour, which the restart rebuilds).
 AMR_DECK = os.path.join(REPO, "tst", "inputs", "maglif_rz_amr.athinput")
 AMR_CYCLES = (100, 60)
-AMR_DEREF_CYCLES = (800, 40)
+AMR_DEREF_CYCLES = (801, 40)
 
 
 def strang_amr_deck(rundir):
     """The AMR deck with the Strang matter-radiation stack of maglif_smoke (#451): the
-    post-dump AMR check of cycle 737 derefines MeshBlocks whose u0 the Strang second
-    halves changed after the last restriction."""
+    AMR check right after the dump at cycle 738 derefines MeshBlocks whose u0 the Strang
+    second halves changed after the last restriction."""
     import test_suite.cylindrical.amr_deref_conservation as dc
     with open(AMR_DECK) as f:
         text = f.read()
@@ -86,7 +87,7 @@ def strang_amr_deck(rundir):
     return path
 
 
-AMR_STRANG_CYCLES = (737, 30)
+AMR_STRANG_CYCLES = (738, 30)
 
 # restart header after "<par_end>\n": nmb_total, root_level (int), RegionSize (9 Real),
 # mesh_indcs, mb_indcs (RegionIndcs: 19 int each), then time, dt, ...
@@ -245,6 +246,22 @@ def round_trip(rundir, launcher, src_deck, tag, args, cycles, per_rank=0,
     for t, row in rr.items():
         assert rf.get(t) == row, f"[{tag}] history row at t={t}: {row} != {rf.get(t)}"
     return {"n_rows": len(rr), "out_full": out_full, "out_rest": out_rest}
+
+
+def post_dump_regrid(rundir, launcher, tag, n):
+    """(created, deleted): the MeshBlocks the AMR check right after the dump of a
+    round_trip leg (re)fines and derefines.  Restarts from the dump at cycle n and stops
+    at once (time/nlim=n): Driver::Initialize still runs that check (#447), and Finalize
+    prints the totals."""
+    full = f"rst447_{tag}_full"
+    dump = os.path.relpath(_rst_path(rundir, full, 1, None), rundir)
+    base = f"rst447_{tag}_pd"
+    ok, out = _run(rundir, launcher + ["./athena", "-r", dump, f"time/nlim={n}",
+                                       f"job/basename={base}"], f"{base}.log")
+    assert ok, f"[{tag}] post-dump check run failed:\n{out[-3000:]}"
+    m = re.search(r"(\d+) MeshBlocks created, (\d+) deleted by AMR", out)
+    assert m, f"[{tag}] no AMR summary in the post-dump check run"
+    return int(m.group(1)), int(m.group(2))
 
 
 def final_dump_round_trip(rundir, launcher, src_deck, tag, args, cycles):

@@ -657,18 +657,28 @@ Real Driver::UpdateWallClock() {
 //! depend on data the file does not hold.  The ghosts are stored per MeshBlock, so this
 //! holds for a restart on any number of ranks.
 //! Here only what the file does not hold is rebuilt: the coarse arrays (RestrictU/
-//! RestrictB of the restored state; the next stage restricts again before it reads
-//! them, and a regrid restricts the current state first, #451) and the primitives
-//! (ConsToPrim over all cells).  The primitive
+//! RestrictB of the restored state, and for MHD on a multilevel mesh the boundary
+//! exchange, whose RecvB writes the coarse_b0 face shared with a coarser neighbour that
+//! a derefinement right after the restart reads; u0 and b0 are put back as the file
+//! holds them) and the primitives (ConsToPrim over all cells).  The primitive
 //! internal energy is taken from the file when it holds it (rst_prim_energy): with an
 //! energy or temperature floor, ConsToPrim of the floored u0 does not return the
 //! floored w0(IEN) exactly (EquationOfState::RestartStoresPrimEnergy).
 //! Packages whose files do not cover this (z4c, dynamical GR, radiation) keep the full
-//! InitBoundaryValuesAndPrimitives.
+//! InitBoundaryValuesAndPrimitives (with a WARNING on a multilevel mesh).  The SR/GR
+//! EOS rewrite all of u0 from w0 when a floor or ceiling fires, so ConsToPrim is not
+//! idempotent there either; RestartStoresPrimEnergy is false for them and their floored
+//! cells can still differ at round-off after a restart (as before #449).
 
 void Driver::RestoreGhostsAndPrimitives(Mesh *pm) {
   MeshBlockPack *pmbp = pm->pmb_pack;
   if (pmbp->pz4c != nullptr || pmbp->pdyngr != nullptr || pmbp->prad != nullptr) {
+    if (pm->multilevel && global_variable::my_rank == 0) {
+      std::cout << "### WARNING: restart with z4c, dynamical GR or radiation: the ghost "
+                << "zones are refilled and w0 is recomputed (#449 covers hydro and MHD "
+                << "only), so on a multilevel mesh the restarted run is not the original "
+                << "one bit for bit" << std::endl;
+    }
     InitBoundaryValuesAndPrimitives(pm);
     return;
   }
@@ -701,6 +711,41 @@ void Driver::RestoreGhostsAndPrimitives(Mesh *pm) {
     const bool e = pmhd->peos->RestartStoresPrimEnergy();
     (void) pmhd->RestrictU(this, 0);
     (void) pmhd->RestrictB(this, 0);
+    if (pm->multilevel) {
+      // The face of coarse_b0 shared with a coarser neighbour holds that neighbour's
+      // copy (RecvB writes it in every stage), which a derefinement right after the
+      // restart copies into the parent; RestrictB of the fine faces agrees with it only
+      // to round-off.  Redo the exchange to rebuild it, then put back u0 and b0 as the
+      // file holds them (the exchange also writes their ghost zones and, from a finer
+      // neighbour, the shared active faces).
+      auto copy_of = [](const DvceArray5D<Real> &a) {
+        DvceArray5D<Real> c(Kokkos::view_alloc(Kokkos::WithoutInitializing, "rst_copy"),
+                            a.layout());
+        Kokkos::deep_copy(c, a);
+        return c;
+      };
+      auto copy_of4 = [](const DvceArray4D<Real> &a) {
+        DvceArray4D<Real> c(Kokkos::view_alloc(Kokkos::WithoutInitializing, "rst_copy"),
+                            a.layout());
+        Kokkos::deep_copy(c, a);
+        return c;
+      };
+      auto u_file = copy_of(pmhd->u0);
+      auto b1_file = copy_of4(pmhd->b0.x1f);
+      auto b2_file = copy_of4(pmhd->b0.x2f);
+      auto b3_file = copy_of4(pmhd->b0.x3f);
+      (void) pmhd->InitRecv(this, -1);  // stage < 0 suppresses InitFluxRecv
+      (void) pmhd->SendU(this, 0);
+      (void) pmhd->SendB(this, 0);
+      (void) pmhd->ClearSend(this, -1);
+      (void) pmhd->ClearRecv(this, -1);
+      (void) pmhd->RecvU(this, 0);
+      (void) pmhd->RecvB(this, 0);
+      Kokkos::deep_copy(pmhd->u0, u_file);
+      Kokkos::deep_copy(pmhd->b0.x1f, b1_file);
+      Kokkos::deep_copy(pmhd->b0.x2f, b2_file);
+      Kokkos::deep_copy(pmhd->b0.x3f, b3_file);
+    }
     if (e) { keep_eint(pmhd->w0, saved, true); }
     (void) pmhd->ConToPrim(this, 0);
     if (e) { keep_eint(pmhd->w0, saved, false); }

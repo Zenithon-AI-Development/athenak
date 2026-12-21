@@ -130,21 +130,23 @@ void RestartOutput::LoadOutputData(Mesh *pm) {
     const int nweint = (wh ? 1 : 0) + (wm ? 1 : 0);
     if (nweint > 0) {
       Kokkos::realloc(outarray_weint, nmb, nweint, nout3, nout2, nout1);
+      // the w0(IEN) slice is strided: gather it into a contiguous device array first,
+      // then copy through its host mirror (a strided device-to-host deep_copy has no copy
+      // mechanism on the GPU, see BaseTypeOutput)
+      DvceArray4D<Real> slab(Kokkos::view_alloc(Kokkos::WithoutInitializing,
+                             "rst_w0_eint"), nmb, nout3, nout2, nout1);
+      auto h_slab = Kokkos::create_mirror_view(slab);
       int n = 0;
-      if (wh) {
+      for (int pass = 0; pass < 2; ++pass) {
+        if ((pass == 0 && !wh) || (pass == 1 && !wm)) continue;
+        auto &w0 = (pass == 0) ? phydro->w0 : pmhd->w0;
+        Kokkos::deep_copy(slab, Kokkos::subview(w0, std::make_pair(0,nmb),
+                                                static_cast<int>(IEN), Kokkos::ALL,
+                                                Kokkos::ALL, Kokkos::ALL));
+        Kokkos::deep_copy(h_slab, slab);
         Kokkos::deep_copy(Kokkos::subview(outarray_weint, Kokkos::ALL, n, Kokkos::ALL,
-                                          Kokkos::ALL, Kokkos::ALL),
-                          Kokkos::subview(phydro->w0, std::make_pair(0,nmb),
-                                          static_cast<int>(IEN), Kokkos::ALL,
-                                          Kokkos::ALL, Kokkos::ALL));
+                                          Kokkos::ALL, Kokkos::ALL), h_slab);
         ++n;
-      }
-      if (wm) {
-        Kokkos::deep_copy(Kokkos::subview(outarray_weint, Kokkos::ALL, n, Kokkos::ALL,
-                                          Kokkos::ALL, Kokkos::ALL),
-                          Kokkos::subview(pmhd->w0, std::make_pair(0,nmb),
-                                          static_cast<int>(IEN), Kokkos::ALL,
-                                          Kokkos::ALL, Kokkos::ALL));
       }
     }
   }
@@ -208,6 +210,7 @@ void RestartOutput::WriteOutputFile(Mesh *pm, ParameterInput *pin) {
   const int nweint =
       ((phydro != nullptr && phydro->peos->RestartStoresPrimEnergy()) ? 1 : 0) +
       ((pmhd != nullptr && pmhd->peos->RestartStoresPrimEnergy()) ? 1 : 0);
+  const Real weint_rec[2] = {Mesh::kPrimEnergyRestartMagic, static_cast<Real>(nweint)};
   if (prad != nullptr) {
     nrad = prad->prgeo->nangles;
   }
@@ -373,6 +376,10 @@ void RestartOutput::WriteOutputFile(Mesh *pm, ParameterInput *pin) {
     // step record (#447)
     resfile.Write_any_type(step_rec.data(), step_rec.size()*sizeof(Real), "byte",
                            single_file_per_rank);
+    // w0(IEN) record (#449): marks the w0(IEN) section and its count (absent when none)
+    if (nweint > 0) {
+      resfile.Write_any_type(weint_rec, 2*sizeof(Real), "byte", single_file_per_rank);
+    }
   }
 
   //--- STEP 4.  All ranks write data over all MeshBlocks (5D arrays) in parallel
@@ -420,6 +427,7 @@ void RestartOutput::WriteOutputFile(Mesh *pm, ParameterInput *pin) {
   if (phed != nullptr) step3size += nhed*sizeof(Real);
   step3size += pgen_rec.size()*sizeof(Real);
   step3size += step_rec.size()*sizeof(Real);
+  if (nweint > 0) step3size += 2*sizeof(Real);
 
   // write cell-centered variables in parallel
   IOWrapperSizeT offset_myrank = (step1size + step2size + step3size

@@ -67,7 +67,7 @@ def test_final_dump_np4(rundir):
 
 @pytest.mark.parametrize("launcher", [NP1, NP4], ids=["np1", "np4"])
 def test_amr_mode_a(rundir, launcher):
-    """#449: the (r,z) AMR deck, the post-dump AMR check derefines (cycle 800)."""
+    """#449: the (r,z) AMR deck, the post-dump AMR check derefines (cycle 801)."""
     mr.round_trip(rundir, launcher, mr.AMR_DECK, f"amr_np{launcher[2]}", [],
                   mr.AMR_DEREF_CYCLES)
 
